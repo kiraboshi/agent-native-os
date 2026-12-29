@@ -19,6 +19,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -763,6 +764,237 @@ def comms_register(args) -> int:
     return 0
 
 
+# --- DSH engine (spec/cell.md §6) -------------------------------------------
+
+def _dsh_bin() -> str:
+    # The ~/.local/bin/dsh wrapper resolves the runtime via $HOME, which we
+    # override per cell — resolve the real runtime binary from the real home.
+    rt = Path.home() / ".local/share/deepseek-harness/runtime/bin/dsh"
+    if rt.exists() and os.access(rt, os.X_OK):
+        return str(rt)
+    b = shutil.which("dsh")
+    if not b:
+        raise SystemExit("agentctl cell: dsh not found on PATH")
+    return b
+
+
+def _read_credential(key: str) -> str | None:
+    """Read a key from the controller-side DSH credential store.
+
+    Never written into the cell profile; injected into the DSH process env
+    at launch (spec/cell.md §7: real keys live controller-side).
+    """
+    cred = Path.home() / ".dsh" / ".credentials.yaml"
+    try:
+        for line in cred.read_text().splitlines():
+            m = re.match(rf"^\s*{re.escape(key)}\s*:\s*(\S+)\s*$", line)
+            if m:
+                return m.group(1)
+    except OSError:
+        pass
+    return os.environ.get(key)
+
+
+def dsh_init(args) -> int:
+    """Materialize the cell DSH profile, skills, and fleet roles."""
+    cell = _read_cell(args.id)
+    cdir = _cell_dir(args.id)
+    repo = G["ROOT"]
+    domain = cell["xmpp"]["domain"]
+
+    prof_tpl = repo / "dsh" / "cell-profile"
+    prof_dir = cdir / "dsh-home" / "profiles" / cell["dsh"]["profile"]
+    prof_dir.mkdir(parents=True, exist_ok=True)
+
+    wake_link = repo / "dsh" / "plugins" / "dsh-xmpp-wake"
+    pkg = (prof_tpl / "package.json").read_text().replace(
+        "{{XMPP_WAKE_LINK}}", str(wake_link))
+    (prof_dir / "package.json").write_text(pkg)
+
+    patch = ((prof_tpl / "cordis.patch.yml").read_text()
+             .replace("{{CELL_ID}}", args.id)
+             .replace("{{DOMAIN}}", domain)
+             .replace("{{MUC_DOMAIN}}", cell["xmpp"]["muc_domain"])
+             .replace("{{XMPP_PORT}}", str(cell["ports"]["xmpp_c2s"]))
+             .replace("{{MSGBOARD_PORT}}", str(cell["ports"]["msgboard"]))
+             .replace("{{ROOT_ROLE}}", cell["dsh"]["root_agent_role"]))
+    (prof_dir / "cordis.patch.yml").write_text(patch)
+
+    # skills (documentation layer; enforcement is the profile bundle list)
+    src_skill = Path.home() / ".dsh" / "skills" / "agent-xmpp"
+    dst_skill = cdir / "dsh-home" / "skills" / "agent-xmpp"
+    if src_skill.is_dir() and not dst_skill.exists():
+        shutil.copytree(src_skill, dst_skill)
+
+    # fleet roles into the cell workspace
+    roles_src = repo / "dsh" / "fleet-roles"
+    roles_dst = cdir / "workspace" / ".dsh" / "agents" / "roles"
+    roles_dst.mkdir(parents=True, exist_ok=True)
+    for role in roles_src.glob("*.md"):
+        text = (role.read_text()
+                .replace("{{DOMAIN}}", domain)
+                .replace("{{MUC_DOMAIN}}", cell["xmpp"]["muc_domain"])
+                .replace("{{MSGBOARD_PORT}}", str(cell["ports"]["msgboard"])))
+        (roles_dst / role.name).write_text(text)
+
+    digest = hashlib.sha256(
+        (pkg + patch).encode()).hexdigest()
+    cell["dsh"]["profile_digest"] = digest
+
+    # link:-only deps need no registry: materialize the symlink directly so
+    # the profile boots even where pnpm cannot run (sandboxed/ROFS hosts).
+    # Full `dsh plugin install` (--install) remains the provision-time path.
+    nm = prof_dir / "node_modules" / "@local"
+    nm.mkdir(parents=True, exist_ok=True)
+    link = nm / "dsh-xmpp-wake"
+    if not link.exists():
+        os.symlink(wake_link, link)
+
+    cell["dsh"]["profile_digest"] = digest
+    _write_cell(args.id, cell)
+    _audit(args.id, "dsh.profile.init", {"profile": cell["dsh"]["profile"],
+                                         "digest": digest})
+    out = {"ok": True, "profile_dir": str(prof_dir), "digest": digest}
+    if getattr(args, "install", False):
+        r = subprocess.run([_dsh_bin(), "plugin", "--profile",
+                            cell["dsh"]["profile"], "install"],
+                           cwd=cdir / "dsh-home",
+                           env=dict(os.environ,
+                                    DSH_HOME=str(cdir / "dsh-home"),
+                                    npm_config_store_dir=str(
+                                        cdir / "dsh-home" / ".pnpm-store")),
+                           capture_output=True, text=True, timeout=600)
+        out["install_rc"] = r.returncode
+        out["install_tail"] = (r.stdout + r.stderr).strip()[-500:]
+        if r.returncode != 0:
+            print(json.dumps(out, indent=2))
+            return 1
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def _cell_env(cell: dict[str, Any]) -> dict[str, str]:
+    cdir = _cell_dir(cell["id"])
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(cdir / "workspace"),
+        "DSH_HOME": str(cdir / "dsh-home"),
+        "DSH_PROFILE": cell["dsh"]["profile"],
+        "AGENT_XMPP_HOST": "127.0.0.1",
+        "AGENT_XMPP_PORT": str(cell["ports"]["xmpp_c2s"]),
+        "AGENT_XMPP_DOMAIN": cell["xmpp"]["domain"],
+        "AGENT_XMPP_MUC_DOMAIN": cell["xmpp"]["muc_domain"],
+        "AGENT_XMPP_CONFIG_DIR": str(cdir / "agent-xmpp"),
+        "AGENT_XMPP_NAME": "cell-lead",
+        "CELL_ID": cell["id"],
+        "CELL_MSGBOARD_URL": f"http://127.0.0.1:{cell['ports']['msgboard']}",
+    }
+    key = _read_credential("TRYMORSE_API_KEY")
+    if key:
+        env["TRYMORSE_API_KEY"] = key
+    return env
+
+
+def dsh_start(args) -> int:
+    cell = _read_cell(args.id)
+    cdir = _cell_dir(args.id)
+    port = cell["ports"]["dsh_web"]
+    if _port_open(port):
+        return _err(f"port {port} already in use", "port_in_use")
+    run = cdir / "run"
+    run.mkdir(exist_ok=True)
+    pid = _spawn_logged(
+        [_dsh_bin(), "--profile", cell["dsh"]["profile"],
+         "--port", str(port), "--no-open"],
+        cdir / "run" / "dsh.log", run / "dsh.pid",
+        env=_cell_env(cell))
+    if not _wait_port(port, 30):
+        return _err(f"dsh (pid {pid}) did not open {port} in 30s; "
+                    f"see run/dsh.log", "dsh_boot_failed")
+    cell["dsh"]["pid"] = pid
+    _write_cell(args.id, cell)
+    _audit(args.id, "dsh.start", {"pid": pid, "port": port})
+    print(json.dumps({"ok": True, "pid": pid, "port": port}))
+    return 0
+
+
+def dsh_stop(args) -> int:
+    cell = _read_cell(args.id)
+    pidfile = _cell_dir(args.id) / "run" / "dsh.pid"
+    stopped = None
+    if pidfile.exists():
+        try:
+            pid = int(pidfile.read_text().strip())
+            os.kill(pid, 15)
+            for _ in range(40):
+                try:
+                    os.kill(pid, 0)
+                except OSError:
+                    break
+                time.sleep(0.25)
+            stopped = pid
+        except Exception:
+            pass
+        finally:
+            pidfile.unlink(missing_ok=True)
+    _audit(args.id, "dsh.stop", {"pid": stopped})
+    print(json.dumps({"ok": True, "stopped": stopped}))
+    return 0
+
+
+def cell_bootstrap(args) -> int:
+    """Fixed order (spec/cell.md §6): comms -> profile -> engine -> seed."""
+    steps = getattr(args, "only", None)
+    only = set(steps.split(",")) if steps else None
+
+    def want(step):
+        return only is None or step in only
+
+    if want("comms"):
+        rc = comms_start(args)
+        if rc != 0:
+            _audit(args.id, "cell.bootstrap_failed", {"step": "comms"})
+            return rc
+    if want("dsh"):
+        rc = dsh_init(args)
+        if rc != 0:
+            _audit(args.id, "cell.bootstrap_failed", {"step": "dsh"})
+            return rc
+        rc = dsh_start(args)
+        if rc != 0:
+            _audit(args.id, "cell.bootstrap_failed", {"step": "dsh"})
+            return rc
+    if want("seed"):
+        # Post the seed task to the cell's #tasks channel; the xmpp-wake
+        # plugin (createTask: true) turns it into the root agent's first
+        # task. The root agent must post cell.online within 60 s.
+        cell = _read_cell(args.id)
+        cdir = _cell_dir(args.id)
+        env = dict(os.environ,
+                   AGENT_XMPP_HOST="127.0.0.1",
+                   AGENT_XMPP_PORT=str(cell["ports"]["xmpp_c2s"]),
+                   AGENT_XMPP_DOMAIN=cell["xmpp"]["domain"],
+                   AGENT_XMPP_CONFIG_DIR=str(cdir / "agent-xmpp"),
+                   AGENT_XMPP_NAME="cell-controller")
+        seed = (f"cell {args.id} bootstrap: read your cell-lead role in "
+                f".dsh/agents/roles/, then post cell.online to the msgboard")
+        r = subprocess.run(["agent-xmpp", "--as", "cell-controller",
+                            "send", "tasks", seed],
+                           capture_output=True, text=True, env=env, timeout=60)
+        if r.returncode != 0:
+            _audit(args.id, "cell.bootstrap_failed",
+                   {"step": "seed", "error": (r.stderr or r.stdout)[-300:]})
+            return _err(f"seed post failed: {(r.stderr or r.stdout)[-300:]}",
+                        "bootstrap_failed")
+        _audit(args.id, "cell.bootstrap_ok", {"seed": "posted to #tasks"})
+    cell = _read_cell(args.id)
+    cell["status"] = "active"
+    cell["lifecycle"]["last_activity"] = _now()
+    _write_cell(args.id, cell)
+    print(json.dumps({"ok": True, "cell": args.id, "status": "active"}))
+    return 0
+
+
 def cmd_cell(args, g: dict[str, Any]) -> int:
     global G
     G = g
@@ -782,7 +1014,7 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
     if action == "init-spec":
         return cell_init_spec(args)
     if action == "comms":
-        sub = getattr(args, "comms_action", None)
+        sub = getattr(args, "cell_sub", None)
         if sub == "start":
             return comms_start(args)
         if sub == "stop":
@@ -792,4 +1024,15 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
         if sub == "register":
             return comms_register(args)
         raise SystemExit("agentctl cell comms: start|stop|status|register")
+    if action == "dsh":
+        sub = getattr(args, "cell_sub", None)
+        if sub == "init":
+            return dsh_init(args)
+        if sub == "start":
+            return dsh_start(args)
+        if sub == "stop":
+            return dsh_stop(args)
+        raise SystemExit("agentctl cell dsh: init|start|stop")
+    if action == "bootstrap":
+        return cell_bootstrap(args)
     raise SystemExit(f"agentctl cell: unknown action {action}")

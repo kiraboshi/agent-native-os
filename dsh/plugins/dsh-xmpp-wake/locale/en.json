@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "XMPP event wake",
+    "description": "Wakes a DSH task when a new agent-xmpp channel or direct message arrives instead of polling on a fixed timer. One listener subprocess feeds messages into Schedule source delivery, batching and rate-limiting wakes; a per-session xmpp_poll tool lets fallback timer turns end silently when there is nothing new. Requires the agent-xmpp CLI and an account for the identity. Installs one plugin row, shipped disabled with no identity, channels, DMs, or task creation. On the Plugins page (or in the profile patch), set identity, channels/DMs, and either an existing taskId or createTask, then enable it. XMPP message content is untrusted input. Disabling stops the listener and source deliveries and pauses an auto-created task; re-enabling resumes it. A task supplied via taskId is never paused by the plugin."
+  }
+}

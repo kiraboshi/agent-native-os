@@ -1,0 +1,30 @@
+{
+  "name": "@local/dsh-xmpp-wake",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Event-driven XMPP wake for DSH: listen to agent-xmpp messages, submit them to a Schedule task, and end empty fallback turns silently.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
