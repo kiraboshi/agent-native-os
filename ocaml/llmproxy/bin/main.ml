@@ -41,7 +41,8 @@ let provider_add store name base_url api_key_env api_key_file models_url discove
     | None -> (match api_key_file with Some f -> String.trim (Util.read_file f) | None -> "")
   in
   if api_key = "" then fail "no api key for %s: set the env var or pass --api-key-file" name;
-  let p = { Store.name; base_url = String.trim base_url; api_key;
+  let base_url = String.trim base_url in
+  let p = { Store.name; base_url; base_uri = Uri.of_string base_url; api_key;
             models_url; models = []; pricing = []; models_refreshed_at = None } in
   let p =
     if discover || models_url <> None then

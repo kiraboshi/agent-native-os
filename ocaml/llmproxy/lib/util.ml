@@ -8,24 +8,53 @@ let hex_of_bytes s =
 
 let sha256_hex s = Digestif.SHA256.(to_hex (digest_string s))
 
+(* The local UTC offset only changes at DST transitions, so recompute it at
+   most once a minute per domain instead of calling localtime+gmtime for
+   every ledger record. *)
+let tz_offset : (int * int) ref Domain.DLS.key =
+  Domain.DLS.new_key (fun () -> ref (-1, 0))
+
+let current_tz_offset now =
+  let slot = Domain.DLS.get tz_offset in
+  let minute = int_of_float (now /. 60.0) in
+  match !slot with
+  | (m, off) when m = minute -> off
+  | _ ->
+    let t = Unix.localtime now in
+    let ut = Unix.gmtime now in
+    let to_secs tm = tm.Unix.tm_hour * 3600 + tm.Unix.tm_min * 60 + tm.Unix.tm_sec in
+    let diff = to_secs t - to_secs ut in
+    let off =
+      if diff > 43200 then diff - 86400 else if diff < -43200 then diff + 86400 else diff
+    in
+    slot := (minute, off);
+    off
+
+(* Formatted timestamp cached per second: records are group-committed, so
+   many share a second and reuse the string instead of re-running localtime
+   and Printf.sprintf (~2.5us) for every record. *)
+let iso_cache : (int * string) ref Domain.DLS.key =
+  Domain.DLS.new_key (fun () -> ref (-1, ""))
+
 let now_iso () =
   let now = Unix.time () in
-  let t = Unix.localtime now in
-  let ut = Unix.gmtime now in
-  let to_secs tm =
-    tm.Unix.tm_hour * 3600 + tm.Unix.tm_min * 60 + tm.Unix.tm_sec
-  in
-  let off =
-    let a = to_secs t and b = to_secs ut in
-    let diff = a - b in
-    if diff > 43200 then diff - 86400 else if diff < -43200 then diff + 86400 else diff
-  in
-  let sign = if off < 0 then '-' else '+' in
-  let off = abs off in
-  Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02d%c%02d%02d"
-    (t.Unix.tm_year + 1900) (t.Unix.tm_mon + 1) t.Unix.tm_mday
-    t.Unix.tm_hour t.Unix.tm_min t.Unix.tm_sec sign (off / 3600)
-    (off mod 3600 / 60)
+  let sec = int_of_float now in
+  let slot = Domain.DLS.get iso_cache in
+  match !slot with
+  | (s, str) when s = sec -> str
+  | _ ->
+    let t = Unix.localtime now in
+    let off = current_tz_offset now in
+    let sign = if off < 0 then '-' else '+' in
+    let off = abs off in
+    let str =
+      Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02d%c%02d%02d"
+        (t.Unix.tm_year + 1900) (t.Unix.tm_mon + 1) t.Unix.tm_mday
+        t.Unix.tm_hour t.Unix.tm_min t.Unix.tm_sec sign (off / 3600)
+        (off mod 3600 / 60)
+    in
+    slot := (sec, str);
+    str
 
 (* Canonical JSON: keys sorted, no whitespace. Output is byte-identical to
    yojson's writer for the same value (strings escaped the same way), but

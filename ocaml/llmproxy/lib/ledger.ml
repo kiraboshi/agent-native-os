@@ -311,3 +311,49 @@ let verify (t : t) : [ `Ok | `Bad ] * int * string * int option * string option 
            | _ -> bad "prev_hash mismatch")
   in
   loop 0 genesis (records t)
+
+(* Verify the chain and accumulate the usage cost split in one pass over the
+   ledger, so /health does not parse the whole file twice. *)
+type summary = {
+  verdict : [ `Ok | `Bad ];
+  records : int;
+  head_hash : string;
+  cached_cost_usd : float;
+  new_inference_cost_usd : float;
+  computed_cost_usd : float;
+  cost_usd : float;
+}
+
+let summarize (t : t) : summary =
+  let cached = ref 0. and new_ = ref 0. and computed = ref 0. and cost = ref 0. in
+  let rec loop n prev = function
+    | [] -> (`Ok, n, prev, None, None)
+    | rec_ :: rest ->
+      let n = n + 1 in
+      if Util.member_s "event" rec_ = Some "usage" then begin
+        let f k = match Util.member_f k rec_ with Some x -> x | None -> 0. in
+        cached := !cached +. f "cached_input_cost_usd";
+        new_ := !new_ +. f "new_inference_cost_usd";
+        computed := !computed +. f "computed_cost_usd";
+        cost := !cost +. f "cost_usd"
+      end;
+      let bad reason =
+        (`Bad, n, prev, (match Util.member_i "seq" rec_ with Some s -> Some s | None -> None), Some reason)
+      in
+      if Util.member "_bad" rec_ <> None then bad "invalid JSON"
+      else
+        match Util.member_i "seq" rec_ with
+        | Some seq when seq <> n -> bad "seq != position"
+        | _ ->
+          (match Util.member "prev_hash" rec_ with
+           | Some (`String ph) when ph = prev ->
+             (match Util.member "hash" rec_ with
+              | Some (`String h) when h = content_hash rec_ ->
+                loop n h rest
+              | _ -> bad "hash mismatch")
+           | _ -> bad "prev_hash mismatch")
+  in
+  let verdict, n, head_hash, _, _ = loop 0 genesis (records t) in
+  { verdict; records = n; head_hash;
+    cached_cost_usd = !cached; new_inference_cost_usd = !new_;
+    computed_cost_usd = !computed; cost_usd = !cost }

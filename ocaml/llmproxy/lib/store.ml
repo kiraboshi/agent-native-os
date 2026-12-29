@@ -4,6 +4,7 @@
 type provider = {
   name : string;
   base_url : string;           (* e.g. https://inference.trymorse.ai/v1 *)
+  base_uri : Uri.t;            (* [base_url] parsed once; Uri.of_string costs ~5us *)
   api_key : string;            (* real key; never leaves the proxy *)
   models_url : string option;
   models : Yojson.Basic.t list;
@@ -140,7 +141,7 @@ let provider_of_json j : provider option =
       | _ -> []
     in
     Some
-      { name; base_url; api_key;
+      { name; base_url; base_uri = Uri.of_string base_url; api_key;
         models_url = member_s "models_url" j;
         models = member_list "models" j;
         pricing;

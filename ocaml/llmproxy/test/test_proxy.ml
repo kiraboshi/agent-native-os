@@ -209,7 +209,9 @@ let main () =
   let prices = Discover.prices_from_models p in
   List.iter (fun (m, pr) -> Store.set_price store ~provider:"acme" ~model:m pr) prices;
   Store.save_providers store
-    [ ("acme", { Store.name = "acme"; base_url = Printf.sprintf "http://127.0.0.1:%d/v1" up_port;
+    [ ("acme", { Store.name = "acme";
+                 base_url = Printf.sprintf "http://127.0.0.1:%d/v1" up_port;
+                 base_uri = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d/v1" up_port);
                  api_key = "real-secret-key"; models_url = None;
                  models = List.map (fun m -> m.Discover.raw) p; pricing = prices;
                  models_refreshed_at = Some (Util.now_iso ()) }) ];
@@ -346,7 +348,9 @@ let main () =
   check "upstream unreachable 502" (st = 502 && err_code body = "upstream_error");
   (* restore provider *)
   Store.save_providers store
-    [ ("acme", { Store.name = "acme"; base_url = Printf.sprintf "http://127.0.0.1:%d/v1" up_port;
+    [ ("acme", { Store.name = "acme";
+                 base_url = Printf.sprintf "http://127.0.0.1:%d/v1" up_port;
+                 base_uri = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d/v1" up_port);
                  api_key = "real-secret-key"; models_url = None;
                  models = List.map (fun m -> m.Discover.raw) p; pricing = prices;
                  models_refreshed_at = Some (Util.now_iso ()) }) ];
@@ -505,6 +509,7 @@ let main () =
   Store.save_providers store
     ((List.filter (fun (n, _) -> n <> "ka") (Store.load_providers store))
      @ [ ("ka", { Store.name = "ka"; base_url = Printf.sprintf "http://127.0.0.1:%d/v1" !ka_port;
+                  base_uri = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d/v1" !ka_port);
                   api_key = "ka-secret"; models_url = None; models = []; pricing = [];
                   models_refreshed_at = Some (Util.now_iso ()) }) ]);
   let key_ka_raw = "sk-cell-" ^ Util.url_safe_token 24 in

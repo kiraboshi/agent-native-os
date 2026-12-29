@@ -335,6 +335,32 @@ let usage_from_json (body : string) : Yojson.Basic.t option =
   | _ -> None
   | exception _ -> None
 
+(* /health verifies the hash chain and sums usage costs, which is a full
+   parse + re-hash of the ledger (~11us per record). Cache the result keyed on
+   the ledger file's (mtime, size) so a scrape does not re-read the whole
+   file every time it is unchanged. *)
+let health_mutex = Mutex.create ()
+let health_cache : (string, float * int * Ledger.summary) Hashtbl.t = Hashtbl.create 2
+
+let health_summary cfg =
+  let path = Store.ledger_path cfg.store in
+  let stamp = Store.file_stamp path in
+  Mutex.lock health_mutex;
+  let cached =
+    match Hashtbl.find_opt health_cache path with
+    | Some (mtime, size, s) when (mtime, size) = stamp -> Some s
+    | _ -> None
+  in
+  Mutex.unlock health_mutex;
+  match cached with
+  | Some s -> s
+  | None ->
+    let s = Ledger.summarize (Store.ledger cfg.store) in
+    Mutex.lock health_mutex;
+    Hashtbl.replace health_cache path (fst stamp, snd stamp, s);
+    Mutex.unlock health_mutex;
+    s
+
 (* ---- the handler ------------------------------------------------------ *)
 
 (* [writer] is cohttp-eio's per-request writer (the connection's request
@@ -350,31 +376,18 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
   let reply status j = respond (respond_json ~status j) in
   let deny status ~reason ~message = respond (refuse ~status ~reason ~message) in
   if meth = `GET && path = "/health" then
-    let v = Ledger.verify (Store.ledger cfg.store) in
-    let ok, n, _, _, _ = v in
-    (* Cumulative split of cost: cached prefix vs. new inference. *)
-    let cached_cost = ref 0. and new_cost = ref 0. and computed = ref 0. and cost = ref 0. in
-    List.iter
-      (fun r ->
-         if Util.member_s "event" r = Some "usage" then begin
-           let f k = match Util.member_f k r with Some x -> x | None -> 0. in
-           cached_cost := !cached_cost +. f "cached_input_cost_usd";
-           new_cost := !new_cost +. f "new_inference_cost_usd";
-           computed := !computed +. f "computed_cost_usd";
-           cost := !cost +. f "cost_usd"
-         end)
-      (Ledger.records (Store.ledger cfg.store));
+    let s = health_summary cfg in
     reply `OK
       (`Assoc
          [ ("ok", `Bool true);
            ("version", `String "0.2.0");
-           ("ledger", `Assoc [("ok", `Bool (ok = `Ok)); ("records", `Int n)]);
+           ("ledger", `Assoc [("ok", `Bool (s.Ledger.verdict = `Ok)); ("records", `Int s.records)]);
            ("providers", `List (List.map (fun (n, _) -> `String n) (Store.load_providers cfg.store)));
            ("cost", `Assoc
-                      [ ("total_usd", `Float !cost);
-                        ("cached_input_usd", `Float !cached_cost);
-                        ("new_inference_usd", `Float !new_cost);
-                        ("computed_usd", `Float !computed) ]) ])
+                      [ ("total_usd", `Float s.cost_usd);
+                        ("cached_input_usd", `Float s.cached_cost_usd);
+                        ("new_inference_usd", `Float s.new_inference_cost_usd);
+                        ("computed_usd", `Float s.computed_cost_usd) ]) ])
   else
     match authenticate cfg headers with
     | Error err ->
@@ -436,8 +449,7 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
                         | `Bool b -> b | _ -> false | exception _ -> false)
                      | None -> false
                    in
-                   let base = Uri.of_string p.base_url in
-                   let target = join_url base upstream_path query in
+                   let target = join_url p.base_uri upstream_path query in
                    let req_id = Util.random_hex 8 in
                    Meter.enter cfg.meter key.principal;
                    Fun.protect
