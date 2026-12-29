@@ -81,6 +81,35 @@ let build_record ~seq ~prev event fields =
   | `Assoc kvs -> `Assoc (kvs @ [("hash", `String (content_hash rec_))])
   | v -> v
 
+(* Like [build_record], but also returns the canonical JSON string of the
+   finished record. The body is serialized once to compute its hash and the
+   hash field is then spliced into that string at its sorted position, so the
+   fields are not serialized a second time. *)
+let build_record_with_json ~seq ~prev event fields =
+  let rec_ =
+    `Assoc
+      ([("seq", `Int seq); ("ts", `String (Util.now_iso ()));
+        ("event", `String event)]
+       @ fields
+       @ [("prev_hash", `String prev)])
+  in
+  match rec_ with
+  | `Assoc kvs ->
+    (* Serialize the body once, hash it, then splice the hash field into the
+       canonical string at its sorted position instead of serializing every
+       field a second time. *)
+    let body_json, splice = Util.canonical_assoc_with_splice_point kvs in
+    let hash = Util.sha256_hex body_json in
+    let field = "\"hash\":" ^ Util.json_string hash in
+    (* [splice] is the offset of the comma before the first key that sorts
+       after "hash" (or the closing brace if there is none). *)
+    let before = String.sub body_json 0 splice in
+    let after = String.sub body_json splice (String.length body_json - splice) in
+    let finished_json = before ^ "," ^ field ^ after in
+    let finished = `Assoc (kvs @ [("hash", `String hash)]) in
+    (finished, finished_json)
+  | v -> (v, Util.canonical_json v)
+
 (* Append one record. Serialised by the ledger lock; the tail cache avoids a
    full-file read, and [fsync] makes it durable before returning. *)
 let append (t : t) (event : string) (fields : (string * Yojson.Basic.t) list)
@@ -115,21 +144,22 @@ let append_many (t : t) (items : (string * (string * Yojson.Basic.t) list) list)
         let rec build seq prev acc = function
           | [] -> (seq, prev, List.rev acc)
           | (event, fields) :: rest ->
-            let rec_ = build_record ~seq:(seq + 1) ~prev event fields in
+            let rec_, json = build_record_with_json ~seq:(seq + 1) ~prev event fields in
             let h =
               match Util.member_s "hash" rec_ with Some h -> h | None -> prev
             in
-            build (seq + 1) h (rec_ :: acc) rest
+            build (seq + 1) h ((rec_, json) :: acc) rest
         in
-        let seq1, prev1, recs = build seq0 prev0 [] items in
+        let seq1, prev1, pairs = build seq0 prev0 [] items in
+        let recs = List.map fst pairs in
         let oc =
           open_out_gen [Open_append; Open_creat; Open_binary] 0o600 t.path
         in
         List.iter
-          (fun r ->
-             output_string oc (Util.canonical_json r);
+          (fun (_, json) ->
+             output_string oc json;
              output_char oc '\n')
-          recs;
+          pairs;
         flush oc;
         Unix.fsync (Unix.descr_of_out_channel oc);
         close_out oc;

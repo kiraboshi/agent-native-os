@@ -318,7 +318,9 @@ let usage_from_sse (body : string) : Yojson.Basic.t option =
   |> List.iter (fun line ->
       if Util.starts_with ~prefix:"data:" line then begin
         let payload = String.trim (String.sub line 5 (String.length line - 5)) in
-        if payload <> "" && payload <> "[DONE]" then
+        (* Most SSE chunks are token deltas with no usage object; skip the
+           JSON parse entirely unless the chunk can carry one. *)
+        if payload <> "" && payload <> "[DONE]" && Util.contains_substring ~needle:"\"usage\"" payload then
           match Yojson.Basic.from_string payload with
           | `Assoc _ as j ->
             (match Util.member "usage" j with Some (`Assoc _ as u) -> last := Some u | _ -> ())
@@ -416,13 +418,23 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
                      ~path:upstream_path;
                    deny `Too_many_requests ~reason ~message:("quota exceeded: " ^ reason)
                  | None ->
-                   let model, streamed =
-                     match Yojson.Basic.from_string body_str with
-                     | `Assoc _ as j ->
-                       ((match Util.member_s "model" j with Some m -> m | None -> ""),
-                        (match Util.member_b "stream" j with Some b -> b | None -> false))
-                     | _ -> ("", false)
-                     | exception _ -> ("", false)
+                   (* Only the top-level "model" and "stream" fields are
+                      needed; scanning for them avoids parsing the whole
+                      body (prompts can be tens of KB). *)
+                   let raw = Util.top_level_raw_fields [ "model"; "stream" ] body_str in
+                   let model =
+                     match List.assoc_opt "model" raw with
+                     | Some v ->
+                       (match Yojson.Basic.from_string v with
+                        | `String m -> m | _ -> "" | exception _ -> "")
+                     | None -> ""
+                   in
+                   let streamed =
+                     match List.assoc_opt "stream" raw with
+                     | Some v ->
+                       (match Yojson.Basic.from_string v with
+                        | `Bool b -> b | _ -> false | exception _ -> false)
+                     | None -> false
                    in
                    let base = Uri.of_string p.base_url in
                    let target = join_url base upstream_path query in

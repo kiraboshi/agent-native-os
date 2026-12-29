@@ -27,32 +27,206 @@ let now_iso () =
     t.Unix.tm_hour t.Unix.tm_min t.Unix.tm_sec sign (off / 3600)
     (off mod 3600 / 60)
 
-(* Canonical JSON: keys sorted, no whitespace. Strings are escaped with
-   yojson's own writer so the output matches the Python implementation. *)
-let rec_sort = function
-  | `Assoc kvs -> `Assoc (List.sort (fun (a, _) (b, _) -> String.compare a b) kvs)
-  | v -> v
+(* Canonical JSON: keys sorted, no whitespace. Output is byte-identical to
+   yojson's writer for the same value (strings escaped the same way), but
+   scalar values are written directly instead of via Yojson.Basic.to_string,
+   which dominated per-request cost for ledger records. *)
+let add_escaped_string (buf : Buffer.t) (s : string) : unit =
+  Buffer.add_char buf '"';
+  let n = String.length s in
+  let start = ref 0 in
+  let i = ref 0 in
+  while !i < n do
+    let c = String.unsafe_get s !i in
+    let code = Char.code c in
+    if c = '"' || c = '\\' || code < 0x20 || code = 0x7f then begin
+      if !i > !start then Buffer.add_substring buf s !start (!i - !start);
+      (match c with
+       | '"' -> Buffer.add_string buf "\\\""
+       | '\\' -> Buffer.add_string buf "\\\\"
+       | '\n' -> Buffer.add_string buf "\\n"
+       | '\r' -> Buffer.add_string buf "\\r"
+       | '\t' -> Buffer.add_string buf "\\t"
+       | '\b' -> Buffer.add_string buf "\\b"
+       | '\012' -> Buffer.add_string buf "\\f"
+       | _ ->
+         Buffer.add_string buf "\\u00";
+         Buffer.add_char buf "0123456789abcdef".[code lsr 4];
+         Buffer.add_char buf "0123456789abcdef".[code land 0xf]);
+      start := !i + 1
+    end;
+    incr i
+  done;
+  if !start < n then Buffer.add_substring buf s !start (n - !start);
+  Buffer.add_char buf '"'
+
+(* Floats are delegated to yojson so the byte output (and therefore the
+   ledger hash) matches the Python implementation exactly; records contain
+   only a handful of floats, so this is not a hot spot. *)
+let add_float (buf : Buffer.t) (f : float) : unit =
+  Buffer.add_string buf (Yojson.Basic.to_string (`Float f))
+
+let rec add_value (buf : Buffer.t) = function
+  | `Assoc kvs ->
+    Buffer.add_char buf '{';
+    let kvs = List.sort (fun (a, _) (b, _) -> String.compare a b) kvs in
+    List.iteri (fun i (k, v) ->
+        if i > 0 then Buffer.add_char buf ',';
+        add_escaped_string buf k;
+        Buffer.add_char buf ':';
+        add_value buf v) kvs;
+    Buffer.add_char buf '}'
+  | `List xs ->
+    Buffer.add_char buf '[';
+    List.iteri (fun i v -> if i > 0 then Buffer.add_char buf ','; add_value buf v) xs;
+    Buffer.add_char buf ']'
+  | `String s -> add_escaped_string buf s
+  | `Int i -> Buffer.add_string buf (string_of_int i)
+  | `Intlit s -> Buffer.add_string buf s
+  | `Float f -> add_float buf f
+  | `Bool true -> Buffer.add_string buf "true"
+  | `Bool false -> Buffer.add_string buf "false"
+  | `Null -> Buffer.add_string buf "null"
+  | `Tuple _ | `Variant _ ->
+    (* Yojson.Basic.t has no tuple/variant values; fail loudly rather than
+       emitting invalid JSON if one ever reaches the canonical writer. *)
+    failwith "canonical_json: unsupported JSON value"
 
 let canonical_json (j : Yojson.Basic.t) : string =
-  let buf = Buffer.create 128 in
-  let rec go = function
-    | `Assoc kvs ->
-      Buffer.add_char buf '{';
-      let kvs = List.sort (fun (a, _) (b, _) -> String.compare a b) kvs in
-      List.iteri (fun i (k, v) ->
-          if i > 0 then Buffer.add_char buf ',';
-          Buffer.add_string buf (Yojson.Basic.to_string (`String k));
-          Buffer.add_char buf ':';
-          go v) kvs;
-      Buffer.add_char buf '}'
-    | `List xs ->
-      Buffer.add_char buf '[';
-      List.iteri (fun i v -> if i > 0 then Buffer.add_char buf ','; go v) xs;
-      Buffer.add_char buf ']'
-    | v -> Buffer.add_string buf (Yojson.Basic.to_string v)
-  in
-  go j;
+  let buf = Buffer.create 256 in
+  add_value buf j;
   Buffer.contents buf
+
+(* Serialize an association in canonical (sorted-key) order and return the
+   offset at which ",<field>" can be inserted so the result is still sorted
+   (the position right before the comma that precedes the first key greater
+   than "hash", or before the closing brace). *)
+let canonical_assoc_with_splice_point (kvs : (string * Yojson.Basic.t) list)
+    : string * int =
+  let sorted = List.sort (fun (a, _) (b, _) -> String.compare a b) kvs in
+  let buf = Buffer.create 256 in
+  Buffer.add_char buf '{';
+  let splice = ref (-1) in
+  List.iteri (fun i (k, v) ->
+      if !splice < 0 && String.compare k "hash" > 0 then splice := Buffer.length buf;
+      if i > 0 then Buffer.add_char buf ',';
+      add_escaped_string buf k;
+      Buffer.add_char buf ':';
+      add_value buf v) sorted;
+  if !splice < 0 then splice := Buffer.length buf;
+  Buffer.add_char buf '}';
+  let body = Buffer.contents buf in
+  (body, !splice)
+
+(* Naive substring search; [needle] is short in every call site here. *)
+let contains_substring ~(needle : string) (haystack : string) : bool =
+  let nl = String.length needle and hl = String.length haystack in
+  if nl = 0 then true
+  else if nl > hl then false
+  else begin
+    let found = ref false in
+    let i = ref 0 in
+    while not !found && !i <= hl - nl do
+      let j = ref 0 in
+      while !j < nl && String.unsafe_get haystack (!i + !j) = String.unsafe_get needle !j do
+        incr j
+      done;
+      if !j = nl then found := true else incr i
+    done;
+    !found
+  end
+
+let json_string (s : string) : string =
+  let buf = Buffer.create (String.length s + 2) in
+  add_escaped_string buf s;
+  Buffer.contents buf
+
+(* Extract a few top-level fields from a JSON object without parsing the
+   rest of the document. LLM request bodies are large (prompts) and the proxy
+   only needs "model" and "stream"; a full parse costs ~10us per 2KB of body.
+   Returns the raw JSON text of each requested field's value (None if the
+   document is not an object, the field is absent, or the input is malformed;
+   callers still validate what they decode). *)
+let top_level_raw_fields (wanted : string list) (s : string) : (string * string) list =
+  let n = String.length s in
+  let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' in
+  let skip_ws i = let j = ref i in while !j < n && is_ws s.[!j] do incr j done; !j in
+  (* skip a JSON string starting at the opening quote; returns index after it *)
+  let skip_string i =
+    let j = ref (i + 1) in
+    let fin = ref false in
+    while not !fin && !j < n do
+      match s.[!j] with
+      | '"' -> fin := true; incr j
+      | '\\' -> j := !j + 2
+      | _ -> incr j
+    done;
+    !j
+  in
+  (* skip any JSON value starting at i; returns index after it *)
+  let skip_value i =
+    let i = skip_ws i in
+    if i >= n then i
+    else match s.[i] with
+      | '"' -> skip_string i
+      | '{' | '[' ->
+        let depth = ref 0 in
+        let j = ref i in
+        let fin = ref false in
+        while not !fin && !j < n do
+          (match s.[!j] with
+           | '"' -> j := skip_string !j
+           | '{' | '[' -> incr depth; incr j
+           | '}' | ']' ->
+             decr depth;
+             incr j;
+             if !depth = 0 then fin := true
+           | _ -> incr j)
+        done;
+        !j
+      | _ ->
+        let j = ref i in
+        while !j < n && not (is_ws s.[!j]) && s.[!j] <> ',' && s.[!j] <> '}' && s.[!j] <> ']' do
+          incr j
+        done;
+        !j
+  in
+  let i0 = skip_ws 0 in
+  if i0 >= n || s.[i0] <> '{' then []
+  else begin
+    let acc = ref [] in
+    let i = ref (skip_ws (i0 + 1)) in
+    let done_ = ref (!i >= n || s.[!i] = '}') in
+    while not !done_ do
+      if !i >= n || s.[!i] <> '"' then done_ := true
+      else begin
+        let ks = !i in
+        let ke = skip_string ks in
+        let raw_key = String.sub s (ks + 1) (max 0 (ke - ks - 2)) in
+        let key =
+          if String.contains raw_key '\\' then
+            (try match Yojson.Basic.from_string ("\"" ^ raw_key ^ "\"") with
+               | `String k -> k | _ -> raw_key
+             with _ -> raw_key)
+          else raw_key
+        in
+        let j = skip_ws ke in
+        if j < n && s.[j] = ':' then begin
+          let vs = skip_ws (j + 1) in
+          let ve = skip_value vs in
+          if List.mem key wanted then acc := (key, String.sub s vs (ve - vs)) :: !acc;
+          (* Stop as soon as every wanted field has been seen: the rest of a
+             request body is usually a large prompt. *)
+          if List.for_all (fun w -> List.mem_assoc w !acc) wanted then done_ := true
+          else begin
+            let j = skip_ws ve in
+            if j < n && s.[j] = ',' then i := skip_ws (j + 1) else done_ := true
+          end
+        end else done_ := true
+      end
+    done;
+    List.rev !acc
+  end
 
 let member key = function
   | `Assoc kvs -> List.assoc_opt key kvs
@@ -141,18 +315,30 @@ let parse_duration s =
   in
   f *. mult
 
+(* One /dev/urandom fd per domain: opening the device per call cost ~200us,
+   far more than the request's JSON work. Reads are short and blocking; the
+   fd is never closed (it lives as long as the domain). *)
+let urandom_fd : Unix.file_descr Domain.DLS.key =
+  Domain.DLS.new_key (fun () -> Unix.openfile "/dev/urandom" [Unix.O_RDONLY] 0)
+
+let read_urandom n =
+  let fd = Domain.DLS.get urandom_fd in
+  let buf = Bytes.create n in
+  let rec loop off =
+    if off < n then
+      match Unix.read fd buf off (n - off) with
+      | 0 -> failwith "urandom: unexpected EOF"
+      | k -> loop (off + k)
+      | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop off
+  in
+  loop 0;
+  buf
+
 let random_hex n =
-  let ic = open_in_bin "/dev/urandom" in
-  Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-      let s = really_input_string ic n in
-      hex_of_bytes s)
+  hex_of_bytes (Bytes.to_string (read_urandom n))
 
 let url_safe_token nbytes =
-  let ic = open_in_bin "/dev/urandom" in
-  let raw =
-    Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-        really_input_string ic nbytes)
-  in
+  let raw = Bytes.to_string (read_urandom nbytes) in
   (* base64url without padding *)
   let tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" in
   let b = Buffer.create ((nbytes * 4 + 2) / 3) in

@@ -264,8 +264,28 @@ let save_keys t (ks : (string * key) list) =
   Util.write_json_atomic (keys_path t)
     (`Assoc [("keys", `Assoc (List.map (fun (id, k) -> (id, key_to_json k)) ks))])
 
+(* Per-domain index from key_hash to key, rebuilt whenever the keys snapshot
+   changes (compared by physical identity: [load_keys] returns the same list
+   for as long as the file's stamp is unchanged). Without it every request
+   scans every key linearly, which is ~10us at 1k keys and ~100us at 10k. *)
+let key_index : ((string * key) list * (string, string * key) Hashtbl.t) option ref Domain.DLS.key =
+  Domain.DLS.new_key (fun () -> ref None)
+
 let find_key_by_hash t hash =
-  List.find_opt (fun (_, k) -> k.key_hash = hash) (load_keys t)
+  let keys = load_keys t in
+  let slot = Domain.DLS.get key_index in
+  let idx =
+    match !slot with
+    | Some (ks, idx) when ks == keys -> idx
+    | _ ->
+      let idx = Hashtbl.create (max 16 (List.length keys)) in
+      List.iter (fun ((_, k) as entry) ->
+          if not (Hashtbl.mem idx k.key_hash) then Hashtbl.replace idx k.key_hash entry)
+        keys;
+      slot := Some (keys, idx);
+      idx
+  in
+  Hashtbl.find_opt idx hash
 
 let create dir =
   Util.mkdir_p dir 0o700;
