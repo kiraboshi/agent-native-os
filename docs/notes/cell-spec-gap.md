@@ -1,0 +1,162 @@
+# Cell spec vs implementation — gap analysis
+
+`spec/cell.md` (362 lines) is the design target. What landed in PR #3
+(`609a663`) is the **lifecycle skeleton plus the comms and DSH materialization
+steps**; the isolation boundary (netns wiring, cgroup enforcement, mount ns,
+seccomp) is only partially present, and the audit/mirror/evidence/quota
+subsystems are not there yet.
+
+Status line of the spec still says "nothing here is implemented" — that is now
+stale and should be updated.
+
+## Implemented
+
+| Spec section | What exists | Where |
+|---|---|---|
+| §1 identity | cell id `c-<8hex>`, UID range 20000–29999, domain `<id>.cells.local`, MUC `conference.<id>.cells.local` | `src/agentctl_cell.py:35-52`, `_plan_for_index` |
+| §2 layout | `cells/<id>/` tree: `cell.json`, `runtime/`, `dsh-home/`, `workspace/`, `agent-xmpp/`, `comms/`, `audit/`, `mirror/spool/`, `evidence/` | `cell_create` (`:292`) |
+| §3 allocation | flock-ed `runtime/controller/alloc.db`, display 120+10N, ports 19300+100N, 100-cell cap, port offsets (c2s +0, msgboard +2, component +3, CDP +10..19, HTTP +20..29, DSH web +30, quota +31) | `:127-184` |
+| §5 comms (partial) | Prosody config rendered from `spec/templates/prosody.cell.cfg.lua`; start/stop/status; `comms register` via `prosodyctl`; msgboard init + serve; pidfiles, health-gated `_wait_port` | `:536-766` |
+| §6 DSH (partial) | profile materialization from `dsh/cell-profile/` (placeholders filled), digest recorded, skills copied, fleet roles seeded from `dsh/fleet-roles/`, xmpp-wake link materialized; `dsh start/stop`; `bootstrap --only comms,dsh,seed` | `:767-996` |
+| §8 audit (partial) | `audit/cell.jsonl` hash chain with flock/fsync/0600, `prev_hash` + sha256, actions `cell.create`, `comms.start`, `dsh.profile.init`, … | `_audit` (`:248`) |
+| §9 lifecycle (partial) | `create`, `list`, `show`, `status`, `destroy` (archives chains, keeps evidence), `gc` (dry-run default, TTL/lease reasons), `init-spec`; NEEDS_ROOT for service-account tier; `isolation_caveat: "A3 residual"` and `mirror.integrity: "best-effort"` recorded | `:290-534` |
+| §10 threat model (partial) | service-account tier records the UID/account; netns + cgroup node created by `scripts/provision-cell.sh` | `scripts/provision-cell.sh` |
+
+## Not implemented (spec section → gap)
+
+### Isolation boundary — the largest gap (§4)
+
+- **setpriv spawn** — cell processes are spawned as the controller user
+  (`_spawn_logged`); there is no `setpriv --reuid=<cell-uid> --clear-groups
+  --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all`.
+  `provision-cell.sh` creates the account and the netns, but nothing enters
+  them.
+- **netns** — `ip netns add cell-<id>` exists in `provision-cell.sh`; no code
+  runs a cell process inside the netns (`ip netns exec` / `nsenter` absent).
+  The `[network] policy` value is validated but never acted on; the egress
+  allowlist (`nftables`, bridge `agentctl-cells0`) does not exist.
+- **cgroup v2** — `provision-cell.sh` creates `agentctl-cells.slice/cell-<id>.slice`
+  and writes limits; nothing places processes into it (`cgroup.procs` writes
+  absent), and the session-sum ≤ cell-cap check (`budget_exceeded`) is absent.
+  `memory.high` 85%, `memory.swap.max=0`, `cpu.weight`, `io.max` are not set.
+- **mount ns** — no `make-rprivate`, no private `/tmp`, no masked `/home`,
+  `/root`, `~/.ssh`, sibling roots, no ro `/nix/store`, no `hidepid=2`.
+- **seccomp** — no block on `unshare(CLONE_NEWUSER|CLONE_NEWNET)`, `mount`,
+  `pivot_root`.
+- **Tier-1 (same-uid)** is the default in `DEFAULT_CELL_TOML` and the only tier
+  that works end-to-end; the spec calls this the "P0 no-netns tier" fallback.
+
+### Comms fabric gaps (§5)
+
+- **Accounts**: no `prosodyctl register` at create (only the manual `comms
+  register` verb), no random per-cell password generation, no `AGENT_XMPP_*`
+  password injection, no credential regeneration on clone.
+- **Msgboard token custody**: `operator.token` path is reported, but the
+  "controller-side only" rule, agent bearer tokens via `/v1/join`, and the
+  token-leak auditor (`comms.token_leak`) are absent.
+- **Cell→parent bridge**: `comms/bridge/bridge.sock` directory is not created;
+  no relay, no signed envelopes, no heartbeat gap detection.
+- **Comms hash chain**: `comms/audit/comms.jsonl` is not written; only the
+  cell-lifecycle chain exists.
+- **Lifecycle of comms state**: stop does not do a clean SQLite close; destroy
+  does not archive to `runtime/audit/archive/<id>/`; `cell comms snapshot`
+  does not exist.
+
+### DSH gaps (§6)
+
+- **Profile**: `maxDepth` ≥ 2 for the subagent tool is not set anywhere in
+  `dsh/cell-profile/cordis.patch.yml` (spec requires it for fleet nesting).
+- **Bootstrap order** (§6): implemented as `--only` steps, but there is no
+  fixed-order fail-closed sequence with audit per step, no `cell.online`
+  signed msgboard post within 60 s (`bootstrap_failed{step=seed}`), no
+  `fleet.json` registration, no `cell.bootstrap_ok` / TTL clock start.
+- **Parent→cell control**: no DSH web API `session/prompt` client, no
+  controller-side `dsh-token`, no XMPP/msgboard wake path, no one-shot exec.
+- **`cell reprovision`** does not exist.
+
+### LLM quota (§7)
+
+- No `cellquota` proxy integration: the port is allocated (`+31`) and
+  `tokens_per_hour` recorded, but no proxy is started per cell, no provider
+  `baseURL` rewrite in the profile, no dummy key, no `budget/quota.json`
+  ledger, no 429 enforcement, no `cell quota show|reset`.
+- `src/llmproxy.py` implements the proxy itself (see `docs/llmproxy.md`) but
+  nothing wires it into a cell.
+
+### Audit, evidence, observability (§8)
+
+- `audit/dsh/<session>.jsonl` per-session chains are not written.
+- **Parent mirror** absent: no `mirror/spool/<seq>.json` appends, no
+  `cell-mirror@<cell>` reader, no `{mirror_seq, cell_seq, cell_hash,
+  prev_mirror_hash, mirror_hash}` chain, no unix datagram transport, no
+  `mirror.lag` throttle, no `audit.broken` → `QUARANTINED`.
+- **Evidence fan-in** (`cell evidence collect`, `cell report`) absent.
+- **Health**: `cell status` does not read cgroup PSI (`memory.pressure
+  avg10 > 25`, `oom_kill` → DEGRADED), no `mirror.lag > 1000` /
+  `audit.verified:false` → QUARANTINED, no `--watch`, no `fleet status`.
+- Cross-cell gateway absent (non-goal for v1, but the `QUARANTINED` state
+  depends on it).
+
+### Lifecycle and CLI (§9)
+
+Commands in the spec but **not** in the parser (`src/agentctl.py:3438`):
+
+| Missing command | Spec section |
+|---|---|
+| `cell provision` | §9 (root-side materialization; `provision-cell.sh` exists but no `agentctl cell provision` verb) |
+| `cell start` / `cell stop` | §9 (only `comms start/stop` and `dsh start/stop`) |
+| `cell snapshot` | §9 (cgroup freeze + rsync + `snapshot.json`) |
+| `cell clone` | §9 |
+| `cell evidence collect` / `cell report` | §8 |
+| `cell audit verify` | §8 |
+| `cell mirror status` | §8 |
+| `cell quota show` / `reset` | §7 |
+| `cell comms snapshot` | §5 |
+| `cell reprovision` | §6 |
+| `fleet status` | §8/§9 |
+
+Other §9 gaps:
+
+- **TTL/lease/GC**: `gc` computes `ttl_expired` / lease from
+  `last_activity`, but there is no controller-observed liveness feed (DSH
+  session events + msgboard traffic), no `cell.json` flock against
+  start/destroy/snapshot races, no monotonic+wall dual timestamps.
+- **`--json` everywhere**: the cell verbs print pretty JSON unconditionally and
+  the CLI has no `--json` flag at all; the spec's convention is unmet.
+- **Exit codes**: spec says 0/1/2/3; only 1 (error) and `NEEDS_ROOT` (3) are
+  used consistently.
+- **`cell.toml`**: `[network] policy = "netns"` validates but has no effect;
+  `max_depth > 0` without root tier is rejected (matches spec).
+
+### Threat model (§10) — status by row
+
+| ID | Spec mitigation | Status |
+|---|---|---|
+| T-C1 | dedicated UID + mount-ns masking + no-new-privs + cleared bounding set | account exists; masking/no-new-privs/bounding-set absent |
+| T-C2 | per-cell UID + netns loopback + masked sibling roots + private /tmp | netns created; nothing runs inside it; masking/tmp absent |
+| T-C3 | s2s disabled AND no route to host loopback; root-owned config; nftables | s2s disabled in config; no netns isolation, no nftables |
+| T-C4 | root-owned append-via-socket + parent mirror anchoring | chain is controller-written (same-UID tier: best-effort only); no mirror |
+| T-C5 | per-cell quota proxy + dummy key; revocation part of destroy | absent (port reserved only) |
+| T-C6 | residual (documented) | documented residual only |
+| T-C7 | seccomp blocks unshare/mount/pivot_root; hidepid=2 | absent |
+| T-C8 | cgroup pids/memory/swap/cpu/io; disk quota | cgroup node created, limits not applied/enforced |
+| T-C9 | `cgroup.kill` + netns removal + key revocation + `usermod -L` | destroy stops pidfile children and removes root; no `cgroup.kill`, no netns del from agentctl, no key revocation |
+| T-C10 | out of scope | — |
+| T-C11 | broker socket masked; SO_PEERCRED rejects cell UID | masked only by absence of mount ns |
+
+## What to do next (suggested order)
+
+1. **Isolation boundary** (§4) — the security core, and everything else
+   depends on it: spawn through `setpriv` inside `ip netns exec` with the
+   cgroup, mount ns, seccomp. This is the one gap that makes the current
+   implementation a "P0 same-UID" demo rather than a cell system.
+2. **Comms credentials + comms chain** (§5) — register at create, passwords,
+   `comms/audit/comms.jsonl`, `comms snapshot`.
+3. **Audit/mirror** (§8) — the fork-attack mitigation and the QUARANTINED
+   state depend on it.
+4. **Quota proxy wiring** (§7) — `cellquota` on `+31`, profile provider
+   rewrite, dummy key, `budget/quota.json`.
+5. **Lifecycle completion** (§9) — `provision`/`start`/`stop`/`snapshot`/
+   `clone`/`evidence`/`audit verify`/`mirror status`/`quota`/`reprovision`
+   verbs, TTL liveness feed, `--json`.
+6. Update the spec status line to reflect what is implemented.
