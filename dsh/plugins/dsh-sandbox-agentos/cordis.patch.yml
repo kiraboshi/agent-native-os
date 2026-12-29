@@ -1,0 +1,19 @@
+# Prototype: make the agentosd broker the default DSH sandbox provider.
+#
+# dsh-base mounts `@deepseek-ai/dsh-sandbox-local` on the `sandbox` row and
+# `@deepseek-ai/dsh-bash-sandbox` consumes `ctx.sandbox`.  Cordis allows one
+# provider per service, so this bundle disables the local row and inserts the
+# agentos provider under the same service name.  `sandbox-policy`, `bash-sandbox`
+# and `fs-sandbox` are left untouched.
+#
+# Install only in a profile where the broker is provisioned; when the broker is
+# unreachable, confined commands fail closed with SANDBOX_UNAVAILABLE instead of
+# running unconfined.
+- id: sandbox
+  name: '@deepseek-ai/dsh-sandbox-local'
+  disabled: true
+
+- insert:
+    - id: sandbox-agentos
+      name: '@local/dsh-sandbox-agentos'
+      config: {}

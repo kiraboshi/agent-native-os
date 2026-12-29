@@ -1,0 +1,30 @@
+{
+  "name": "@local/dsh-sandbox-agentos",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Prototype DSH sandbox provider that routes confined commands into the calling session's agentosd broker session (per-session UID, bwrap sandbox, isolated netns).",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
