@@ -1,0 +1,7 @@
+# Adds the sandbox isolation options to the DSH system prompt as a normal
+# prompt section. The text is static so it stays cache-safe and is rebuilt
+# after compaction like every other section.
+- insert:
+    - id: sandbox-isolation-prompt
+      name: '@local/dsh-sandbox-isolation-prompt'
+      config: {}

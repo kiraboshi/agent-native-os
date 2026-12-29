@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "沙箱隔离选项",
+    "description": "在 DSH 系统提示中加入沙箱隔离选项：unkernel（wasm Linux）作为常规执行与测试环境的轻量级进程操作系统，以及 QEMU 与桌面隔离层。"
+  }
+}

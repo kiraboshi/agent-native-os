@@ -340,8 +340,27 @@ mounts/`directBackend`/`vm.connect`, to qemu `-m`/`-smp`/`-virtfs`/`-netdev`
 bind plan (`sandbox/config.py display-plan`). The wasm tier is experimental:
 aarch64 guest only, no GPU/display, no host x86-64 binaries.
 
+The DSH system prompt lists these tiers so the model can choose one:
+`dsh/plugins/dsh-sandbox-isolation-prompt/` is a small bundle that registers a
+static `sandbox-isolation` prompt section — unkernel (wasm Linux) as the
+lightweight process OS for typical execution and test environments, QEMU for
+full-VM work, the display tier for GUI/browser work, and host only when
+explicitly required. Install it with `plugin_manager {action:
+"install_bundle", target: "<path>"}` (or Plugins > Add plugin); the section is
+rebuilt after compaction like every other prompt section.
+
 Workspace mounts (`mounts: [{host, guest, mode: ro|rw}]`, `mode` defaults to
-`rw`; `ro` is opt-in) work on both isolation backends:
+`rw`; `ro` is opt-in) work on both isolation backends.  **Never share a host
+program/runtime tree read-write with a guest**: the guest can mutate it (an
+in-guest `npm install` against a mounted DSH runtime pruned a host native
+module once).  `config.py validate()` and `unkernel_mux.mjs` refuse an `rw`
+mount whose host path is under a system tree (`/bin`, `/sbin`, `/usr`, `/lib*`,
+`/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/var`, `/opt`, `/nix`) or a
+per-user private tree (`~/.config`, `~/.local`, `~/.ssh`, `~/.gnupg`, `~/.dsh`,
+`~/.cache`, `~/.npm`, … — credentials and tool state, not workspaces); `ro` is
+allowed only for reading.  Guest programs should be fresh, self-contained
+installs — pinned through Nix — not host directories.  User data workspaces
+(under `/home`, `/tmp`, a checkout) are allowed `rw`:
 
 - unkernel: `nodeFs(host)` mounted at `guest` over 9p; `ro` is enforced by
   the 9p server (guest sees `ro`, writes get `EROFS`).
