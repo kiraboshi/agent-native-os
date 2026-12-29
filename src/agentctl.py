@@ -1205,7 +1205,16 @@ def start_dbus(s: Session) -> int:
     p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "dbus.log", cwd=s.dir,
                cgroup=s.cgroup_path)
     if not wait_for(lambda: sock.exists(), timeout=10):
-        raise SystemExit("agentctl: private dbus-daemon failed to start (see logs/dbus.log)")
+        detail = ""
+        try:
+            detail = (s.logs_dir / "dbus.log").read_text(
+                encoding="utf-8", errors="replace")[-2000:].strip()
+        except OSError:
+            pass
+        msg = "agentctl: private dbus-daemon failed to start (see logs/dbus.log)"
+        if detail:
+            msg += "\n" + detail
+        raise SystemExit(msg)
     s.data["pids"]["dbus"] = p.pid
     s.save()
     s.audit.event("dbus_started", pid=p.pid, socket=str(sock))
