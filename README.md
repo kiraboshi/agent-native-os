@@ -340,6 +340,15 @@ mounts/`directBackend`/`vm.connect`, to qemu `-m`/`-smp`/`-virtfs`/`-netdev`
 bind plan (`sandbox/config.py display-plan`). The wasm tier is experimental:
 aarch64 guest only, no GPU/display, no host x86-64 binaries.
 
+The DSH system prompt lists these tiers so the model can choose one:
+`dsh/plugins/dsh-sandbox-isolation-prompt/` is a small bundle that registers a
+static `sandbox-isolation` prompt section — unkernel (wasm Linux) as the
+lightweight process OS for typical execution and test environments, QEMU for
+full-VM work, the display tier for GUI/browser work, and host only when
+explicitly required. Install it with `plugin_manager {action:
+"install_bundle", target: "<path>"}` (or Plugins > Add plugin); the section is
+rebuilt after compaction like every other prompt section.
+
 Workspace mounts (`mounts: [{host, guest, mode: ro|rw}]`, `mode` defaults to
 `rw`; `ro` is opt-in) work on both isolation backends:
 

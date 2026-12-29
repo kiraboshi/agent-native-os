@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Sandbox isolation options",
+    "description": "Adds the sandbox isolation options to the DSH system prompt: unkernel (wasm Linux) as the lightweight process OS for typical execution and test environments, alongside QEMU and the display tier."
+  }
+}
