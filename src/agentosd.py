@@ -167,6 +167,14 @@ class Broker:
         self.group_gid: int | None = None
         with contextlib.suppress(KeyError):
             self.group_gid = grp.getgrnam("agentos").gr_gid
+        # The controller user owns the socket (group agentos).  A DSH process
+        # started before the user joined the agentos group can still connect;
+        # a fresh login is not required after provisioning.
+        self.controller_user = getattr(args, "controller_user", "") or ""
+        self.controller_uid: int | None = None
+        if self.controller_user:
+            with contextlib.suppress(KeyError):
+                self.controller_uid = pwd.getpwnam(self.controller_user).pw_uid
 
         for p in (self.state, self.runtime, self.sessions_dir, self.evidence_dir,
                   self.state / "controller", self.socket_path.parent):
@@ -177,7 +185,7 @@ class Broker:
         os.chmod(self.state / "controller", 0o700)
         os.chmod(self.evidence_dir, 0o755)
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.socket_path.parent, 0o750)
+        os.chmod(self.socket_path.parent, 0o755)
 
         # The existing controller writes the host-scoped audit chain.  Configure
         # its path globals once; broker requests are serialized enough for the
@@ -873,11 +881,10 @@ class Broker:
                     probe.close()
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(str(self.socket_path))
-        if self.group_gid is not None:
-            os.chown(self.socket_path, 0, self.group_gid)
-            os.chmod(self.socket_path, 0o660)
-        else:
-            os.chmod(self.socket_path, 0o660)
+        owner = self.controller_uid if self.controller_uid is not None else 0
+        group = self.group_gid if self.group_gid is not None else -1
+        os.chown(self.socket_path, owner, group)
+        os.chmod(self.socket_path, 0o660)
         srv.listen(64)
         srv.settimeout(0.5)
         self.server_sock = srv
@@ -932,6 +939,8 @@ def main(argv: list[str] | None = None) -> int:
                     default=int(os.environ.get("AGENTOS_UID_MAX", str(DEFAULT_UID_MAX))))
     ap.add_argument("--max-sessions", type=int,
                     default=int(os.environ.get("AGENTOS_MAX_SESSIONS", str(DEFAULT_MAX_SESSIONS))))
+    ap.add_argument("--controller-user",
+                    default=os.environ.get("AGENTOS_CONTROLLER_USER", ""))
     ap.add_argument("--no-systemd", dest="systemd", action="store_false",
                     help="start sessions directly instead of using agentos-task@.service")
     ap.add_argument("--systemd", dest="systemd", action="store_true", default=True)

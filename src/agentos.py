@@ -25,8 +25,11 @@ def find_socket(explicit: str | None) -> Path:
     if env:
         return Path(env).expanduser()
     for p in DEFAULT_SOCKET_CANDIDATES:
-        if p.exists():
-            return p
+        try:
+            if p.exists():
+                return p
+        except PermissionError:
+            continue
     return DEFAULT_SOCKET_CANDIDATES[0]
 
 
