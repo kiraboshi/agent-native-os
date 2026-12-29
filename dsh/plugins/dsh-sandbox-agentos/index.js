@@ -39,15 +39,30 @@ const DEFAULT_SOCKETS = [
 ]
 const DEFAULT_TOKEN = path.join(os.homedir(), '.config/agent-native-os/token')
 
-/** Error shape the bash tool and its observers route on. */
-class SandboxUnavailableError extends Error {
-  constructor(mode, detail) {
-    super(`sandbox mode "${mode}" is requested but the agentos sandbox is unavailable; refusing to run the command unconfined.`
-      + (detail === undefined ? '' : ` Runner failure: ${detail}`))
-    this.name = 'SandboxUnavailableError'
-    this.code = 'SANDBOX_UNAVAILABLE'
+/**
+ * The harness's SandboxUnavailableError, resolved through the peer dependency
+ * (`@deepseek-ai/dsh-sandbox`) when this bundle runs under DSH.  Outside DSH
+ * (plain `node --test`) there is no runtime resolution, so fall back to a
+ * same-shaped error carrying the SANDBOX_UNAVAILABLE code the tool routes on.
+ */
+async function loadSandboxError() {
+  try {
+    const mod = await import('@deepseek-ai/dsh-sandbox')
+    if (typeof mod.SandboxUnavailableError === 'function') return mod.SandboxUnavailableError
+  } catch {
+    // fall through to the local shape
+  }
+  return class SandboxUnavailableError extends Error {
+    constructor(mode, detail) {
+      super(`sandbox mode "${mode}" is requested but the agentos sandbox is unavailable; refusing to run the command unconfined.`
+        + (detail === undefined ? '' : ` Runner failure: ${detail}`))
+      this.name = 'SandboxUnavailableError'
+      this.code = 'SANDBOX_UNAVAILABLE'
+    }
   }
 }
+
+let SandboxUnavailableError = await loadSandboxError()
 
 function resolveSocket(config) {
   if (config && typeof config.socket === 'string' && config.socket.trim() !== '') {

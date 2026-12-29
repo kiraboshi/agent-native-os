@@ -55,6 +55,27 @@ dsh plugin --profile <p> add /path/to/dsh/plugins/dsh-sandbox-agentos
 The bundle patch applies after `dsh-base`, so the `sandbox` row is disabled
 and the agentos provider is inserted.
 
+## Error class and the peer dependency
+
+The provider throws the harness's real `SandboxUnavailableError`
+(`SANDBOX_UNAVAILABLE`) so `dsh-tool-bash` routes it like any other missing
+runner (and offers the standard escalation hint).  That class comes from
+`@deepseek-ai/dsh-sandbox`, declared as a `peerDependencies` entry:
+
+```json
+"peerDependencies": { "@deepseek-ai/dsh-sandbox": "0.3.0-rc.5" }
+```
+
+A linked bundle that declares the peer resolves the import to the runtime's
+installation copy through DSH's linked-directory peer lookup.  Without DSH's
+runtime resolver (plain `node --test`), the plugin falls back to a
+same-shaped local error carrying `code: 'SANDBOX_UNAVAILABLE'`.
+
+Verified on DSH 0.3.0-rc.5: a headless run with the bundle linked into the
+profile reported `name: SandboxUnavailableError`, `code: SANDBOX_UNAVAILABLE`
+for a bogus broker socket; the model's `danger-full-access` retry was refused
+(`SANDBOX_ESCALATION_UNAVAILABLE`).
+
 ## Known limits (prototype)
 
 - **Workspace is not mounted into the broker session.** The session has its

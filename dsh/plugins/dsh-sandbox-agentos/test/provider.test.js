@@ -84,3 +84,14 @@ test('confine result shape matches the sandbox seam contract', () => {
   assert.ok(Array.isArray(result.denialSignatures))
   assert.ok(Array.isArray(result.runnerFailureRules))
 })
+
+// Under DSH the provider imports SandboxUnavailableError from
+// @deepseek-ai/dsh-sandbox via the peer dependency; the same-shape fallback
+// carries the code the tool routes on. This asserts the fallback code.
+test('error code is SANDBOX_UNAVAILABLE in a plain Node context', async () => {
+  const { provider } = mount({ socket: '/nonexistent/broker.sock' })
+  await assert.rejects(
+    provider.confine(['bash', '-c', 'true'], { mode: 'workspace-write', workspaceRoot: '/tmp', sessionId: AGENT_ID }),
+    (error) => error.code === 'SANDBOX_UNAVAILABLE',
+  )
+})
