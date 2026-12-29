@@ -1,0 +1,4 @@
+#!/bin/sh
+# agentosd — root-owned broker for agent-native-os sessions.
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec python3 "$DIR/src/agentosd.py" "$@"

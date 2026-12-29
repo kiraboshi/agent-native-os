@@ -205,6 +205,24 @@ def pid_alive(pid: int | None) -> bool:
         return False
 
 
+def direct_child_pid(pid: int, timeout: float = 5.0) -> int | None:
+    """Return the first direct child of a wrapper process (bubblewrap)."""
+    deadline = time.time() + timeout
+    path = Path(f"/proc/{pid}/task/{pid}/children")
+    while time.time() < deadline:
+        try:
+            kids = path.read_text().split()
+        except OSError:
+            kids = []
+        if kids:
+            try:
+                return int(kids[0])
+            except ValueError:
+                pass
+        time.sleep(0.05)
+    return None
+
+
 def wait_for(pred, timeout: float = 15.0, interval: float = 0.2, what: str = "condition") -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -239,6 +257,28 @@ def port_free(port: int) -> bool:
 def http_get_json(url: str, timeout: float = 2.0) -> Any:
     with urllib.request.urlopen(url, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def netns_port_open(netpid: int, port: int) -> bool:
+    nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+    code = ("import socket,sys; s=socket.socket(); s.settimeout(0.5); "
+            "sys.exit(0 if s.connect_ex(('127.0.0.1',int(sys.argv[1])))==0 else 1)")
+    try:
+        return run([nsenter, f"--net=/proc/{netpid}/ns/net", sys.executable,
+                    "-c", code, str(port)], timeout=3).returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def netns_http_get_json(netpid: int, url: str, timeout: float = 2.0) -> Any:
+    nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+    code = ("import sys,urllib.request; "
+            "print(urllib.request.urlopen(sys.argv[1], timeout=float(sys.argv[2])).read().decode())")
+    r = run([nsenter, f"--net=/proc/{netpid}/ns/net", sys.executable, "-c", code,
+             url, str(timeout)], timeout=timeout + 2)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip() or f"http_get_json failed ({r.returncode})")
+    return json.loads(r.stdout)
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -741,14 +781,102 @@ class Session:
                     "out_link": str(cur), "lock": lock}
         return None
 
+    def _bwrap_args(self, unshare_user: bool = True) -> list[str]:
+        """Mount a minimal root for session children (bubblewrap).
+
+        Only the immutable toolchain, basic OS directories, the session's own
+        directory and explicitly granted paths are visible.  `/tmp` is shared
+        because the controller's Unix sockets (X11, dbus, CUA) live there; the
+        per-session temp dir is still selected with TMPDIR.
+        """
+        # Keep the host PID namespace: the CUA manifests and window discovery
+        # identify Chrome by its real PID.  The mount/user/ipc/uts namespaces
+        # still isolate the filesystem and IPC.
+        args = ["--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"]
+        if unshare_user:
+            args.insert(0, "--unshare-user")
+        for d in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc",
+                  "/nix", "/opt", "/var", "/var/lib", "/sys"):
+            args += ["--dir", d]
+        for p in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc",
+                  "/nix", "/opt/agent-native-os", "/var/lib/agentctl-service",
+                  "/sys"):
+            if Path(p).exists():
+                args += ["--ro-bind", p, p]
+        args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/dev/shm"]
+        for d in ("/var", "/var/lib", "/var/lib/agent-native-os",
+                  "/var/lib/agent-native-os/runtime",
+                  "/var/lib/agent-native-os/runtime/sessions", "/tmp"):
+            args += ["--dir", d]
+        args += ["--bind", str(self.dir), str(self.dir)]
+        # X11/dbus/CUA sockets are host /tmp paths; keep them reachable.
+        args += ["--bind", "/tmp", "/tmp"]
+
+        def add_parent_dirs(path: str) -> None:
+            parts = [p for p in path.split("/") if p]
+            cur = ""
+            for part in parts[:-1]:
+                cur += "/" + part
+                args.extend(["--dir", cur])
+
+        if EVIDENCE_DIR.exists():
+            add_parent_dirs(str(EVIDENCE_DIR))
+            args += ["--bind", str(EVIDENCE_DIR), str(EVIDENCE_DIR)]
+        for g in self.data.get("fs_grants") or []:
+            path = g.get("path")
+            mode = g.get("mode", "ro")
+            if not isinstance(path, str) or not path.startswith("/"):
+                continue
+            add_parent_dirs(path)
+            args += ["--ro-bind" if mode == "ro" else "--bind", path, path]
+        for path in self.data.get("device_grants") or []:
+            if isinstance(path, str) and path.startswith("/"):
+                add_parent_dirs(path)
+                args += ["--dev-bind", path, path]
+        return args
+
     def child_cmd(self, cmd: list[str]) -> list[str]:
-        """Wrap a child command with setpriv when a service account is active."""
+        """Wrap a child command with setpriv/sandbox when configured."""
+        prefix: list[str] = []
+        netpid = self.data.get("pids", {}).get("netns")
+        if self.data.get("network_mode") == "isolated" and netpid:
+            nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+            prefix = [nsenter, f"--net=/proc/{netpid}/ns/net"]
         creds = self.service_creds()
-        if not creds:
-            return cmd
-        uid, gid = creds
-        return ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
-                "--no-new-privs", *cmd]
+        if self.data.get("sandbox"):
+            bwrap = self.tool("bwrap", Path("/usr/bin/bwrap"))
+            # With a service account the controller is root: bubblewrap sets up
+            # the private mounts as root and the command drops to the account
+            # inside.  Keeping the host user namespace shared is important:
+            # CUA must read /proc/<chrome>/root, which is denied across user
+            # namespaces.  Without a service account, run bwrap unprivileged.
+            args = self._bwrap_args(unshare_user=not creds)
+            inner: list[str] = []
+            if creds:
+                uid, gid = creds
+                inner = ["setpriv", f"--reuid={uid}", f"--regid={gid}",
+                         "--clear-groups", "--no-new-privs"]
+            return [*prefix, bwrap, *args, "--", *inner, *cmd]
+        if creds:
+            uid, gid = creds
+            prefix = [*prefix, "setpriv", f"--reuid={uid}", f"--regid={gid}",
+                      "--clear-groups", "--no-new-privs"]
+        return [*prefix, *cmd]
+
+    def netns_pid(self) -> int | None:
+        netpid = self.data.get("pids", {}).get("netns")
+        if (self.data.get("network_mode") == "isolated" and netpid
+                and pid_alive(netpid)):
+            return int(netpid)
+        return None
+
+    def port_open(self, port: int) -> bool:
+        netpid = self.netns_pid()
+        return netns_port_open(netpid, port) if netpid else tcp_port_open("127.0.0.1", port)
+
+    def http_json(self, url: str, timeout: float = 2.0) -> Any:
+        netpid = self.netns_pid()
+        return netns_http_get_json(netpid, url, timeout) if netpid else http_get_json(url, timeout)
 
     def child_python(self) -> str:
         if self.service_account:
@@ -923,6 +1051,34 @@ def cmd_create(args: argparse.Namespace) -> int:
     display = args.display
     sid = f"session-{display}"
     service_account = service_account_setting(getattr(args, "service_account", None))
+    network_mode = getattr(args, "network", None) or "host"
+    if network_mode not in ("host", "isolated"):
+        raise SystemExit("agentctl: --network must be host or isolated")
+    if network_mode == "isolated":
+        missing = [b for b in ("unshare", "nsenter", "ip") if not shutil.which(b)]
+        if missing:
+            raise SystemExit(
+                "agentctl: --network isolated requires the host isolation tools: "
+                + ", ".join(missing))
+    fs_grants: list[dict[str, str]] = []
+    for item in getattr(args, "fs_grant", None) or []:
+        if ":" not in item:
+            raise SystemExit(f"agentctl: --fs-grant expects ro:/abs or rw:/abs, got {item!r}")
+        mode, path = item.split(":", 1)
+        if mode not in ("ro", "rw") or not path.startswith("/"):
+            raise SystemExit(f"agentctl: --fs-grant expects ro:/abs or rw:/abs, got {item!r}")
+        fs_grants.append({"mode": mode, "path": os.path.normpath(path)})
+    device_grants = [os.path.normpath(p) for p in (getattr(args, "device_grant", None) or [])]
+    if any(not p.startswith("/") for p in device_grants):
+        raise SystemExit("agentctl: --device-grant expects an absolute path")
+    sandbox = bool(getattr(args, "sandbox", False))
+    if sandbox:
+        tc = _resolve_toolchain()
+        bwrap = (Path(tc["bin"]) / "bwrap") if tc else None
+        if bwrap is None or not bwrap.exists():
+            raise SystemExit(
+                "agentctl: --sandbox requires the toolchain bubblewrap binary "
+                "(rebuild with scripts/provision-service-account.sh --apply)")
     if service_account:
         try:
             preflight_service_account(service_account)  # NEEDS_ROOT gate before any work
@@ -955,6 +1111,11 @@ def cmd_create(args: argparse.Namespace) -> int:
         "screen": f"{SCREEN_W}x{SCREEN_H}x24",
         "pids": {},
         "status": "created",
+        "network_mode": network_mode,
+        "fail_closed": bool(getattr(args, "fail_closed", False)),
+        "sandbox": sandbox,
+        "fs_grants": fs_grants,
+        "device_grants": device_grants,
     }
     if service_account:
         data["service_account"] = service_account
@@ -1029,6 +1190,13 @@ def _spawn(cmd: list[str], env: dict[str, str], logfile: Path,
                              stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(cwd))
     finally:
         f.close()
+    # A bubblewrap wrapper is a separate process from the command it runs.
+    # Record the real child PID so status/UID checks, window discovery and the
+    # CUA manifests refer to the session process, not to the wrapper.
+    if any(Path(part).name == "bwrap" for part in cmd):
+        child = direct_child_pid(p.pid, timeout=3)
+        if child:
+            p.pid = child
     if cgroup is not None:
         try:
             (cgroup / "cgroup.procs").write_text(str(p.pid))
@@ -1116,6 +1284,52 @@ def ensure_cgroup(s: Session) -> dict[str, Any]:
     return rec
 
 
+def start_netns(s: Session) -> int | None:
+    """Give an isolated session its own network namespace (loopback only).
+
+    The holder process stays in the namespace for the lifetime of the session;
+    every session child is launched through `nsenter --net=/proc/<pid>/ns/net`.
+    This is a real kernel network boundary: without a `network: host` grant a
+    session cannot reach the human's LAN or the internet, only its own loopback
+    (which carries the session's private HTTP test server and CDP port).
+    """
+    if s.data.get("network_mode") != "isolated":
+        return None
+    old = s.data.get("pids", {}).get("netns")
+    if pid_alive(old) and Path(f"/proc/{old}/ns/net").exists():
+        return int(old)  # type: ignore[arg-type]
+    unshare = shutil.which("unshare") or "/usr/bin/unshare"
+    nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+    ip = shutil.which("ip") or "/usr/sbin/ip"
+    sleep = shutil.which("sleep") or "/bin/sleep"
+    for label, p in (("unshare", unshare), ("nsenter", nsenter),
+                     ("ip", ip), ("sleep", sleep)):
+        if not Path(p).exists():
+            raise SystemExit(
+                f"agentctl: --network isolated requires {label} ({p}); "
+                "install util-linux and iproute2")
+    p = _spawn([unshare, "--net", "--", sleep, "infinity"],
+               env={"PATH": "/usr/bin:/bin", "LANG": os.environ.get("LANG", "C.UTF-8")},
+               logfile=s.logs_dir / "netns.log", cwd=s.dir, cgroup=s.cgroup_path)
+    ns_path = Path(f"/proc/{p.pid}/ns/net")
+    if not wait_for(lambda: ns_path.exists(), timeout=10, what="network namespace"):
+        _terminate_group(p.pid, "netns")
+        raise SystemExit("agentctl: network namespace holder failed to start")
+    r = run([nsenter, f"--net={ns_path}", ip, "link", "set", "lo", "up"],
+            timeout=10)
+    if r.returncode != 0:
+        _terminate_group(p.pid, "netns")
+        raise SystemExit(
+            f"agentctl: could not bring up loopback in the session netns: "
+            f"{r.stderr.strip() or r.stdout.strip()}")
+    s.data.setdefault("pids", {})["netns"] = p.pid
+    s.save()
+    s.audit.event("network_isolated", pid=p.pid, namespace=str(ns_path),
+                  mode="isolated", loopback=True)
+    log(f"network namespace pid={p.pid} (loopback only; no host network)")
+    return p.pid
+
+
 def start_xvfb(s: Session) -> int:
     auth = s.xauthority
     if auth.exists():
@@ -1192,7 +1406,7 @@ def start_http(s: Session) -> int:
            "--bind", "127.0.0.1", "--directory", str(WWW_DIR)]
     p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "http.log", cwd=s.dir,
                cgroup=s.cgroup_path)
-    ok = wait_for(lambda: tcp_port_open("127.0.0.1", s.data["http_port"]), timeout=10)
+    ok = wait_for(lambda: s.port_open(s.data["http_port"]), timeout=10)
     if not ok:
         raise SystemExit("agentctl: http server failed to start (see logs/http.log)")
     s.data["pids"]["http"] = p.pid
@@ -1319,12 +1533,12 @@ def start_chrome(s: Session) -> int:
     ]
     p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "chrome.log", cwd=s.dir,
                cgroup=s.cgroup_path)
-    ok = wait_for(lambda: tcp_port_open("127.0.0.1", s.data["cdp_port"]), timeout=25)
+    ok = wait_for(lambda: s.port_open(s.data["cdp_port"]), timeout=25)
     if not ok:
         raise SystemExit("agentctl: Chrome CDP port did not open (see logs/chrome.log)")
     # verify the CDP endpoint responds
     try:
-        ver = http_get_json(f"http://127.0.0.1:{s.data['cdp_port']}/json/version")
+        ver = s.http_json(f"http://127.0.0.1:{s.data['cdp_port']}/json/version")
     except Exception as e:  # noqa: BLE001
         raise SystemExit(f"agentctl: CDP endpoint not answering: {e}")
     s.data["pids"]["chrome"] = p.pid
@@ -1442,6 +1656,12 @@ def start_cua(s: Session) -> int:
 
     # Standard fallback (recorded, never silent).
     s.audit.event("cua_bounded_failed", reason=bounded_reason)
+    if s.data.get("fail_closed"):
+        raise SystemExit(
+            "agentctl: fail-closed: bounded CUA runtimes unavailable "
+            f"({bounded_reason}); refusing the weaker standard daemon. "
+            "Fix AT-SPI/browser discovery or explicitly create with "
+            "--no-fail-closed for a prototype session.")
     log(f"warning: bounded CUA runtimes unavailable ({bounded_reason}); "
         "falling back to standard mode + existing-profile grant")
     for sock in (s.cua_socket, s.cua_browser_socket):
@@ -1492,7 +1712,16 @@ def cmd_start(args: argparse.Namespace) -> int:
     for _pid in s.data.get("pids", {}).values():
         if pid_alive(_pid):
             s.add_to_cgroup(_pid)
+    if s.data.get("network_mode") == "isolated":
+        start_netns(s)
+    if s.data.get("sandbox"):
+        bwrap = Path(s.tool("bwrap", Path("/usr/bin/bwrap")))
+        if not bwrap.exists():
+            raise SystemExit(
+                f"agentctl: sandbox requested but bubblewrap is missing at {bwrap}")
     required = ["xvfb", "wm", "http", "dbus", "chrome", "cua"]
+    if s.data.get("network_mode") == "isolated":
+        required.append("netns")
     if s.data.get("atspi"):
         required.append("atspi")
     if s.data.get("cua_mode") == "bounded":
@@ -1554,6 +1783,10 @@ def cmd_start(args: argparse.Namespace) -> int:
             s.chown_tree(s.dir)
         s.audit.event("session_started", pids=s.data["pids"])
     except SystemExit:
+        # A failed start must not leave half a desktop (and a stale dbus or
+        # Xvfb) behind; this was the source of the earlier stale-daemon rough
+        # edge when the hardened demo exited before its cleanup step.
+        _stop_session_processes(s)
         s.data["status"] = "failed"
         s.save()
         raise
@@ -1589,6 +1822,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             "desktop_manifest": str(s.desktop_manifest_path),
         },
         "cua_mode": s.data.get("cua_mode", "standard"),
+        "network_mode": s.data.get("network_mode", "host"),
+        "fail_closed": bool(s.data.get("fail_closed", False)),
         "pids": {},
         "checks": {},
     }
@@ -1620,16 +1855,30 @@ def cmd_status(args: argparse.Namespace) -> int:
             expected = s.service_creds()[0]  # type: ignore[index]
             out["checks"]["child_uids_ok"] = all(
                 rec.get("uid") == expected
-                for rec in out["pids"].values() if rec.get("alive")
+                for name, rec in out["pids"].items()
+                if rec.get("alive") and name != "netns"
             )
         except Exception as e:  # noqa: BLE001
             out["checks"]["service_account_error"] = str(e)
     out["checks"]["xvfb_socket"] = Path(f"/tmp/.X11-unix/X{s.data['display']}").exists()
-    out["checks"]["cdp_port"] = tcp_port_open("127.0.0.1", s.data["cdp_port"])
-    out["checks"]["http_port"] = tcp_port_open("127.0.0.1", s.data["http_port"])
+    out["checks"]["cdp_port"] = s.port_open(s.data["cdp_port"])
+    out["checks"]["http_port"] = s.port_open(s.data["http_port"])
     out["checks"]["cua_socket"] = s.cua_socket.exists()
     out["checks"]["cua_browser_socket"] = s.cua_browser_socket.exists()
     out["checks"]["dbus_socket"] = s.dbus_socket.exists()
+    netpid = s.data.get("pids", {}).get("netns")
+    out["checks"]["network_isolated"] = bool(
+        s.data.get("network_mode") == "isolated" and pid_alive(netpid)
+        and Path(f"/proc/{netpid}/ns/net").exists())
+    if out["checks"]["network_isolated"]:
+        with contextlib.suppress(Exception):
+            ip = shutil.which("ip") or "/usr/sbin/ip"
+            nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+            r = run([nsenter, f"--net=/proc/{netpid}/ns/net", ip, "-o", "addr"],
+                    timeout=5)
+            out["checks"]["network_interfaces"] = [
+                line.split(":")[1].strip().split()[0].split("@")[0]
+                for line in r.stdout.splitlines() if ":" in line]
     try:
         r = run(s.child_cmd([
             s.tool("dbus-send", Path(shutil.which("dbus-send") or "dbus-send")),
@@ -1649,7 +1898,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         out["checks"]["foreground_input"] = False
     if out["checks"]["cdp_port"]:
         try:
-            out["checks"]["cdp_version"] = http_get_json(
+            out["checks"]["cdp_version"] = s.http_json(
                 f"http://127.0.0.1:{s.data['cdp_port']}/json/version").get("Browser")
         except Exception as e:  # noqa: BLE001
             out["checks"]["cdp_version_error"] = str(e)
@@ -1688,8 +1937,13 @@ def _terminate_group(pid: int | None, name: str, timeout: float = 8.0) -> bool:
     return not pid_alive(pid)
 
 
-def cmd_stop(args: argparse.Namespace) -> int:
-    s = find_session(args.session)
+def _stop_session_processes(s: Session) -> list[str]:
+    """Stop every child of one session and clean its per-session IPC/cgroup.
+
+    Kept separate from `cmd_stop` so a failed `cmd_start` can clean up the
+    processes it already launched instead of leaving stale dbus/Xvfb/Chrome
+    daemons behind.
+    """
     for sock in (s.cua_socket, s.cua_browser_socket):
         if sock.exists():
             try:
@@ -1697,13 +1951,15 @@ def cmd_stop(args: argparse.Namespace) -> int:
             except Exception:
                 pass
     foreign: list[str] = []
-    for name in ("cua_browser", "cua", "chrome", "wm", "http", "atspi", "dbus", "xvfb"):
+    for name in ("cua_browser", "cua", "chrome", "wm", "http", "atspi",
+                 "dbus", "xvfb", "netns"):
         pid = s.data.get("pids", {}).get(name)
         if not _terminate_group(pid, name) and pid_alive(pid):
             foreign.append(f"{name}:{pid}")
     # clean stale socket files
     for f in (s.cua_socket, s.cua_socket.with_name(s.cua_socket.name + ".lock"),
-              s.cua_browser_socket, s.cua_browser_socket.with_name(s.cua_browser_socket.name + ".lock"),
+              s.cua_browser_socket,
+              s.cua_browser_socket.with_name(s.cua_browser_socket.name + ".lock"),
               s.dbus_socket, s.dbus_socket.with_name(s.dbus_socket.name + ".lock")):
         if f.exists():
             with contextlib.suppress(OSError):
@@ -1719,6 +1975,12 @@ def cmd_stop(args: argparse.Namespace) -> int:
         except OSError as e:
             log(f"warning: could not remove cgroup {cg}: {e}")
             s.audit.event("cgroup_remove_failed", path=str(cg), error=str(e))
+    return foreign
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    s = find_session(args.session)
+    foreign = _stop_session_processes(s)
     s.data["status"] = "stopped"
     s.data["stopped_at"] = now_iso()
     s.save()
@@ -2650,6 +2912,163 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 1
 
 
+def cmd_cua(args: argparse.Namespace) -> int:
+    """Call one allowlisted CUA tool on a running session (machine-readable)."""
+    s = find_session(args.session)
+    try:
+        call_args = json.loads(args.args_json)
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"agentctl: invalid --args-json: {e}") from e
+    if not isinstance(call_args, dict):
+        raise SystemExit("agentctl: --args-json must be a JSON object")
+    screenshot_out = Path(args.screenshot_out).resolve() if args.screenshot_out else None
+    if screenshot_out is not None:
+        screenshot_out.parent.mkdir(parents=True, exist_ok=True)
+        # Only hand over directories the controller owns.  Never chown an
+        # arbitrary parent such as /tmp just because a caller asked for a
+        # screenshot there.
+        if (EVIDENCE_DIR in screenshot_out.parents
+                or s.dir in screenshot_out.parents):
+            _chown_evidence_dir(s, screenshot_out.parent)
+    res = s.cua_call(args.tool, call_args, timeout=args.timeout,
+                     screenshot_out=screenshot_out)
+    print(json.dumps(res, indent=2, default=str))
+    return 0 if res.get("_exit") == 0 and not res.get("refusal") else 1
+
+
+def cmd_task(args: argparse.Namespace) -> int:
+    """Run one session as a long-lived systemd task unit.
+
+    `agentos-task@<session>.service` executes this; it starts the session and
+    then stays alive until the session is stopped/destroyed or the unit is
+    stopped.  The unit's cgroup gives the task an independent systemd identity
+    in addition to the per-session Linux UID.
+    """
+    s = find_session(args.session)
+    rc = cmd_start(argparse.Namespace(session=s.id))
+    if rc != 0:
+        return rc
+
+    def _term(_signum, _frame):
+        try:
+            cmd_stop(argparse.Namespace(session=s.id))
+        except SystemExit:
+            pass
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _term)
+    signal.signal(signal.SIGINT, _term)
+    while True:
+        time.sleep(1.0)
+        try:
+            cur = find_session(s.id)
+        except SystemExit:
+            return 0
+        if cur.data.get("status") not in ("running", "starting"):
+            return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Check the controller, staging tree, isolation tools and sessions."""
+    checks: dict[str, Any] = {}
+    checks["root"] = {"ok": os.geteuid() == 0, "uid": os.geteuid()}
+    manifest = STAGE_DIR / "manifest.sha256"
+    checks["stage_manifest"] = {"ok": manifest.is_file(), "path": str(manifest)}
+    cur = STAGE_DIR / "current"
+    checks["toolchain"] = {"ok": (cur / "bin").is_dir(),
+                           "path": os.path.realpath(cur) if cur.exists() else None}
+    missing = [b for b in ("setpriv", "unshare", "nsenter", "ip", "useradd", "groupadd")
+               if not shutil.which(b)]
+    checks["isolation_binaries"] = {"ok": not missing, "missing": missing}
+    tc = _resolve_toolchain()
+    bwrap = (str(Path(tc["bin"]) / "bwrap") if tc else "") or (shutil.which("bwrap") or "")
+    checks["bwrap"] = {"ok": bool(bwrap) and Path(bwrap).exists(),
+                       "path": bwrap or None}
+    checks["systemd_task_unit"] = {
+        "ok": Path("/etc/systemd/system/agentos-task@.service").exists()}
+    sessions = []
+    bad = []
+    for s in all_sessions():
+        pids = s.data.get("pids", {})
+        alive = {k: pid_alive(v) for k, v in pids.items()}
+        if s.data.get("status") == "running" and not all(
+                alive.get(k) for k in ("xvfb", "wm", "http", "dbus", "chrome", "cua")):
+            bad.append(s.id)
+        sessions.append({"id": s.id, "status": s.data.get("status"),
+                         "service_account": s.service_account or None,
+                         "network_mode": s.data.get("network_mode", "host"),
+                         "alive": alive})
+    checks["sessions"] = {"ok": not bad, "count": len(sessions),
+                          "unhealthy": bad, "rows": sessions}
+    audits = []
+    for s in all_sessions():
+        audits.append(verify_audit(s.audit.path))
+    audits.append(verify_audit(host_audit_path()))
+    checks["audit"] = {"ok": all(a["ok"] for a in audits), "results": audits}
+    ok = all(bool(c.get("ok", True)) for c in checks.values() if isinstance(c, dict))
+    out = {"ok": ok, "checks": checks}
+    print(json.dumps(out, indent=2, default=str))
+    return 0 if ok else 1
+
+
+def cmd_identity(args: argparse.Namespace) -> int:
+    """Show which identity/session this controller invocation resolves to."""
+    out: dict[str, Any] = {"host_id": HOST_ID or None, "root": str(ROOT),
+                           "runtime": str(RUNTIME_DIR), "uid": os.geteuid()}
+    sid = getattr(args, "session", None)
+    try:
+        s = find_session(sid)
+    except SystemExit:
+        out["session"] = None
+        out["service_account"] = service_account_setting() or None
+        print(json.dumps(out, indent=2, default=str))
+        return 0
+    out.update({
+        "session": s.id,
+        "status": s.data.get("status"),
+        "service_account": s.service_account or None,
+        "network_mode": s.data.get("network_mode", "host"),
+        "fail_closed": bool(s.data.get("fail_closed", False)),
+        "cua_mode": s.data.get("cua_mode", "standard"),
+    })
+    if s.service_account:
+        try:
+            uid, gid = s.service_creds()  # type: ignore[misc]
+            out["uid_gid"] = [uid, gid]
+        except Exception as e:  # noqa: BLE001
+            out["service_account_error"] = str(e)
+    print(json.dumps(out, indent=2, default=str))
+    return 0
+
+
+def cmd_evidence(args: argparse.Namespace) -> int:
+    """Collect a session's audit, state, manifests and latest demo report."""
+    s = find_session(args.session)
+    out = Path(args.out).resolve() if args.out else (
+        EVIDENCE_DIR / f"collect-{s.id}-{time.strftime('%Y%m%d-%H%M%S')}")
+    out.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    for name, src in (("audit.jsonl", s.audit.path),
+                      ("state.json", s.state_path),
+                      ("capability-manifest.json", s.manifest_path),
+                      ("desktop-capability-manifest.json", s.desktop_manifest_path)):
+        if src.exists():
+            shutil.copy2(src, out / name)
+            copied.append(name)
+    reports = sorted(EVIDENCE_DIR.glob(f"demo-{s.id}-*/report.json"),
+                     key=lambda p: p.stat().st_mtime)
+    if reports:
+        shutil.copy2(reports[-1], out / "latest-report.json")
+        copied.append("latest-report.json")
+    audit_result = verify_audit(s.audit.path)
+    (out / "audit-verify.json").write_text(json.dumps(audit_result, indent=2, default=str))
+    copied.append("audit-verify.json")
+    print(json.dumps({"ok": audit_result["ok"], "session": s.id,
+                      "out": str(out), "copied": copied,
+                      "audit": audit_result}, indent=2, default=str))
+    return 0 if audit_result["ok"] else 1
+
+
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
@@ -2668,6 +3087,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cdp-port", type=int, default=DEFAULT_CDP_PORT)
     p.add_argument("--http-port", type=int, default=DEFAULT_HTTP_PORT)
     p.add_argument("--service-account", help="run session children as this dedicated system account")
+    p.add_argument("--network", choices=["host", "isolated"], default="host",
+                   help="session network mode: host (default) or isolated loopback netns")
+    p.add_argument("--fail-closed", action="store_true",
+                   help="refuse the standard CUA fallback when bounded runtimes fail")
+    p.add_argument("--sandbox", action="store_true",
+                   help="run session children in a bubblewrap minimal filesystem")
+    p.add_argument("--fs-grant", action="append", metavar="ro:/abs|rw:/abs",
+                   help="extra filesystem path visible in the sandbox (repeatable)")
+    p.add_argument("--device-grant", action="append", metavar="/abs",
+                   help="extra device node passed through in the sandbox (repeatable)")
     p.add_argument("--env", action="append", metavar="KEY=VALUE",
                    help="static environment entry for session children (repeatable)")
     p.add_argument("--force", action="store_true")
@@ -2747,6 +3176,32 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--session")
     p.add_argument("--out")
     p.set_defaults(func=cmd_demo)
+
+    p = sub.add_parser("cua", help="call one allowlisted CUA tool on a session")
+    p.add_argument("--session")
+    p.add_argument("--tool", required=True)
+    p.add_argument("--args-json", default="{}")
+    p.add_argument("--screenshot-out")
+    p.add_argument("--timeout", type=float, default=90.0)
+    p.set_defaults(func=cmd_cua)
+
+    p = sub.add_parser("task", help="run a session as a long-lived task (systemd)")
+    p.add_argument("--session")
+    p.set_defaults(func=cmd_task)
+
+    p = sub.add_parser("doctor", help="check staging, isolation tools, sessions and audit")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("identity", help="show the resolved session/account identity")
+    p.add_argument("--session")
+    p.set_defaults(func=cmd_identity)
+
+    p = sub.add_parser("evidence", help="collect session evidence")
+    evsub = p.add_subparsers(dest="evidence_cmd", required=True)
+    e = evsub.add_parser("collect")
+    e.add_argument("--session")
+    e.add_argument("--out")
+    e.set_defaults(func=cmd_evidence)
 
     args = ap.parse_args(argv)
     global SERVICE_ACCOUNT, HOST_ID

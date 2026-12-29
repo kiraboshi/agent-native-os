@@ -55,6 +55,7 @@
         xprop = pkgs.xprop;
         dbus = pkgs.dbus;
         atspi = pkgs.at-spi2-core;
+        bubblewrap = pkgs.bubblewrap;
       };
 
       # One immutable store path: bin/ is a symlink farm of every tool the
@@ -71,6 +72,7 @@
         ln -s ${tools.xauth}/bin/xauth $out/bin/xauth
         ln -s ${tools.xdpyinfo}/bin/xdpyinfo $out/bin/xdpyinfo
         ln -s ${tools.xprop}/bin/xprop $out/bin/xprop
+        ln -s ${tools.bubblewrap}/bin/bwrap $out/bin/bwrap
         ln -s ${tools.dbus}/bin/dbus-daemon $out/bin/dbus-daemon
         ln -s ${tools.dbus}/bin/dbus-send $out/bin/dbus-send
         # at-spi-bus-launcher locates at-spi2-registryd relative to its own

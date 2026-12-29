@@ -6,9 +6,8 @@ Scope: `agent-native-os/` prototype on this host.
 
 ## 0. Prototype status (what is actually implemented and verified)
 
-The `agent-native-os/` tree is a **single-user P0 prototype** plus this specification for the
-full P0/P1 product. It is not yet a multi-user or kernel-isolated agent OS. The verified
-prototype consists of:
+The `agent-native-os/` tree is a **P0 prototype with a root broker** plus this specification for
+the full P0/P1 product. It is not yet a complete agent OS. The verified prototype consists of:
 
 - `bin/agentctl` (`src/agentctl.py`): `create`, `start`, `status`, `stop`, `destroy`, `list`,
   `demo`, `audit verify|tail`, `approve request|list|answer|ui`,
@@ -33,6 +32,29 @@ prototype consists of:
 - Approval broker: a controller-owned Unix socket with `SO_PEERCRED`, ≥256-bit single-use
   nonces, TTL (default 600 s), replay rejection, and an optional zenity prompt on the human
   `:0` session.
+- Root broker `src/agentosd.py` (`bin/agentosd`, `systemd/agentosd.service`): a systemd service
+  on `/run/agent-native-os/broker.sock` (group `agentos`) with a SQLite state DB at
+  `<state-dir>/controller/state.db` (tables `agents`, `sessions`, `grants`), SHA-256 agent
+  tokens checked together with `SO_PEERCRED` (admin operations require peer UID 0), one
+  throwaway `agentos-<uid>` account (UID/GID 20000–29999) per session, fleet/per-agent quotas,
+  a filesystem (`ro`/`rw`), device, and network (`isolated`/`host`) grant store, and
+  `agentos-task@<session>.service` task units (`Delegate=yes`, CPU/memory/tasks accounting).
+  Operations: `health`, `doctor`, `identity`, `agent add|list|remove`, `grant add|list|revoke`,
+  `session ensure|create|start|stop|destroy|status|list|cua|demo`.
+- Client CLI `src/agentos.py` (`bin/agentos`): JSON over the broker socket, token from `--token`,
+  `AGENTOS_TOKEN`, `--token-file`/`AGENTOS_TOKEN_FILE`, or `~/.config/agent-native-os/token`;
+  socket from `--socket`, `AGENTOS_BROKER_SOCKET`, `/run/agent-native-os/broker.sock`, or the
+  per-user path. Admin commands (`agent add|list|remove`, `grant add|revoke`, `doctor`) need
+  peer UID 0; agent commands enforce session/grant ownership by agent id.
+- Sandboxed sessions: broker-created sessions pass `--network isolated --fail-closed --sandbox`
+  to `agentctl create`. Browser/CUA children run under bubblewrap (private `/usr`, `/bin`,
+  `/sbin`, `/lib*`, `/etc`, `/nix`, `/opt`, `/sys`, `--proc /proc`, `--dev /dev`, session dir,
+  `/tmp`, evidence dir, and granted paths; no `/home` or `/root`) and in an unshared network
+  namespace with only `lo`; fs grants are `--ro-bind`/`--bind`, device grants `--dev-bind`.
+- Provisioning `scripts/provision-host.sh --apply|--check|--uninstall` (idempotent): copies the
+  repo to `/opt/agent-native-os`, builds the toolchain (bwrap included), creates the `agentos`
+  group, writes `/etc/agent-native-os/broker.env`, installs both units, starts `agentosd`,
+  creates/reuses the `dsh-profile` token, and runs checks.
 - Evidence: `evidence/demo-session-98/` and `evidence/demo-session-99/` (earlier standard-mode
   runs, `ok: true`), `evidence/demo-service-account/` (root service-account run),
   `evidence/bounded-denial.txt`, and `evidence/bounded-refusals.txt` (two-runtime bounded
@@ -40,33 +62,39 @@ prototype consists of:
 
 **Important limitations of the implemented prototype (do not overclaim):**
 
-1. The default mode runs all processes as the human UID 1000 and is **not OS isolation**; a
-   same-UID process can read session files, Xauthority, and audit files and can signal or
-   attach to the processes. The private display/Xauthority/profile/sockets/loopback ports and
-   cgroup limits are fault containment and hygiene, not a security boundary against a hostile
-   same-UID agent (A3/T13 remain open). The hardened service-account mode is implemented; a
-   root run exists in `evidence/demo-service-account/`, but it predates the bounded/cgroup
-   changes and needs a root rerun for final verification.
+1. The default no-root mode runs all processes as the human UID 1000 and is **not OS
+   isolation**; a same-UID process can read session files, Xauthority, and audit files and can
+   signal or attach to the processes. The private display/Xauthority/profile/sockets/loopback
+   ports and cgroup limits are fault containment and hygiene, not a security boundary against a
+   hostile same-UID agent (A3/T13 remain open). The hardened service-account mode and the broker
+   are implemented, and the hardened demo was rerun after the bounded/cgroup/broker changes
+   (`report.json` `ok: true`, `missing_evidence: []`, `child_uids_ok: true`); the broker path
+   was verified end to end in a QEMU Debian 13 guest (per-session UID, sandbox, netns, grants,
+   quotas, stop/destroy cleanup, cross-agent refusal, non-root admin refusal).
 2. The bounded Cua runtimes are the preferred and verified path. The browser runtime attaches
    to the controller-launched private-profile Chromium because the driver-owned isolated
    browser launch cannot discover the Nix-store Chromium. An origin-scoped browser manifest
    deliberately refuses `Runtime.evaluate`, so verification uses AT-SPI; if AT-SPI, the window
    id, or bounded startup fails, the controller records `cua_bounded_failed` and falls back to
    a standard daemon with `--grant existing-profile`. The fallback is never silent.
-3. The `agentctl` CLI still has no `doctor`, `identity`, `grant`/`revoke`, `evidence collect`,
-   or browser/CDP proxy subcommands. There is no SQLite state DB, no general
-   filesystem/network/device grant store, no nftables/netns policy, and no
-   `scripts/provision-host.sh`. This host exposes only `cpu`, `memory`, and `pids` in the
-   delegated cgroup slice; there is no `devices` controller. Those are contract items below,
-   not delivered features.
-4. Service-account hardening is provisioned on this host (`agentctl` uid 997, root-owned
-   `/var/lib/agentctl-service`). `scripts/provision-service-account.sh` creates the account,
-   staging tree, and traverse-only ACLs; `agentctl create --service-account agentctl` runs
-   every session child via `setpriv --reuid --regid --clear-groups --no-new-privs`, with a
+3. The `agentctl` CLI now has `cua`, `task`, `doctor`, `identity`, and `evidence collect` in
+   addition to the lifecycle and approval commands. The `agentos` CLI covers the broker surface
+   (section 5.3); `exec`, `browser cdp`, `task show`, `identity init-personal`, and `revoke` as
+   separate commands are not implemented as written. State for the broker is SQLite; per-session
+   runtime state is still JSON (`runtime/sessions/<id>/state.json`). The kernel exposes no
+   `devices` cgroup controller, so device *denial* is not enforced (device grants are additive
+   `--dev-bind` mounts), and there are no nftables rules; network policy is the per-session
+   network namespace. The policy layer is coarse: admin = peer UID 0, no per-action policy
+   engine.
+4. Service-account hardening is provisioned (`agentctl` account; in the guest it is uid 999,
+   root-owned `/var/lib/agentctl-service`). `scripts/provision-service-account.sh` creates the
+   account, staging tree, and traverse-only ACLs; `agentctl create --service-account agentctl`
+   runs every session child via `setpriv --reuid --regid --clear-groups --no-new-privs`, with a
    minimal environment, and chowns session state to the account. The controller must run as
    root to switch credentials; the unprivileged controller exits 3 (`NEEDS_ROOT`) and never
-   falls back to UID 1000. Dedicated per-task UIDs 20000–29999, a systemd template unit, and a
-   root-owned controller service are still design only.
+   falls back to UID 1000. Per-session UIDs 20000–29999, the `agentos-task@.service` template
+   unit, and the root-owned `agentosd.service` are implemented; tokens are per agent, not per
+   task.
 
 All MUST/SHOULD/MAY statements below describe the target contract for the full product; P0
 items marked "prototype" are the subset directly exercised by `agentctl` today.
@@ -245,18 +273,29 @@ agent-native-os/
 ```
 
 ### 5.2 State DB (sqlite `runtime/controller/state.db`)
-**Contract target; the current prototype uses per-session JSON (`runtime/sessions/<id>/state.json`)
-instead and has no SQLite DB.**
-Tables: `agents(id PK, class TEXT CHECK(class IN ('personal','task')), uid INT, display INT,
-status TEXT CHECK(status IN ('active','revoked','destroyed')), created_at, updated_at, manifest
-JSON)`, `grants(agent_id, kind TEXT CHECK(kind IN ('fs','net','device','clipboard','approval')),
-target TEXT, mode TEXT, granted_by TEXT, granted_at, expires_at, revoked_at)`, `approvals(id,
-nonce, agent_id, action, detail, status, decided_by, decided_at)`,
-`audit(seq INTEGER PRIMARY KEY, ts, actor, agent_id, action, detail JSON, prev_hash, hash)`.
+**Implemented for the broker (`src/agentosd.py`): SQLite WAL at
+`<state-dir>/controller/state.db`** with tables `agents(id PK, label, role, token_hash,
+created_at, last_seen, enabled, max_sessions)`, `sessions(id PK, agent_id, profile_id, display,
+cdp_port, http_port, account, uid, gid, status, created_at, updated_at, systemd_unit,
+network_mode, label, data JSON)` and `grants(id PK, agent_id, kind, value, mode, created_at,
+revoked_at)`. Session runtime state remains per-session JSON
+(`runtime/sessions/<id>/state.json`). The target contract still adds `class`/`manifest` on
+agents, `net`/`clipboard`/`approval` grant kinds, `approvals`, and a dedicated `audit` table
+(audit is the hash-chained JSONL chain, mirrored to `runtime/audit/audit.jsonl`).
 
 ### 5.3 CLI surface (`bin/agentos`)
-**Contract target; the current prototype implements `bin/agentctl` with only `create`, `start`,
-`status`, `stop`, `destroy`, `list`, and `demo` (see section 0).**
+**Implemented (`bin/agentos`, client for `agentosd`):** `health`, `doctor`, `identity`,
+`agent add|list|remove`, `grant add|list|revoke`, and `session
+ensure|create|start|stop|destroy|status|list|cua|demo`. All print JSON and exit 1 when
+`ok` is false. The lower-level controller `bin/agentctl` still implements the session lifecycle,
+`cua`, `task`, `doctor`, `identity`, `evidence collect`, `approve`, `audit`, `host`, and
+`toolchain` (see section 0).
+
+**Contract target (not yet implemented as written):** `identity init-personal`,
+`grant <id> --fs|--net|--device|--clipboard` (implemented in broker form as `grant add
+--kind ...`), `revoke <id>` (implemented as `grant revoke --id` / `session stop`),
+`exec <id> -- CMD`, `task create/list/show`, `browser start|stop|cdp`, `approve` on the
+`agentos` CLI (still on `agentctl`).
 All commands exit 0 on success, 1 on failure, 2 on usage, 3 on `NEEDS_ROOT`. All accept `--json`.
 
 | Command | Purpose | Key flags |
@@ -531,26 +570,27 @@ Evidence (`evidence collect <id>`):
 
 This table is the target split. The implemented prototype covers the P0 items listed in
 section 0 (hash-chained audit, cgroup limits, bounded Cua runtimes, approval broker, private
-D-Bus/AT-SPI, and the service-account mode); general grant enforcement, per-task identities,
-`doctor`, and a root-owned controller remain contract work.
+D-Bus/AT-SPI, the service-account mode, and the broker with per-session UIDs, grants, quotas,
+and task units); per-task identities (per-agent tokens only), the finer policy engine, and the
+product layer remain contract work.
 
 | Capability | P0 (unprivileged, this host) | P1 (root one-time setup) |
 |---|---|---|
-| Identity storage | dirs under `runtime/<id>`, mode 0700; dedicated service-account mode implemented and provisioned (`agentctl` uid 997); root rerun pending | separate Linux UID/GID per task, `subuid` range |
+| Identity storage | broker SQLite DB (`agents`, `sessions`, `grants`) + dirs under `runtime/<id>`, mode 0700; dedicated service-account mode implemented and provisioned (`agentctl` account); broker creates one `agentos-<uid>` account per session | separate Linux UID/GID per task, `subuid` range |
 | X display | Xvfb from Nix store, `:N` from 90–99, `-auth` cookie, `-nolisten tcp` | same + Xephyr option via wrapper; `xhost -` enforced |
 | Window manager | `xfwm4` on agent display | same in unit |
 | D-Bus | private `dbus-daemon` socket `/tmp/agentctl-<session>-dbus.sock` plus optional AT-SPI bus launcher; `DBUS_SESSION_BUS_ADDRESS` injected | same, plus `systemd --user` per UID |
-| systemd manager/cgroup | delegated cgroup v2 child with `pids.max`/`memory.max`/`cpu.max`, recorded in state/audit; graceful fallback | template unit + dedicated user manager per task UID |
+| systemd manager/cgroup | delegated cgroup v2 child with `pids.max`/`memory.max`/`cpu.max`, recorded in state/audit; graceful fallback; broker starts `agentos-task@<session>.service` (`Delegate=yes` + accounting delegates `cpu`, `memory`, `pids`) | dedicated user manager per task UID |
 | Cua Driver | two bounded v3 runtimes (browser-only + desktop-only) on separate sockets; audited standard fallback if bounded startup is impossible | same bounded manifest, root-owned binary, no update |
 | Browser | Playwright Chromium from Nix, `--no-sandbox`, isolated profile, loopback CDP + proxy | sandbox enabled, cgroup network policy |
-| Filesystem grants | private `HOME`/`TMPDIR`, session-owned paths, evidence-dir chown; no general grant store | bind mounts, `ProtectHome=tmpfs` |
-| Network grants | browser origins scoped by the bounded manifest; no general net grant/proxy | cgroup/nftables or netns |
-| Device grants | **not enforced** — this host has no delegated `devices` controller | `DeviceAllow=` in unit |
+| Filesystem grants | broker grant store (`ro`/`rw` bind mounts inside the bwrap sandbox), private `HOME`/`TMPDIR`, session-owned paths, evidence-dir chown | bind mounts, `ProtectHome=tmpfs` |
+| Network grants | default per-session network namespace (loopback only); `network: host` grant switches to the host namespace; browser origins scoped by the bounded manifest; no nftables | cgroup/nftables or netns |
+| Device grants | **additive only** — `--dev-bind` inside bwrap; the kernel has no `devices` cgroup controller, so denial is not enforced | `DeviceAllow=` in unit |
 | Revoke/destroy | kill pids/process groups, remove state | `systemctl stop`, UID lock, cleanup |
-| Approval UI | implemented prototype: controller socket + SO_PEERCRED, single-use nonce, TTL, optional zenity on `:0`; same-UID boundary caveat | controller as root, separate UID/socket group |
+| Approval UI | implemented prototype: controller socket + SO_PEERCRED, single-use nonce, TTL, optional zenity on `:0`; same-UID boundary caveat | separate UID/socket group |
 | Audit | implemented: hash-chained session log + mirrored controller chain, `audit verify`/`tail` | root-owned controller service |
-| Threat A3 (same-UID process) | **not defended in the default path**; service-account mode drops children to a dedicated UID (implemented and provisioned; root rerun pending) | defended by UID separation |
-| Root provisioning | `scripts/provision-service-account.sh --apply`; `doctor` still missing | `provision-host.sh --apply` |
+| Threat A3 (same-UID process) | **not defended in the default path**; service-account mode and broker sessions drop children to dedicated UIDs (verified in the guest) | defended by UID separation |
+| Root provisioning | `scripts/provision-host.sh --apply|--check|--uninstall` (idempotent) + `scripts/provision-service-account.sh` | same |
 
 ---
 
@@ -558,11 +598,14 @@ D-Bus/AT-SPI, and the service-account mode); general grant enforcement, per-task
 
 **Current status:** the prototype has verified (section 0) private Xvfb with
 `-auth`/`-nolisten tcp` and no `-ac`, a private Chromium profile and loopback CDP, two bounded
-Cua runtimes with AT-SPI token input, cgroup limits, a hash-chained audit chain, and the
-approval broker. The numbered criteria below remain the full-product acceptance contract and
-use the `agentos`/`task` CLI names; `doctor`, `identity`, `grant`/`revoke`, and `evidence
-collect` are still missing, and a root rerun of the hardened demo is pending. Those items are
-**not yet met** as written.
+Cua runtimes with AT-SPI token input, cgroup limits, a hash-chained audit chain, the approval
+broker, the hardened demo rerun, and the broker (`agentosd`/`agentos`) end to end in a QEMU
+guest: per-session UID, bwrap sandbox, loopback-only netns, fs/device/network grants, fleet
+quota, stop/destroy cleanup, cross-agent refusal, non-root admin refusal, `doctor`, `identity`,
+`grant` add/list/revoke, and `evidence collect`. The numbered criteria below use the
+`agentos`/`task` CLI names; `exec`, `browser cdp`, `task create/list/show`, and
+`identity init-personal` are still not implemented as written, so those items are **not yet
+met** as written.
 
 P0 (must pass on this host without root):
 1. `agentos doctor --json` exits 0 and reports: Debian 13, X11 `:0`, no passwordless sudo, no

@@ -86,7 +86,7 @@ resolve_tool() {
 }
 
 NIX_PYTHON=$(resolve_tool python3 /nix/store/iwgb3qmp184kpf926zhsdsg2n9f5s846-python3-3.14.7/bin/python3.14 /nix/store/*python3-3.14*/bin/python3.14 /usr/bin/python3 || true)
-NIX_CUA=$(resolve_tool cua-driver /home/kirakira/.cua-driver/packages/releases/0.87.0-x86_64-unknown-linux-gnu/cua-driver "$DIR/tools/bin/cua-driver" || true)
+NIX_CUA=$(resolve_tool cua-driver /home/kirakira/.cua-driver/packages/releases/0.87.0-x86_64-unknown-linux-gnu/cua-driver "$DIR/vendor/cua-driver/cua-driver" "$DIR/tools/bin/cua-driver" || true)
 NIX_CHROME=$(resolve_tool chromium /nix/store/6bplgf8qcq92qqp2bs6p0kxnp87lg21x-playwright-chromium/chrome-linux64/chrome "$DIR/tools/bin/chromium" || true)
 NIX_FFMPEG=$(resolve_tool ffmpeg /nix/store/lr7ffwnkia73hf7bsca46saynfyn9221-ffmpeg-full-8.1.2-bin/bin/ffmpeg /nix/store/*ffmpeg-full*/bin/ffmpeg /usr/bin/ffmpeg || true)
 NIX_IMPORT=$(resolve_tool import /nix/store/irnr8lky602v33p8042qp8y3xxa9lg61-imagemagick-7.1.2-29/bin/import /nix/store/*imagemagick*/bin/import /usr/bin/import || true)
@@ -181,9 +181,24 @@ apply_flake() {
   local flake=$FLAKE_REF
   [ -f "$flake" ] || flake="path:${flake}"
   local nix_args=(build "$flake#agent-toolchain" --out-link "$STAGE_DIR/current")
+  # Auto-discover the prebuilt driver so a normal checkout does not require
+  # the caller to export CUA_DRIVER_INPUT.  Prefer the repo's vendored input;
+  # fall back to tools/bin and materialise the tiny path flake around it.
+  local cua_tmp=""
+  if [ -z "$CUA_DRIVER_INPUT" ]; then
+    if [ -f "$DIR/vendor/cua-driver/cua-driver" ]; then
+      CUA_DRIVER_INPUT="$DIR/vendor/cua-driver"
+    elif [ -e "$DIR/tools/bin/cua-driver" ]; then
+      cua_tmp=$(mktemp -d)
+      cp -L "$DIR/tools/bin/cua-driver" "$cua_tmp/cua-driver"
+      printf '{ outputs = { self }: { outPath = ./.; }; }\n' > "$cua_tmp/flake.nix"
+      CUA_DRIVER_INPUT="$cua_tmp"
+    fi
+  fi
   if [ -n "$CUA_DRIVER_INPUT" ]; then
     if [ ! -f "$CUA_DRIVER_INPUT/cua-driver" ]; then
       echo "provision-service-account: CUA_DRIVER_INPUT=$CUA_DRIVER_INPUT has no cua-driver binary" >&2
+      if [ -n "$cua_tmp" ]; then rm -rf "$cua_tmp"; fi
       return 1
     fi
     nix_args+=(--override-input cua-driver "path:$CUA_DRIVER_INPUT")
@@ -197,8 +212,10 @@ apply_flake() {
     chown root:root "$STAGE_DIR/current.lock"
     chmod 0644 "$STAGE_DIR/current.lock"
     echo "APPLIED toolchain $real (recorded in $STAGE_DIR/current.lock)"
+    if [ -n "$cua_tmp" ]; then rm -rf "$cua_tmp"; fi
   else
     echo "provision-service-account: nix build failed for $flake#agent-toolchain" >&2
+    if [ -n "$cua_tmp" ]; then rm -rf "$cua_tmp"; fi
     return 1
   fi
 }

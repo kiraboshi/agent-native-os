@@ -1,0 +1,20 @@
+[Unit]
+Description=agent-native-os broker (per-agent sessions)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Group=agentos
+RuntimeDirectory=agent-native-os
+RuntimeDirectoryMode=0750
+EnvironmentFile=/etc/agent-native-os/broker.env
+ExecStart=/usr/bin/python3 /opt/agent-native-os/src/agentosd.py
+Restart=on-failure
+RestartSec=2
+# The broker must be able to create per-session accounts and start systemd task
+# units; it is deliberately not confined beyond the kernel account boundary.
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

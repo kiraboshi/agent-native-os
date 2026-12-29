@@ -138,6 +138,17 @@ printf 'commit: %s\n' "$(git -C "$REPO_ROOT" -c safe.directory="$REPO_ROOT" rev-
 GLOBAL=()
 [ -n "$HOST" ] && GLOBAL=(--host "$HOST")
 
+# A failure anywhere after `start` must still stop the session.  Without this
+# trap an early exit left the private dbus/Xvfb/Chrome children behind.
+cleanup_session() {
+  local rc=$?
+  if [ "${AGENT_KEEP_RUNNING:-0}" != "1" ]; then
+    "$AGENTCTL" "${GLOBAL[@]}" stop --session "session-$DISPLAY_NUM" >/dev/null 2>&1 || true
+  fi
+  return "$rc"
+}
+trap cleanup_session EXIT
+
 # ---------------------------------------------------------------------------
 say "1/5 provisioning ($SERVICE_USER, controller $CONTROLLER_USER)"
 # ---------------------------------------------------------------------------
