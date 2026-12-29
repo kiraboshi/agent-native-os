@@ -316,6 +316,89 @@ only sees the read-only `/nix/store` — this keeps least privilege and
 controller-owned tools intact. `agentctl status` reports the toolchain in use.
 `revoke`/`destroy` drop the reference; GC reclaims the store path.
 
+## unkernel sandbox spike (wasm Linux)
+
+A lightweight third tier next to the display session and QEMU: a Linux 7.x
+kernel compiled to WebAssembly (`pithings/unkernel`) runs in the host's Node
+process. `sandbox/` holds the shared configuration document
+(`sandbox/config.py`: one JSON schema for `display`, `qemu` and `unkernel`
+backends) and the spike multiplexer (`sandbox/unkernel_mux.mjs`), which boots
+N kernels in one process and runs them inline on one thread or in workers.
+
+```sh
+nix build .#unkernel-js .#unkernel-alpine --out-link result-unkernel
+UNKERNEL_CACHE_DIR=$PWD/.cache ./result-unkernel/bin/unkernel-mux \
+    --distro ./result-unkernel-alpine --config sandbox.json --count 4 --json
+```
+
+`flake.nix` pins the npm package and the Alpine image by hash and exposes
+`sandbox-config` (defaults for the three backends). The config is backend
+neutral: `memory_mb`, `cpus`, `mounts` (`host`, `guest`, `ro`/`rw`), `network`
+(`none`/`host`/`egress`) and `ports` map to unkernel `memoryMiB`/`cpus`/9p
+mounts/`directBackend`/`vm.connect`, to qemu `-m`/`-smp`/`-virtfs`/`-netdev`
+(`sandbox/config.py qemu-argv`), and to the display session's netns/loopback
+bind plan (`sandbox/config.py display-plan`). The wasm tier is experimental:
+aarch64 guest only, no GPU/display, no host x86-64 binaries.
+
+Workspace mounts (`mounts: [{host, guest, mode: ro|rw}]`, `mode` defaults to
+`rw`; `ro` is opt-in) work on both isolation backends:
+
+- unkernel: `nodeFs(host)` mounted at `guest` over 9p; `ro` is enforced by
+  the 9p server (guest sees `ro`, writes get `EROFS`).
+- qemu: one `-virtfs local,path=host,mount_tag=ws-<hash>,security_model=none[,readonly=on]`
+  per mount; the guest mounts it with `mount -t 9p -o trans=virtio,version=9p2000.L[,ro] ws-<hash> guest`
+  (`sandbox/config.py qemu-mounts` prints the commands; 9p is the default
+  because every distro kernel carries it, including Debian's).
+
+End-to-end check (unkernel inline + worker, and QEMU 9p under TCG):
+
+```sh
+nix build .#mount-e2e .#unkernel-js .#unkernel-alpine --out-link result-mount
+UNKERNEL_CACHE_DIR=$PWD/.cache ./result-mount/bin/agent-sandbox-mount-e2e \
+    --unkernel-mux ./result-mount/bin/unkernel-mux \
+    --distro ./result-mount/unkernel-alpine --qemu-image alpine-virt.iso --count 2
+```
+
+It proves a read-only workspace is readable and refuses writes without changing
+the host file, and a read-write workspace (including a nested host/guest path
+with spaces) delivers the guest's write to the host. QEMU needs no KVM (TCG is
+used); the guest is a minimal initramfs with the 9p modules from the Alpine ISO.
+
+Resource and network policy are normalised in the same document:
+`resources: {memory_mb, cpus, pids, disk_mb}` and
+`network: {mode: isolated|none|host|egress, allow}` (`isolated`/`none` are the
+same loopback-only policy; `loopback` is accepted as an alias).  Each backend
+materialises them through one mapper: `sandbox/config.py policy FILE` prints the
+cgroup v2 limits (`memory.max`/`cpu.max`/`pids.max`), the network plan, and the
+backend argv/options; `unkernel_options()` / `cgroup_limits()` /
+`network_plan()` are the same functions `agentctl` uses.  `agentctl create
+--sandbox-config FILE` records the policy on the session (`state.json` and
+`status` show `sandbox_policy`), derives the session cgroup limits from
+`resources` unless the `AGENTCTL_CGROUP_*` env vars override them, and folds
+the policy's mounts into the session's sandbox fs grants.
+
+Disk quota: `resources.disk_mb` maps to a fixed-size writable workspace disk
+for the QEMU tier (`qemu_argv` adds `-drive file=workspace-<name>.qcow2` and
+`qemu_disk_create_argv` creates it with `qemu-img create ... <N>M`; the guest
+gets `ENOSPC` at that size).  The e2e driver creates an 8 MiB quota disk,
+`mke2fs`es it in the guest, writes a 1 KiB file (ok) and a 16 MiB file
+(fails, `big-rc=1`, `/mnt/disk` 100% full).  The cgroup v2 limits are the
+display tier's quota.
+
+Egress policy is owned by the control layer: an isolated session's network
+namespace starts with only loopback and an nftables `inet agentos_egress`
+output chain with policy drop (`egress_rules()` / `egress_nft_script()` in
+`sandbox/config.py`).  `network.mode == "egress"` opens only `network.allow`
+(IP/CIDR or resolvable host names, resolved to /32 rules); `host` is the
+deliberately unfiltered mode.  `agentctl start` applies the policy inside the
+session netns (`apply_egress_policy`), records it as `egress_policy` and audits
+it.  Per-host policy: `agentctl host create --network-policy
+isolated|host|egress` is stored on the host and is the default for sessions on
+that host; an isolated host is a ceiling (a session cannot widen it), and the
+outer host defaults to isolated.  The e2e loads the generated rules in a
+user+net namespace and proves loopback still connects while an external
+destination is unreachable (`EGRESS POLICY OK`).
+
 ## Session processes
 
 | process | role |

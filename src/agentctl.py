@@ -1047,13 +1047,77 @@ def _resolve_toolchain() -> dict[str, Any] | None:
             "out_link": str(cur), "lock": lock}
 
 
+def _load_sandbox_policy(args: argparse.Namespace) -> dict[str, Any] | None:
+    """Load the normalised sandbox policy (sandbox/config.py) for a session.
+
+    One standard for every backend: the same document (kind, tier, mounts,
+    network, resources) is what `agentctl` records and what the qemu and
+    unkernel backends consume.  A display session gets the display defaults
+    with the CLI overrides applied on top.
+    """
+    import importlib.util
+
+    cfg_path = getattr(args, "sandbox_config", None)
+    # A nested host is a state root, not a checkout: the shared schema lives
+    # in the checkout that carries tools/ and www/ (same rule as those).
+    mod_path = ROOT / "sandbox" / "config.py"
+    if not mod_path.exists():
+        mod_path = _CHECKOUT / "sandbox" / "config.py"
+    if cfg_path and not mod_path.exists():
+        raise SystemExit("agentctl: --sandbox-config needs sandbox/config.py in the checkout")
+    if not mod_path.exists():
+        return None
+    spec = importlib.util.spec_from_file_location("agent_sandbox_config", mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    sys.modules[spec.name] = mod   # dataclasses resolves annotations via sys.modules
+    spec.loader.exec_module(mod)
+    try:
+        host_policy = host_network_policy()
+        if cfg_path:
+            cfg = mod.SandboxConfig.from_file(cfg_path)
+            # a host-level policy is a ceiling: an isolated host cannot be
+            # widened by a session config; a host may narrow a session.
+            if host_policy == "isolated":
+                cfg.network.mode = "isolated"
+        else:
+            cfg = mod.defaults_for("display")
+            # cmd_create already resolved the effective mode (host ceiling +
+            # --network); keep the policy record consistent with it.
+            resolved = getattr(args, "resolved_network", None) or host_policy
+            cfg.network.mode = "egress" if (
+                getattr(args, "resolved_host_policy", None) == "egress"
+                and resolved == "isolated") else resolved
+            if getattr(args, "fs_grant", None):
+                cfg.mounts = [
+                    mod.Mount(host=g["path"], guest=g["path"], mode=g["mode"])
+                    for g in ({"path": p.split(":", 1)[1], "mode": p.split(":", 1)[0]}
+                              for p in args.fs_grant)
+                ]
+            cfg.validate()
+    except Exception as e:  # noqa: BLE001
+        raise SystemExit(f"agentctl: invalid sandbox policy: {e}")
+    return cfg.to_dict()
+
+
 def cmd_create(args: argparse.Namespace) -> int:
     display = args.display
     sid = f"session-{display}"
     service_account = service_account_setting(getattr(args, "service_account", None))
-    network_mode = getattr(args, "network", None) or "host"
+    # Default from the per-host policy (isolated unless the host opened up);
+    # an explicit --network can only narrow, never widen an isolated host.
+    host_policy = host_network_policy()
+    # Effective session netns mode: an egress-policy host still runs sessions
+    # in a loopback-only netns (the control layer filters egress there);
+    # only an explicit host-policy host gets host networking by default.
+    default_mode = "isolated" if host_policy in ("isolated", "egress") else "host"
+    network_mode = getattr(args, "network", None) or default_mode
+    if host_policy == "isolated":
+        network_mode = "isolated"   # host ceiling: cannot be widened
     if network_mode not in ("host", "isolated"):
         raise SystemExit("agentctl: --network must be host or isolated")
+    setattr(args, "resolved_network", network_mode)
+    setattr(args, "resolved_host_policy", host_policy)
     if network_mode == "isolated":
         missing = [b for b in ("unshare", "nsenter", "ip") if not shutil.which(b)]
         if missing:
@@ -1117,6 +1181,18 @@ def cmd_create(args: argparse.Namespace) -> int:
         "fs_grants": fs_grants,
         "device_grants": device_grants,
     }
+    policy = _load_sandbox_policy(args)
+    if policy is not None:
+        data["sandbox_policy"] = policy
+        # The policy's mounts are the sandbox-visible workspace paths: fold
+        # them into fs_grants (deduplicated) so the bwrap sandbox shows them
+        # without a second CLI flag.
+        have = {(g["mode"], g["path"]) for g in fs_grants}
+        for m in policy.get("mounts") or []:
+            key = (m["mode"], m["guest"])
+            if key not in have and m["guest"].startswith("/"):
+                fs_grants.append({"mode": m["mode"], "path": m["guest"]})
+                have.add(key)
     if service_account:
         data["service_account"] = service_account
     if HOST_ID:
@@ -1225,10 +1301,13 @@ def ensure_cgroup(s: Session) -> dict[str, Any]:
         s.save()
         s.audit.event("cgroup_unavailable", reason=rec["reason"])
         return rec
+    pol = s.data.get("sandbox_policy") or {}
+    res = pol.get("resources") or {}
+    quota = int(res.get("cpus", 2)) * 100000
     defaults = {
-        "pids.max": os.environ.get("AGENTCTL_CGROUP_PIDS_MAX", "1024"),
-        "memory.max": os.environ.get("AGENTCTL_CGROUP_MEMORY_MAX", "4G"),
-        "cpu.max": os.environ.get("AGENTCTL_CGROUP_CPU_MAX", "200000 100000"),
+        "pids.max": os.environ.get("AGENTCTL_CGROUP_PIDS_MAX", str(res.get("pids", 1024))),
+        "memory.max": os.environ.get("AGENTCTL_CGROUP_MEMORY_MAX", f"{res.get('memory_mb', 4096)}M"),
+        "cpu.max": os.environ.get("AGENTCTL_CGROUP_CPU_MAX", f"{quota} 100000"),
     }
     root = Path("/sys/fs/cgroup")
     parent = cur.parent
@@ -1281,6 +1360,96 @@ def ensure_cgroup(s: Session) -> dict[str, Any]:
     s.save()
     s.audit.event("cgroup_unavailable", reason=rec["reason"], tried=tried)
     log(f"warning: cgroup limits unavailable: {rec['reason']}")
+    return rec
+
+
+def host_network_policy() -> str:
+    """Per-host egress policy (agentctl host --network-policy), default isolated.
+
+    A nested host records its policy in <hosts>/<id>/state.json; the outer
+    host has no state file and defaults to isolated (loopback only), so the
+    control layer always isolates unless a host was explicitly opened up.
+    """
+    hid = HOST_ID or None
+    if not hid:
+        return "isolated"
+    # --host <id> sets ROOT to <root>/hosts/<id>; the host's own state.json
+    # sits directly there, while the registry view uses HOSTS_DIR.
+    sp = ROOT / "state.json"
+    if not sp.exists():
+        sp = HOSTS_DIR / hid / "state.json"
+    try:
+        return json.loads(sp.read_text()).get("network_policy") or "isolated"
+    except Exception:  # noqa: BLE001
+        return "isolated"
+
+
+def _sandbox_config_module():
+    """Load sandbox/config.py from the checkout (same rule as tools/www)."""
+    import importlib.util
+
+    mod_path = ROOT / "sandbox" / "config.py"
+    if not mod_path.exists():
+        mod_path = _CHECKOUT / "sandbox" / "config.py"
+    if not mod_path.exists():
+        return None
+    if "agent_sandbox_config" in sys.modules:
+        return sys.modules["agent_sandbox_config"]
+    spec = importlib.util.spec_from_file_location("agent_sandbox_config", mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def apply_egress_policy(s: Session) -> dict[str, Any]:
+    """Apply the session's egress policy inside its network namespace.
+
+    The control layer owns egress: the session netns is created by start_netns
+    with only loopback, and here an nftables `inet agentos_egress` output chain
+    is loaded with policy drop (plus the allow[] destinations for
+    network.mode == egress).  A host-mode session is deliberately unfiltered
+    and returns without touching the host firewall.
+    """
+    pol = (s.data.get("sandbox_policy") or {}).get("network") or {}
+    mode = pol.get("mode", s.data.get("network_mode", "host"))
+    if mode == "host":
+        return {"applied": False, "reason": "host network mode is unfiltered"}
+    netpid = s.data.get("pids", {}).get("netns")
+    if not netpid or not Path(f"/proc/{netpid}/ns/net").exists():
+        return {"applied": False, "reason": "no session network namespace"}
+    nft = shutil.which("nft") or "/usr/sbin/nft"
+    nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+    if not Path(nft).exists() or not Path(nsenter).exists():
+        raise SystemExit("agentctl: egress policy requires nft and nsenter")
+    mod = _sandbox_config_module()
+    script: str
+    if mod is not None:
+        cfg = mod.SandboxConfig(kind="display", tier="same-uid",
+                                network=mod.Network(mode=mode,
+                                                    allow=list(pol.get("allow") or [])))
+        cfg.validate()
+        script = mod.egress_nft_script(cfg)
+    else:
+        lines = ['type filter hook output priority 0; policy drop',
+                 'oif "lo" accept',
+                 'ip daddr 127.0.0.0/8 accept',
+                 'ip6 daddr ::1/128 accept']
+        if mode == "egress":
+            for entry in pol.get("allow") or []:
+                lines.append(f"ip daddr {entry} accept")
+        script = ("table inet agentos_egress {\n  chain out {\n" +
+                  "\n".join(f"    {r}" for r in lines) + "\n  }\n}\n")
+    p = subprocess.run([nsenter, f"--net=/proc/{netpid}/ns/net", nft, "-f", "-"],
+                       input=script, text=True, capture_output=True, timeout=10)
+    rec = {"applied": p.returncode == 0, "mode": mode, "returncode": p.returncode,
+           "stderr": p.stderr.strip()}
+    s.data["egress_policy"] = rec
+    s.save()
+    s.audit.event("egress_policy", **rec)
+    if p.returncode != 0:
+        log(f"warning: egress policy not applied: {p.stderr.strip()}")
     return rec
 
 
@@ -1714,6 +1883,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             s.add_to_cgroup(_pid)
     if s.data.get("network_mode") == "isolated":
         start_netns(s)
+        apply_egress_policy(s)
     if s.data.get("sandbox"):
         bwrap = Path(s.tool("bwrap", Path("/usr/bin/bwrap")))
         if not bwrap.exists():
@@ -1823,6 +1993,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         },
         "cua_mode": s.data.get("cua_mode", "standard"),
         "network_mode": s.data.get("network_mode", "host"),
+        "sandbox_policy": s.data.get("sandbox_policy"),
+        "egress_policy": s.data.get("egress_policy"),
         "fail_closed": bool(s.data.get("fail_closed", False)),
         "pids": {},
         "checks": {},
@@ -2085,6 +2257,9 @@ def cmd_host(args: argparse.Namespace) -> int:
         raise SystemExit(f"agentctl host: host {hid} already exists (use --force)")
     display_base = args.display_base if args.display_base is not None else 200
     port_base = args.port_base if args.port_base is not None else 20000
+    network_policy = getattr(args, "network_policy", None) or "isolated"
+    if network_policy not in ("isolated", "host", "egress"):
+        raise SystemExit("agentctl host: --network-policy must be isolated, host or egress")
     account = service_account_setting(getattr(args, "service_account", None))
     if account:
         try:
@@ -2105,6 +2280,7 @@ def cmd_host(args: argparse.Namespace) -> int:
         "service_account": account or None,
         "display_base": display_base,
         "port_base": port_base,
+        "network_policy": network_policy,
         "stage_dir": str(STAGE_DIR),
     }
     if account:
@@ -3120,14 +3296,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cdp-port", type=int, default=DEFAULT_CDP_PORT)
     p.add_argument("--http-port", type=int, default=DEFAULT_HTTP_PORT)
     p.add_argument("--service-account", help="run session children as this dedicated system account")
-    p.add_argument("--network", choices=["host", "isolated"], default="host",
-                   help="session network mode: host (default) or isolated loopback netns")
+    p.add_argument("--network", choices=["host", "isolated"], default=None,
+                   help="session network mode: host or isolated loopback netns "
+                        "(default: the per-host policy, isolated unless opened)")
     p.add_argument("--fail-closed", action="store_true",
                    help="refuse the standard CUA fallback when bounded runtimes fail")
     p.add_argument("--sandbox", action="store_true",
                    help="run session children in a bubblewrap minimal filesystem")
     p.add_argument("--fs-grant", action="append", metavar="ro:/abs|rw:/abs",
                    help="extra filesystem path visible in the sandbox (repeatable)")
+    p.add_argument("--sandbox-config", metavar="FILE",
+                   help="normalised sandbox policy (sandbox/config.py schema); "
+                        "the same document qemu/unkernel backends consume")
     p.add_argument("--device-grant", action="append", metavar="/abs",
                    help="extra device node passed through in the sandbox (repeatable)")
     p.add_argument("--env", action="append", metavar="KEY=VALUE",
@@ -3168,6 +3348,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="first CDP port for this host (default 20000)")
     p.add_argument("--stage-dir", dest="host_stage_dir",
                    help="shared staging dir (default: inherited)")
+    p.add_argument("--network-policy", choices=["isolated", "host", "egress"],
+                   default="isolated",
+                   help="per-host egress policy for this host's sessions "
+                        "(default isolated: loopback only)")
     p.add_argument("--force", action="store_true")
     p.set_defaults(func=cmd_host)
 
