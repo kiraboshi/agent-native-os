@@ -3105,6 +3105,12 @@ def cmd_evidence(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
+def cmd_cell(args: argparse.Namespace) -> int:
+    """Delegate to the cell subsystem (src/agentctl_cell.py, spec/cell.md)."""
+    import agentctl_cell
+    return agentctl_cell.cmd_cell(args, globals())
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="agentctl", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3242,6 +3248,19 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--session")
     e.add_argument("--out")
     e.set_defaults(func=cmd_evidence)
+
+    p = sub.add_parser("cell", help="commission isolated agent systems (spec/cell.md)")
+    p.add_argument("cell_action",
+                   choices=["create", "list", "show", "status", "destroy",
+                            "gc", "init-spec"])
+    p.add_argument("--spec", help="cell.toml (create; default template if omitted)")
+    p.add_argument("--id", help="cell id c-<8hex> (show/status/destroy)")
+    p.add_argument("--confirm", help="destroy: echo the cell id to confirm")
+    p.add_argument("--yes", action="store_true", help="destroy: skip confirmation")
+    p.add_argument("--apply", action="store_true", help="gc: actually reap")
+    p.add_argument("--out", help="init-spec: output path (default cell.toml)")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_cell)
 
     args = ap.parse_args(argv)
     global SERVICE_ACCOUNT, HOST_ID
