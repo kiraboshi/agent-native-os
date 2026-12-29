@@ -162,34 +162,33 @@ module Writer = struct
     queue : pending Queue.t;
     stopping : bool ref;
     thread : Thread.t;
+    ticker : Thread.t;
   }
 
   let create (ledger : ledger_t) : t =
     let mutex = Mutex.create () in
     let work = Condition.create () in
     let queue = Queue.create () in
+    let stopping = ref false in
+    (* A ticker wakes the flusher at most every [linger] ms so that a record
+       that arrived while the flusher was busy (or after a missed signal) is
+       committed without busy-polling the mutex. *)
+    let ticker = Thread.create (fun () ->
+        while not !stopping do
+          Thread.delay (max !linger 0.001);
+          Mutex.lock mutex;
+          if not (Queue.is_empty queue) then Condition.broadcast work;
+          Mutex.unlock mutex
+        done) () in
     let rec loop () =
       Mutex.lock mutex;
       while Queue.is_empty queue && not !stopping do
-        (* stdlib Condition has no timed wait: poll at [linger] so async
-           records still become durable even if the last signal was missed. *)
-        Mutex.unlock mutex;
-        Thread.delay (max !linger 0.001);
-        Mutex.lock mutex
+        Condition.wait work mutex
       done;
       let batch = ref [] in
       while not (Queue.is_empty queue) do
         batch := Queue.take queue :: !batch
       done;
-      if !batch <> [] && !linger > 0. then begin
-        (* Coalesce concurrent appends into one fsync. *)
-        Mutex.unlock mutex;
-        Thread.delay !linger;
-        Mutex.lock mutex;
-        while not (Queue.is_empty queue) do
-          batch := Queue.take queue :: !batch
-        done
-      end;
       let is_stopping = !stopping in
       Mutex.unlock mutex;
       (match List.rev !batch with
@@ -209,9 +208,9 @@ module Writer = struct
             Mutex.unlock mutex;
             prerr_endline ("ledger writer: " ^ Printexc.to_string exn)));
       if not is_stopping then loop ()
-    and stopping = ref false in
+    in
     let thread = Thread.create loop () in
-    { ledger; mutex; work; queue; stopping; thread }
+    { ledger; mutex; work; queue; stopping; thread; ticker }
 
   (* Enqueue without waiting for durability. The flusher commits the queue on
      its next tick (<= [linger] later, or immediately when it is already
@@ -256,7 +255,8 @@ module Writer = struct
     w.stopping := true;
     Condition.broadcast w.work;
     Mutex.unlock w.mutex;
-    Thread.join w.thread
+    Thread.join w.thread;
+    Thread.join w.ticker
 end
 
 let verify (t : t) : [ `Ok | `Bad ] * int * string * int option * string option =

@@ -80,7 +80,7 @@ module Pool = struct
            end else true)
         (Option.value ~default:[] (Hashtbl.find_opt p.idle k))
     in
-    Hashtbl.replace p.idle k kept;
+    if kept = [] then Hashtbl.remove p.idle k else Hashtbl.replace p.idle k kept;
     kept
 
   let connect (p : t) uri : conn =
@@ -91,7 +91,7 @@ module Pool = struct
   let acquire (p : t) uri : conn * bool =
     let k = key_of uri in
     match prune p k with
-    | c :: rest -> Hashtbl.replace p.idle k rest; (c, true)
+    | c :: rest -> if rest = [] then Hashtbl.remove p.idle k else Hashtbl.replace p.idle k rest; (c, true)
     | [] -> (connect p uri, false)
 
   let release (p : t) (c : conn) ~reusable =
@@ -106,7 +106,7 @@ module Pool = struct
           List.filteri (fun i _ -> i < p.max_idle_per_key) cs
         end else cs
       in
-      Hashtbl.replace p.idle c.key cs
+      if cs = [] then Hashtbl.remove p.idle c.key else Hashtbl.replace p.idle c.key cs
     end else
       close_conn c
 

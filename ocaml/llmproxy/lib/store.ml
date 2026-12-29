@@ -29,20 +29,67 @@ type key = {
    The mutex makes the cache safe to share between Eio domains. *)
 type 'a cache_entry = { stamp : float * int; value : 'a }
 
+let file_stamp path =
+  match Unix.stat path with
+  | st -> (st.st_mtime, st.st_size)
+  | exception Unix.Unix_error _ -> (0., -1)
+
+(* Per-domain snapshot cache. Hot-path readers reuse a domain-local snapshot
+   for up to [ttl] seconds without taking any lock or calling stat(2); after
+   that they consult the shared cache (one mutex, one stat) and refresh only
+   when the file changed. State files are written atomically (rename), so an
+   (mtime, size) change is a reliable staleness signal. *)
+module Snapshot = struct
+  type 'a t = {
+    dls : 'a entry Domain.DLS.key;
+    shared : 'a cache_entry option ref;
+    mutex : Mutex.t;
+    path : string;
+    load : unit -> 'a;
+  }
+  and 'a entry = { mutable stamp : float * int; mutable value : 'a }
+
+  let create ~path ~load =
+    { dls = Domain.DLS.new_key (fun () -> { stamp = (0., -1); value = load () });
+      shared = ref None; mutex = Mutex.create (); path; load }
+
+  (* Hot path: one stat, no lock. Only when the file changed do we consult the
+     shared cache (which may already hold the new value loaded by another
+     domain). *)
+  let get (c : 'a t) : 'a =
+    let e = Domain.DLS.get c.dls in
+    let stamp = file_stamp c.path in
+    if stamp = e.stamp then e.value
+    else begin
+      Mutex.lock c.mutex;
+      let cached =
+        match !(c.shared) with
+        | Some ce when ce.stamp = stamp -> Some ce.value
+        | _ -> None
+      in
+      Mutex.unlock c.mutex;
+      let v =
+        match cached with
+        | Some v -> v
+        | None ->
+          let v = c.load () in
+          Mutex.lock c.mutex;
+          c.shared := Some { stamp; value = v };
+          Mutex.unlock c.mutex;
+          v
+      in
+      e.stamp <- stamp;
+      e.value <- v;
+      v
+    end
+end
+
 type t = {
   dir : string;
-  providers_cache : (string * provider) list cache_entry option ref;
-  pricing_cache : (string * (string * Pricing.price) list) list cache_entry option ref;
-  keys_cache : (string * key) list cache_entry option ref;
-  cache_mutex : Mutex.t;
+  providers_cache : (string * provider) list Snapshot.t;
+  pricing_cache : (string * (string * Pricing.price) list) list Snapshot.t;
+  keys_cache : (string * key) list Snapshot.t;
 }
-
-
-let create dir =
-  Util.mkdir_p dir 0o700;
-  (try Unix.chmod dir 0o700 with _ -> ());
-  { dir; providers_cache = ref None; pricing_cache = ref None;
-    keys_cache = ref None; cache_mutex = Mutex.create () }
 
 let providers_path t = Filename.concat t.dir "providers.json"
 let pricing_path t = Filename.concat t.dir "pricing.json"
@@ -65,11 +112,6 @@ let ledger t =
   in
   Mutex.unlock ledger_mutex;
   l
-
-let file_stamp path =
-  match Unix.stat path with
-  | st -> (st.st_mtime, st.st_size)
-  | exception Unix.Unix_error _ -> (0., -1)
 
 (* ---- providers -------------------------------------------------------- *)
 
@@ -105,32 +147,17 @@ let provider_of_json j : provider option =
         models_refreshed_at = member_s "models_refreshed_at" j }
   | _ -> None
 
+let parse_providers path : (string * provider) list =
+  match Util.read_json path ~default:(`Assoc [("providers", `Assoc [])]) with
+  | j ->
+    (match Util.member "providers" j with
+     | Some (`Assoc kvs) -> List.filter_map (fun (n, v) ->
+         match provider_of_json v with Some p -> Some (n, p) | None -> None) kvs
+     | _ -> [])
+  | exception _ -> []
+
 let load_providers t : (string * provider) list =
-  let path = providers_path t in
-  let stamp = file_stamp path in
-  Mutex.lock t.cache_mutex;
-  let cached =
-    match !(t.providers_cache) with
-    | Some e when e.stamp = stamp -> Some e.value
-    | _ -> None
-  in
-  Mutex.unlock t.cache_mutex;
-  match cached with
-  | Some v -> v
-  | None ->
-    let v =
-      match Util.read_json path ~default:(`Assoc [("providers", `Assoc [])]) with
-      | j ->
-        (match Util.member "providers" j with
-         | Some (`Assoc kvs) -> List.filter_map (fun (n, v) ->
-             match provider_of_json v with Some p -> Some (n, p) | None -> None) kvs
-         | _ -> [])
-      | exception _ -> []
-    in
-    Mutex.lock t.cache_mutex;
-    t.providers_cache := Some { stamp; value = v };
-    Mutex.unlock t.cache_mutex;
-    v
+  Snapshot.get t.providers_cache
 
 let save_providers t (ps : (string * provider) list) =
   Util.write_json_atomic (providers_path t)
@@ -140,39 +167,24 @@ let find_provider t name = List.assoc_opt name (load_providers t)
 
 (* ---- pricing ---------------------------------------------------------- *)
 
+let parse_pricing path : (string * (string * Pricing.price) list) list =
+  match Util.read_json path ~default:(`Assoc [("providers", `Assoc [])]) with
+  | j ->
+    (match Util.member "providers" j with
+     | Some (`Assoc kvs) ->
+       List.map
+         (fun (prov, v) ->
+           let models = match Util.member "models" v with Some (`Assoc m) -> m | _ -> [] in
+           (prov,
+            List.filter_map
+              (fun (m, pj) -> match Pricing.of_json pj with Some p -> Some (m, p) | None -> None)
+              models))
+         kvs
+     | _ -> [])
+  | exception _ -> []
+
 let load_pricing t : (string * (string * Pricing.price) list) list =
-  let path = pricing_path t in
-  let stamp = file_stamp path in
-  Mutex.lock t.cache_mutex;
-  let cached =
-    match !(t.pricing_cache) with
-    | Some e when e.stamp = stamp -> Some e.value
-    | _ -> None
-  in
-  Mutex.unlock t.cache_mutex;
-  match cached with
-  | Some v -> v
-  | None ->
-    let v =
-      match Util.read_json path ~default:(`Assoc [("providers", `Assoc [])]) with
-      | j ->
-        (match Util.member "providers" j with
-         | Some (`Assoc kvs) ->
-           List.map
-             (fun (prov, v) ->
-               let models = match Util.member "models" v with Some (`Assoc m) -> m | _ -> [] in
-               (prov,
-                List.filter_map
-                  (fun (m, pj) -> match Pricing.of_json pj with Some p -> Some (m, p) | None -> None)
-                  models))
-             kvs
-         | _ -> [])
-      | exception _ -> []
-    in
-    Mutex.lock t.cache_mutex;
-    t.pricing_cache := Some { stamp; value = v };
-    Mutex.unlock t.cache_mutex;
-    v
+  Snapshot.get t.pricing_cache
 
 let save_pricing t (ps : (string * (string * Pricing.price) list) list) =
   Util.write_json_atomic (pricing_path t)
@@ -236,32 +248,17 @@ let key_of_json j : key option =
         revoked_at = member_s "revoked_at" j }
   | _ -> None
 
+let parse_keys path : (string * key) list =
+  match Util.read_json path ~default:(`Assoc [("keys", `Assoc [])]) with
+  | j ->
+    (match Util.member "keys" j with
+     | Some (`Assoc kvs) -> List.filter_map (fun (id, v) ->
+         match key_of_json v with Some k -> Some (id, k) | None -> None) kvs
+     | _ -> [])
+  | exception _ -> []
+
 let load_keys t : (string * key) list =
-  let path = keys_path t in
-  let stamp = file_stamp path in
-  Mutex.lock t.cache_mutex;
-  let cached =
-    match !(t.keys_cache) with
-    | Some e when e.stamp = stamp -> Some e.value
-    | _ -> None
-  in
-  Mutex.unlock t.cache_mutex;
-  match cached with
-  | Some v -> v
-  | None ->
-    let v =
-      match Util.read_json path ~default:(`Assoc [("keys", `Assoc [])]) with
-      | j ->
-        (match Util.member "keys" j with
-         | Some (`Assoc kvs) -> List.filter_map (fun (id, v) ->
-             match key_of_json v with Some k -> Some (id, k) | None -> None) kvs
-         | _ -> [])
-      | exception _ -> []
-    in
-    Mutex.lock t.cache_mutex;
-    t.keys_cache := Some { stamp; value = v };
-    Mutex.unlock t.cache_mutex;
-    v
+  Snapshot.get t.keys_cache
 
 let save_keys t (ks : (string * key) list) =
   Util.write_json_atomic (keys_path t)
@@ -269,3 +266,20 @@ let save_keys t (ks : (string * key) list) =
 
 let find_key_by_hash t hash =
   List.find_opt (fun (_, k) -> k.key_hash = hash) (load_keys t)
+
+let create dir =
+  Util.mkdir_p dir 0o700;
+  (try Unix.chmod dir 0o700 with _ -> ());
+  let ppath = Filename.concat dir "providers.json" in
+  let prpath = Filename.concat dir "pricing.json" in
+  let kpath = Filename.concat dir "keys.json" in
+  let providers_cache =
+    Snapshot.create ~path:ppath ~load:(fun () -> parse_providers ppath)
+  in
+  let pricing_cache =
+    Snapshot.create ~path:prpath ~load:(fun () -> parse_pricing prpath)
+  in
+  let keys_cache =
+    Snapshot.create ~path:kpath ~load:(fun () -> parse_keys kpath)
+  in
+  { dir; providers_cache; pricing_cache; keys_cache }

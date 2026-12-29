@@ -1,96 +1,164 @@
 (* Quota metering: in-flight counters and rolling token/cost windows rebuilt
-   from the ledger. One meter per proxy process, shared by all worker domains;
-   the in-memory state is guarded by [mutex] and ledger writes go through the
-   group-commit writer. *)
+   from the ledger. One meter per proxy process, shared by all worker domains.
+   State is sharded by principal across [shard_count] mutexes so unrelated
+   principals do not contend on one lock; ledger writes go through the
+   group-commit writer.
 
-type event = {
-  principal : string;
-  ts_epoch : float;
-  total_tokens : int;
-  cost_usd : float;
+   Rolling windows are kept as fixed-size ring buffers of 1-minute buckets
+   (60 for the hourly token limit, 1440 for the daily cost limit), so memory
+   per principal is bounded and a quota check is O(1) regardless of how long
+   the process has been running or how many requests it has served. *)
+
+type principal_state = {
+  mutable hour_tokens : int;      (* tokens in the current hour window *)
+  mutable day_cost : float;       (* cost in the current day window *)
+  mutable last_minute : int;      (* minute index of the newest bucket *)
+  hour_buckets : int array;       (* 60 minutes *)
+  day_buckets : float array;      (* 1440 minutes *)
+}
+
+let hour_minutes = 60
+let day_minutes = 1440
+
+let shard_count = 64
+
+type shard = {
+  smutex : Mutex.t;
+  mutable inflight : (string * int) list;
+  principals : (string, principal_state) Hashtbl.t;
 }
 
 type t = {
   store : Store.t;
   writer : Ledger.Writer.t;
-  mutex : Mutex.t;
-  mutable inflight : (string * int) list;
-  mutable events : event list;
+  shards : shard array;
 }
+
+let shard_of (m : t) principal =
+  m.shards.(Hashtbl.hash principal land (shard_count - 1))
+
+let empty_state minute =
+  { hour_tokens = 0; day_cost = 0.0; last_minute = minute;
+    hour_buckets = Array.make hour_minutes 0;
+    day_buckets = Array.make day_minutes 0.0 }
+
+(* Advance a principal's buckets to [minute], zeroing any minute that rolled
+   out of the hour/day windows and subtracting it from the running totals. *)
+let advance (st : principal_state) (minute : int) =
+  if minute <> st.last_minute then begin
+    let elapsed = minute - st.last_minute in
+    if elapsed >= day_minutes then begin
+      Array.fill st.hour_buckets 0 hour_minutes 0;
+      Array.fill st.day_buckets 0 day_minutes 0.0;
+      st.hour_tokens <- 0;
+      st.day_cost <- 0.0
+    end else begin
+      let n = min elapsed day_minutes in
+      for i = 1 to n do
+        let m = st.last_minute + i in
+        let hi = m mod hour_minutes in
+        st.hour_tokens <- st.hour_tokens - st.hour_buckets.(hi);
+        st.hour_buckets.(hi) <- 0;
+        let di = m mod day_minutes in
+        st.day_cost <- st.day_cost -. st.day_buckets.(di);
+        st.day_buckets.(di) <- 0.0
+      done
+    end;
+    st.last_minute <- minute
+  end
+
+let state_in (sh : shard) (principal : string) (minute : int) : principal_state =
+  match Hashtbl.find_opt sh.principals principal with
+  | Some st -> advance st minute; st
+  | None ->
+    let st = empty_state minute in
+    Hashtbl.replace sh.principals principal st;
+    st
+
+(* Evict principal states that have been idle for a full day so the table
+   cannot grow without bound when many short-lived principals are seen. *)
+let evict_idle (sh : shard) (minute : int) =
+  if Hashtbl.length sh.principals > 64 then begin
+    let stale = ref [] in
+    Hashtbl.iter
+      (fun p st -> if minute - st.last_minute >= day_minutes then stale := p :: !stale)
+      sh.principals;
+    List.iter (Hashtbl.remove sh.principals) !stale
+  end
+
+let with_shard (sh : shard) f =
+  Mutex.lock sh.smutex;
+  Fun.protect ~finally:(fun () -> Mutex.unlock sh.smutex) f
 
 let create store =
   let ledger = Store.ledger store in
-  let cutoff = Unix.time () -. 2.0 *. 86400. in
-  let events =
-    List.filter_map
-      (fun rec_ ->
-        if Util.member_s "event" rec_ <> Some "usage" then None
-        else
-          match (Util.member_s "principal" rec_, Util.member_f "ts_epoch" rec_) with
-          | Some principal, Some ts when ts >= cutoff ->
-            Some
-              { principal; ts_epoch = ts;
-                total_tokens = (match Util.member_i "total_tokens" rec_ with Some i -> i | None -> 0);
-                cost_usd = (match Util.member_f "cost_usd" rec_ with Some f -> f | None -> 0.0) }
-          | _ -> None)
-      (Ledger.records ledger)
+  let now = Unix.time () in
+  let cutoff = now -. 2.0 *. 86400. in
+  let shards =
+    Array.init shard_count (fun _ ->
+        { smutex = Mutex.create (); inflight = []; principals = Hashtbl.create 8 })
   in
-  { store; writer = Ledger.Writer.create ledger; mutex = Mutex.create ();
-    inflight = []; events }
+  let t0 = { store; writer = Ledger.Writer.create ledger; shards } in
+  (* Rebuild the rolling windows from the last two days of ledger records. *)
+  List.iter
+    (fun rec_ ->
+       if Util.member_s "event" rec_ = Some "usage" then
+         match (Util.member_s "principal" rec_, Util.member_f "ts_epoch" rec_) with
+         | Some principal, Some ts when ts >= cutoff ->
+           let tokens = match Util.member_i "total_tokens" rec_ with Some i -> i | None -> 0 in
+           let cost = match Util.member_f "cost_usd" rec_ with Some f -> f | None -> 0.0 in
+           let minute = int_of_float (ts /. 60.0) in
+           let st = state_in (shard_of t0 principal) principal minute in
+           let mi = minute mod hour_minutes in
+           st.hour_buckets.(mi) <- st.hour_buckets.(mi) + tokens;
+           st.hour_tokens <- st.hour_tokens + tokens;
+           let di = minute mod day_minutes in
+           st.day_buckets.(di) <- st.day_buckets.(di) +. cost;
+           st.day_cost <- st.day_cost +. cost
+         | _ -> ())
+    (Ledger.records ledger);
+  t0
 
-let with_mutex m f =
-  Mutex.lock m.mutex;
-  Fun.protect ~finally:(fun () -> Mutex.unlock m.mutex) f
-
-let inflight_unlocked m p =
-  match List.assoc_opt p m.inflight with Some n -> n | None -> 0
+let inflight_unlocked (sh : shard) p =
+  match List.assoc_opt p sh.inflight with Some n -> n | None -> 0
 
 let inflight_of m p =
-  with_mutex m (fun () -> inflight_unlocked m p)
+  let sh = shard_of m p in
+  with_shard sh (fun () -> inflight_unlocked sh p)
 
 let enter m p =
-  with_mutex m (fun () ->
-      let cur = match List.assoc_opt p m.inflight with Some n -> n | None -> 0 in
-      m.inflight <- (p, cur + 1) :: List.remove_assoc p m.inflight)
+  let sh = shard_of m p in
+  with_shard sh (fun () ->
+      let cur = inflight_unlocked sh p in
+      sh.inflight <- (p, cur + 1) :: List.remove_assoc p sh.inflight)
 
 let leave m p =
-  with_mutex m (fun () ->
-      let cur = match List.assoc_opt p m.inflight with Some n -> n | None -> 0 in
+  let sh = shard_of m p in
+  with_shard sh (fun () ->
+      let cur = inflight_unlocked sh p in
       let n = max 0 (cur - 1) in
-      m.inflight <- (p, n) :: List.remove_assoc p m.inflight)
-
-let window_unlocked m ~principal ~seconds =
-  let since = Unix.time () -. seconds in
-  List.filter (fun e -> e.principal = principal && e.ts_epoch >= since) m.events
-
-let window m ~principal ~seconds =
-  with_mutex m (fun () -> window_unlocked m ~principal ~seconds)
+      sh.inflight <- (p, n) :: List.remove_assoc p sh.inflight)
 
 (* Returns a refusal reason code, or None when the request may proceed. *)
 let check (m : t) (k : Store.key) : string option =
-  with_mutex m @@ fun () ->
   let now = Unix.time () in
+  let minute = int_of_float (now /. 60.0) in
   match k.expires_at with
   | Some e when now >= e -> Some "key_expired"
   | _ ->
-    (match k.max_concurrent_requests with
-     | Some n when inflight_unlocked m k.principal >= n -> Some "max_concurrent_requests"
-     | _ ->
-       (match k.max_tokens_per_hour with
-        | Some limit ->
-          let used = List.fold_left (fun a e -> a + e.total_tokens) 0 (window_unlocked m ~principal:k.principal ~seconds:3600.) in
-          if used >= limit then Some "max_tokens_per_hour" else
-            (match k.max_cost_per_day with
-             | Some limit ->
-               let used = List.fold_left (fun a e -> a +. e.cost_usd) 0. (window_unlocked m ~principal:k.principal ~seconds:86400.) in
-               if used >= limit then Some "max_cost_per_day" else None
-             | None -> None)
-        | None ->
-          (match k.max_cost_per_day with
-           | Some limit ->
-             let used = List.fold_left (fun a e -> a +. e.cost_usd) 0. (window_unlocked m ~principal:k.principal ~seconds:86400.) in
-             if used >= limit then Some "max_cost_per_day" else None
-           | None -> None)))
+    let sh = shard_of m k.principal in
+    with_shard sh (fun () ->
+        evict_idle sh minute;
+        match k.max_concurrent_requests with
+        | Some n when inflight_unlocked sh k.principal >= n -> Some "max_concurrent_requests"
+        | _ ->
+          let st = state_in sh k.principal minute in
+          (match k.max_tokens_per_hour with
+           | Some limit when st.hour_tokens >= limit -> Some "max_tokens_per_hour"
+           | _ ->
+             (match k.max_cost_per_day with
+              | Some limit when st.day_cost >= limit -> Some "max_cost_per_day"
+              | _ -> None)))
 
 (* Record one completed request. [usage] is the provider's usage object, or
    None when the provider reported none (logged with zero tokens so the
@@ -164,8 +232,17 @@ let charge (m : t) ~(key : Store.key) ~provider ~model ~(usage : Yojson.Basic.t 
     @ (if usage_present then [] else [("usage_missing", `Bool true)])
   in
   Ledger.Writer.append_async m.writer "usage" fields;
-  with_mutex m (fun () ->
-      m.events <- { principal = key.principal; ts_epoch = now; total_tokens = total; cost_usd = cost } :: m.events)
+  let sh = shard_of m key.principal in
+  with_shard sh (fun () ->
+      let minute = int_of_float (now /. 60.0) in
+      evict_idle sh minute;
+      let st = state_in sh key.principal minute in
+      let mi = minute mod hour_minutes in
+      st.hour_buckets.(mi) <- st.hour_buckets.(mi) + total;
+      st.hour_tokens <- st.hour_tokens + total;
+      let di = minute mod day_minutes in
+      st.day_buckets.(di) <- st.day_buckets.(di) +. cost;
+      st.day_cost <- st.day_cost +. cost)
 
 let log m event fields =
   ignore (Ledger.Writer.append m.writer event fields)
