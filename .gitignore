@@ -1,0 +1,26 @@
+# Runtime state: per-session dirs, sockets, logs, Xauthority, chrome profiles.
+runtime/
+
+# Nested host state roots (created by `agentctl host create`).
+hosts/
+
+# Demo evidence: screenshots, screen recordings, per-run reports.
+# The small human-written probe notes (evidence/*.txt) are kept.
+evidence/*/
+evidence/**/*.png
+evidence/**/*.mp4
+evidence/**/*.json
+evidence/**/*.log
+
+# Vendored prebuilt cua-driver binary (35 MB, license unclear).  Provide it
+# locally (the flake input at vendor/cua-driver) or point CUA_BIN at an install.
+vendor/cua-driver/cua-driver
+
+# Nix build outputs.
+result
+result-*
+current
+
+# Python.
+__pycache__/
+*.pyc

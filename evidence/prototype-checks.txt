@@ -1,0 +1,37 @@
+## 2026-12-29T12:05:13+11:00
+### create on display 0 (must refuse)
+agentctl: display :0 already has a socket
+exit=1
+
+### no-auth X connection to private display :98 (must fail)
+Authorization required, but no authorization protocol specified
+
+xdpyinfo:  unable to open display ":98".
+
+### Xvfb args (must contain -auth and -nolisten tcp, no -ac)
+/home/kirakira/Documents/deepseek-harness/default-workspace/agent-native-os/tools/xvfb/bin/Xvfb :98 -screen 0 1280x800x24 -auth /home/kirakira/Documents/deepseek-harness/default-workspace/agent-native-os/runtime/sessions/session-98/Xauthority -nolisten tcp -noreset 
+
+### CUA daemon status
+Cua Driver daemon is running
+  socket: /tmp/agentctl-session-98.sock
+  pid: 869932
+  tool calls: open
+  permission mode: standard (trusted_startup_configuration)
+  user policy: configured=false, active=false, valid=true
+  managed policy: configured=false, active=false, valid=true
+  authorization host: unavailable (unavailable)
+  active grants: existing-profile (all, startup, no expiry)
+  capability manifest: configured=false, approved_at_startup=false, valid=true
+
+### session environment (controller s.env())
+{'DISPLAY': ':98', 'XAUTHORITY': '/home/kirakira/Documents/deepseek-harness/default-workspace/agent-native-os/runtime/sessions/session-98/Xauthority', 'HOME': '/home/kirakira/Documents/deepseek-harness/default-workspace/agent-native-os/runtime/sessions/session-98/home', 'XDG_CONFIG_HOME': '/home/kirakira/Documents/deepseek-harness/default-workspace/agent-native-os/runtime/sessions/session-98/home/.config', 'XDG_CACHE_HOME': '/home/kirakira/Documents/deepseek-harness/default-workspace/agent-native-os/runtime/sessions/session-98/home/.cache', 'XDG_STATE_HOME': '/home/kirakira/Documents/deepseek-harness/default-workspace/agent-native-os/runtime/sessions/session-98/home/.state', 'XDG_RUNTIME_DIR': '/home/kirakira/Documents/deepseek-harness/default-workspace/agent-native-os/runtime/sessions/session-98/home/.runtime_dir', 'TMPDIR': '/tmp', 'WAYLAND_DISPLAY': None, 'DBUS_SESSION_BUS_ADDRESS': None, 'CUA_DRIVER_TELEMETRY': '0'}
+
+### CUA telemetry in private home
+Telemetry: disabled (source: persisted)
+Installation ID: 95080b7f…
+Registration recorded: true
+Current release recorded: true
+
+### demo report verdicts
+/home/kirakira/Documents/deepseek-harness/default-workspace/agent-native-os/evidence/demo-session-98/report.json ok= True [{'value': 'Kira', 'result': 'Hello Kira — verified via CDP'}]
+/home/kirakira/Documents/deepseek-harness/default-workspace/agent-native-os/evidence/demo-session-99/report.json ok= True [{'value': 'Kira', 'result': 'Hello Kira — verified via CDP'}]

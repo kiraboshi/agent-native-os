@@ -1,0 +1,22 @@
+## status
+Cua Driver daemon is running
+  socket: /tmp/agentctl-bounded-98.sock
+  pid: 872815
+  tool calls: open
+  permission mode: bounded (trusted_startup_configuration)
+  user policy: configured=false, active=false, valid=true
+  managed policy: configured=false, active=false, valid=true
+  authorization host: unavailable (unavailable)
+  active grants: none
+  capability manifest: configured=true, approved_at_startup=true, valid=true
+  capability manifest sha256: 8edba8dfc2a511c17ad48298c6ef04c4b380a1e9de703d434fefbfbdf87e8a2c
+
+## call health_report (unlisted)
+Permission denied: tool 'health_report' is outside the capability manifest
+
+## call click (unlisted desktop input)
+Permission denied: tool 'click' is outside the capability manifest
+
+## call list_windows (unlisted)
+Permission denied: tool 'list_windows' is outside the capability manifest
+

@@ -1,0 +1,4 @@
+#!/bin/sh
+# agentctl — wrapper around src/agentctl.py (see that file for the controller).
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec python3 "$DIR/src/agentctl.py" "$@"
