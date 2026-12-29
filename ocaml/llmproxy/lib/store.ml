@@ -1,8 +1,6 @@
 (* Controller-owned state directory: providers.json, pricing.json,
    keys.json, ledger.jsonl. All files are 0600 and written atomically. *)
 
-type t = { dir : string }
-
 type provider = {
   name : string;
   base_url : string;           (* e.g. https://inference.trymorse.ai/v1 *)
@@ -26,17 +24,52 @@ type key = {
   revoked_at : string option;
 }
 
+(* Read caches keyed on (mtime, size). The state files are written atomically
+   (rename), so an mtime change is a reliable signal that the cache is stale.
+   The mutex makes the cache safe to share between Eio domains. *)
+type 'a cache_entry = { stamp : float * int; value : 'a }
+
+type t = {
+  dir : string;
+  providers_cache : (string * provider) list cache_entry option ref;
+  pricing_cache : (string * (string * Pricing.price) list) list cache_entry option ref;
+  keys_cache : (string * key) list cache_entry option ref;
+  cache_mutex : Mutex.t;
+}
+
+
 let create dir =
   Util.mkdir_p dir 0o700;
   (try Unix.chmod dir 0o700 with _ -> ());
-  { dir }
+  { dir; providers_cache = ref None; pricing_cache = ref None;
+    keys_cache = ref None; cache_mutex = Mutex.create () }
 
 let providers_path t = Filename.concat t.dir "providers.json"
 let pricing_path t = Filename.concat t.dir "pricing.json"
 let keys_path t = Filename.concat t.dir "keys.json"
 let ledger_path t = Filename.concat t.dir "ledger.jsonl"
 
-let ledger t = Ledger.create (ledger_path t)
+(* One Ledger per state directory: the tail cache must be shared by every
+   domain that appends, or the chain would fork. *)
+let ledger_mutex = Mutex.create ()
+let ledgers : (string, Ledger.t) Hashtbl.t = Hashtbl.create 4
+let ledger t =
+  Mutex.lock ledger_mutex;
+  let l =
+    match Hashtbl.find_opt ledgers t.dir with
+    | Some l -> l
+    | None ->
+      let l = Ledger.create (ledger_path t) in
+      Hashtbl.replace ledgers t.dir l;
+      l
+  in
+  Mutex.unlock ledger_mutex;
+  l
+
+let file_stamp path =
+  match Unix.stat path with
+  | st -> (st.st_mtime, st.st_size)
+  | exception Unix.Unix_error _ -> (0., -1)
 
 (* ---- providers -------------------------------------------------------- *)
 
@@ -73,13 +106,31 @@ let provider_of_json j : provider option =
   | _ -> None
 
 let load_providers t : (string * provider) list =
-  match Util.read_json (providers_path t) ~default:(`Assoc [("providers", `Assoc [])]) with
-  | j ->
-    (match Util.member "providers" j with
-     | Some (`Assoc kvs) -> List.filter_map (fun (n, v) ->
-         match provider_of_json v with Some p -> Some (n, p) | None -> None) kvs
-     | _ -> [])
-  | exception _ -> []
+  let path = providers_path t in
+  let stamp = file_stamp path in
+  Mutex.lock t.cache_mutex;
+  let cached =
+    match !(t.providers_cache) with
+    | Some e when e.stamp = stamp -> Some e.value
+    | _ -> None
+  in
+  Mutex.unlock t.cache_mutex;
+  match cached with
+  | Some v -> v
+  | None ->
+    let v =
+      match Util.read_json path ~default:(`Assoc [("providers", `Assoc [])]) with
+      | j ->
+        (match Util.member "providers" j with
+         | Some (`Assoc kvs) -> List.filter_map (fun (n, v) ->
+             match provider_of_json v with Some p -> Some (n, p) | None -> None) kvs
+         | _ -> [])
+      | exception _ -> []
+    in
+    Mutex.lock t.cache_mutex;
+    t.providers_cache := Some { stamp; value = v };
+    Mutex.unlock t.cache_mutex;
+    v
 
 let save_providers t (ps : (string * provider) list) =
   Util.write_json_atomic (providers_path t)
@@ -90,20 +141,38 @@ let find_provider t name = List.assoc_opt name (load_providers t)
 (* ---- pricing ---------------------------------------------------------- *)
 
 let load_pricing t : (string * (string * Pricing.price) list) list =
-  match Util.read_json (pricing_path t) ~default:(`Assoc [("providers", `Assoc [])]) with
-  | j ->
-    (match Util.member "providers" j with
-     | Some (`Assoc kvs) ->
-       List.map
-         (fun (prov, v) ->
-           let models = match Util.member "models" v with Some (`Assoc m) -> m | _ -> [] in
-           (prov,
-            List.filter_map
-              (fun (m, pj) -> match Pricing.of_json pj with Some p -> Some (m, p) | None -> None)
-              models))
-         kvs
-     | _ -> [])
-  | exception _ -> []
+  let path = pricing_path t in
+  let stamp = file_stamp path in
+  Mutex.lock t.cache_mutex;
+  let cached =
+    match !(t.pricing_cache) with
+    | Some e when e.stamp = stamp -> Some e.value
+    | _ -> None
+  in
+  Mutex.unlock t.cache_mutex;
+  match cached with
+  | Some v -> v
+  | None ->
+    let v =
+      match Util.read_json path ~default:(`Assoc [("providers", `Assoc [])]) with
+      | j ->
+        (match Util.member "providers" j with
+         | Some (`Assoc kvs) ->
+           List.map
+             (fun (prov, v) ->
+               let models = match Util.member "models" v with Some (`Assoc m) -> m | _ -> [] in
+               (prov,
+                List.filter_map
+                  (fun (m, pj) -> match Pricing.of_json pj with Some p -> Some (m, p) | None -> None)
+                  models))
+             kvs
+         | _ -> [])
+      | exception _ -> []
+    in
+    Mutex.lock t.cache_mutex;
+    t.pricing_cache := Some { stamp; value = v };
+    Mutex.unlock t.cache_mutex;
+    v
 
 let save_pricing t (ps : (string * (string * Pricing.price) list) list) =
   Util.write_json_atomic (pricing_path t)
@@ -168,13 +237,31 @@ let key_of_json j : key option =
   | _ -> None
 
 let load_keys t : (string * key) list =
-  match Util.read_json (keys_path t) ~default:(`Assoc [("keys", `Assoc [])]) with
-  | j ->
-    (match Util.member "keys" j with
-     | Some (`Assoc kvs) -> List.filter_map (fun (id, v) ->
-         match key_of_json v with Some k -> Some (id, k) | None -> None) kvs
-     | _ -> [])
-  | exception _ -> []
+  let path = keys_path t in
+  let stamp = file_stamp path in
+  Mutex.lock t.cache_mutex;
+  let cached =
+    match !(t.keys_cache) with
+    | Some e when e.stamp = stamp -> Some e.value
+    | _ -> None
+  in
+  Mutex.unlock t.cache_mutex;
+  match cached with
+  | Some v -> v
+  | None ->
+    let v =
+      match Util.read_json path ~default:(`Assoc [("keys", `Assoc [])]) with
+      | j ->
+        (match Util.member "keys" j with
+         | Some (`Assoc kvs) -> List.filter_map (fun (id, v) ->
+             match key_of_json v with Some k -> Some (id, k) | None -> None) kvs
+         | _ -> [])
+      | exception _ -> []
+    in
+    Mutex.lock t.cache_mutex;
+    t.keys_cache := Some { stamp; value = v };
+    Mutex.unlock t.cache_mutex;
+    v
 
 let save_keys t (ks : (string * key) list) =
   Util.write_json_atomic (keys_path t)

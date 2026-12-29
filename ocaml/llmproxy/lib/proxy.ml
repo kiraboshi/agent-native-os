@@ -257,7 +257,7 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
                         | exception e ->
                           if cfg.debug then prerr_endline ("upstream error: " ^ Printexc.to_string e);
                           ignore
-                            (Ledger.append (Store.ledger cfg.store) "upstream_error"
+                            (Meter.log cfg.meter "upstream_error"
                                [ ("principal", `String key.principal);
                                  ("provider", `String provider);
                                  ("request_id", `String req_id);
@@ -298,20 +298,39 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
                             ~request_id:req_id ~status:(Code.code_of_status status)
                             ~streamed:is_sse ~disconnected:false)
 
-(* Run the proxy server on [net]. Blocks forever (until the process is
-   signalled). *)
-let run cfg ~net ~host ~port =
+(* Run the proxy server. Blocks forever (until the process is signalled).
+   With [workers] > 1, N Eio domains each accept connections on their own
+   SO_REUSEPORT listener bound to the same address. The store, meter and
+   ledger writer are shared and thread-safe; each domain gets its own HTTP
+   client. *)
+let run cfg ~env ~host ~port ?(workers = 1) () =
   ignore host;
-  Eio.Switch.run @@ fun sw ->
-  let socket =
-    Eio.Net.listen ~sw ~reuse_addr:true ~backlog:128 net
-      (`Tcp (Eio.Net.Ipaddr.V4.loopback, port))
+  let workers = max 1 workers in
+  let net = Eio.Stdenv.net env in
+  let domain_mgr = Eio.Stdenv.domain_mgr env in
+  let serve_domain () =
+    Eio.Switch.run @@ fun sw ->
+    let socket =
+      Eio.Net.listen ~sw ~reuse_addr:true ~reuse_port:(workers > 1) ~backlog:256 net
+        (`Tcp (Eio.Net.Ipaddr.V4.loopback, port))
+    in
+    let client = make_client net in
+    let cfg = { cfg with client } in
+    let server =
+      Cohttp_eio.Server.make
+        ~callback:(fun _conn req body writer -> handle cfg ~writer req body)
+        ()
+    in
+    Cohttp_eio.Server.run ~on_error:(fun e ->
+        if cfg.debug then prerr_endline ("proxy connection error: " ^ Printexc.to_string e))
+      socket server
   in
-  let server =
-    Cohttp_eio.Server.make
-      ~callback:(fun _conn req body writer -> handle cfg ~writer req body)
-      ()
-  in
-  Cohttp_eio.Server.run ~on_error:(fun e ->
-      if cfg.debug then prerr_endline ("proxy connection error: " ^ Printexc.to_string e))
-    socket server
+  if workers = 1 then serve_domain ()
+  else begin
+    (* Run every worker (including this domain's) in its own domain; the
+       parent waits for them all. *)
+    let domains =
+      List.init workers (fun _ -> Eio.Domain_manager.run domain_mgr serve_domain)
+    in
+    List.iter Domain.join domains
+  end

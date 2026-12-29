@@ -1,6 +1,7 @@
 (* Quota metering: in-flight counters and rolling token/cost windows rebuilt
-   from the ledger. One meter per proxy process (single Eio domain, so the
-   state is only touched cooperatively — no locks needed). *)
+   from the ledger. One meter per proxy process, shared by all worker domains;
+   the in-memory state is guarded by [mutex] and ledger writes go through the
+   group-commit writer. *)
 
 type event = {
   principal : string;
@@ -11,6 +12,8 @@ type event = {
 
 type t = {
   store : Store.t;
+  writer : Ledger.Writer.t;
+  mutex : Mutex.t;
   mutable inflight : (string * int) list;
   mutable events : event list;
 }
@@ -32,42 +35,60 @@ let create store =
           | _ -> None)
       (Ledger.records ledger)
   in
-  { store; inflight = []; events }
+  { store; writer = Ledger.Writer.create ledger; mutex = Mutex.create ();
+    inflight = []; events }
 
-let inflight_of m p = match List.assoc_opt p m.inflight with Some n -> n | None -> 0
+let with_mutex m f =
+  Mutex.lock m.mutex;
+  Fun.protect ~finally:(fun () -> Mutex.unlock m.mutex) f
 
-let enter m p = m.inflight <- (p, inflight_of m p + 1) :: List.remove_assoc p m.inflight
+let inflight_unlocked m p =
+  match List.assoc_opt p m.inflight with Some n -> n | None -> 0
+
+let inflight_of m p =
+  with_mutex m (fun () -> inflight_unlocked m p)
+
+let enter m p =
+  with_mutex m (fun () ->
+      let cur = match List.assoc_opt p m.inflight with Some n -> n | None -> 0 in
+      m.inflight <- (p, cur + 1) :: List.remove_assoc p m.inflight)
 
 let leave m p =
-  let n = max 0 (inflight_of m p - 1) in
-  m.inflight <- (p, n) :: List.remove_assoc p m.inflight
+  with_mutex m (fun () ->
+      let cur = match List.assoc_opt p m.inflight with Some n -> n | None -> 0 in
+      let n = max 0 (cur - 1) in
+      m.inflight <- (p, n) :: List.remove_assoc p m.inflight)
 
-let window m ~principal ~seconds =
+let window_unlocked m ~principal ~seconds =
   let since = Unix.time () -. seconds in
   List.filter (fun e -> e.principal = principal && e.ts_epoch >= since) m.events
 
+let window m ~principal ~seconds =
+  with_mutex m (fun () -> window_unlocked m ~principal ~seconds)
+
 (* Returns a refusal reason code, or None when the request may proceed. *)
 let check (m : t) (k : Store.key) : string option =
+  with_mutex m @@ fun () ->
   let now = Unix.time () in
   match k.expires_at with
   | Some e when now >= e -> Some "key_expired"
   | _ ->
     (match k.max_concurrent_requests with
-     | Some n when inflight_of m k.principal >= n -> Some "max_concurrent_requests"
+     | Some n when inflight_unlocked m k.principal >= n -> Some "max_concurrent_requests"
      | _ ->
        (match k.max_tokens_per_hour with
         | Some limit ->
-          let used = List.fold_left (fun a e -> a + e.total_tokens) 0 (window m ~principal:k.principal ~seconds:3600.) in
+          let used = List.fold_left (fun a e -> a + e.total_tokens) 0 (window_unlocked m ~principal:k.principal ~seconds:3600.) in
           if used >= limit then Some "max_tokens_per_hour" else
             (match k.max_cost_per_day with
              | Some limit ->
-               let used = List.fold_left (fun a e -> a +. e.cost_usd) 0. (window m ~principal:k.principal ~seconds:86400.) in
+               let used = List.fold_left (fun a e -> a +. e.cost_usd) 0. (window_unlocked m ~principal:k.principal ~seconds:86400.) in
                if used >= limit then Some "max_cost_per_day" else None
              | None -> None)
         | None ->
           (match k.max_cost_per_day with
            | Some limit ->
-             let used = List.fold_left (fun a e -> a +. e.cost_usd) 0. (window m ~principal:k.principal ~seconds:86400.) in
+             let used = List.fold_left (fun a e -> a +. e.cost_usd) 0. (window_unlocked m ~principal:k.principal ~seconds:86400.) in
              if used >= limit then Some "max_cost_per_day" else None
            | None -> None)))
 
@@ -142,12 +163,16 @@ let charge (m : t) ~(key : Store.key) ~provider ~model ~(usage : Yojson.Basic.t 
       ("ts_epoch", `Float now) ]
     @ (if usage_present then [] else [("usage_missing", `Bool true)])
   in
-  ignore (Ledger.append (Store.ledger m.store) "usage" fields);
-  m.events <- { principal = key.principal; ts_epoch = now; total_tokens = total; cost_usd = cost } :: m.events
+  Ledger.Writer.append_async m.writer "usage" fields;
+  with_mutex m (fun () ->
+      m.events <- { principal = key.principal; ts_epoch = now; total_tokens = total; cost_usd = cost } :: m.events)
+
+let log m event fields =
+  ignore (Ledger.Writer.append m.writer event fields)
 
 let deny m ~principal ~provider ~reason ~path =
   ignore
-    (Ledger.append (Store.ledger m.store) "denied"
+    (Ledger.Writer.append m.writer "denied"
        [ ("principal", `String principal);
          ("provider", `String provider);
          ("reason", `String reason);

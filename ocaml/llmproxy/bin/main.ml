@@ -276,7 +276,7 @@ let ledger_verify store =
 
 (* ---- serve ------------------------------------------------------------ *)
 
-let serve store host port =
+let serve store host port workers =
   ignore host;
   let cfg_store = Store.create store in
   let meter = Meter.create cfg_store in
@@ -285,12 +285,14 @@ let serve store host port =
     let net = Eio.Stdenv.net env in
     let client = Proxy.make_client net in
     let cfg : Proxy.config = { store = cfg_store; meter; client; debug = Sys.getenv_opt "LLMPROXY_DEBUG" <> None } in
-    ignore (Ledger.append (Store.ledger cfg_store) "proxy.started"
-              [("host", `String host); ("port", `Int port); ("version", `String version)]);
-    Printf.printf "llmproxy listening on http://%s:%d\n%!" host port;
+    Meter.log meter "proxy.started"
+      [("host", `String host); ("port", `Int port); ("version", `String version)];
+    Printf.printf "llmproxy listening on http://%s:%d (workers=%d)\n%!" host port workers;
     Fun.protect
-      ~finally:(fun () -> ignore (Ledger.append (Store.ledger cfg_store) "proxy.stopped" []))
-      (fun () -> Proxy.run cfg ~net ~host ~port)
+      ~finally:(fun () ->
+        Meter.log meter "proxy.stopped" [];
+        Ledger.Writer.sync meter.writer)
+      (fun () -> Proxy.run cfg ~env ~host ~port ~workers ())
   in
   run ()
 
@@ -302,7 +304,10 @@ let cmd_serve =
   let doc = "Run the proxy server." in
   let host = Arg.(value & opt string "127.0.0.1" & info ["host"]) in
   let port = Arg.(value & opt int 18080 & info ["port"]) in
-  let t = Term.(const (fun state host port -> serve state host port) $ state $ host $ port) in
+  let workers =
+    Arg.(value & opt int (max 1 (min 8 (Domain.recommended_domain_count ()))) & info ["workers"])
+  in
+  let t = Term.(const (fun state host port workers -> serve state host port workers) $ state $ host $ port $ workers) in
   Cmd.v (Cmd.info "serve" ~doc) t
 
 let cmd_provider =

@@ -414,6 +414,13 @@ let main () =
             ("total_tokens", `Int 110); ("cached_tokens", `Int 40)] in
   Meter.charge m2 ~key:k2 ~provider:"acme" ~model:"m" ~usage:(Some usage_top)
     ~price:(Some price) ~request_id:"r1" ~status:200 ~streamed:false ~disconnected:false;
+  (* charge enqueues asynchronously; wait for the flusher *)
+  let rec wait_records n =
+    if List.exists (fun r -> Util.member_s "event" r = Some "usage")
+         (Ledger.records (Store.ledger m2_store)) || n = 0
+    then () else (Unix.sleepf 0.01; wait_records (n - 1))
+  in
+  wait_records 200;
   let last =
     match List.find_opt (fun r -> Util.member_s "event" r = Some "usage")
             (List.rev (Ledger.records (Store.ledger m2_store))) with
