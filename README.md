@@ -75,10 +75,12 @@ hosts/                                nested host roots (gitignored)
 Not committed (see `.gitignore`): `runtime/`, `hosts/`, the demo evidence
 outputs (`evidence/demo-*/` — screenshots, recordings, `report.json`), and the
 prebuilt `vendor/cua-driver/cua-driver` binary. To build the flake toolchain,
-put the cua-driver 0.87.0 x86_64-linux release at
-`vendor/cua-driver/cua-driver` (or pass
-`--override-input cua-driver path:<dir>`); the build fails with a clear message
-if it is missing.
+put the cua-driver 0.87.0 x86_64-linux release and the minimal `flake.nix` in a
+directory outside this git repo (for example `/tmp/cua-driver-input`) and pass
+`--override-input cua-driver path:<dir>`. A path input inside the repo does not
+see the gitignored binary. For the hardened script, use
+`CUA_DRIVER_INPUT=<dir> sudo -E scripts/run-hardened-demo.sh`; the build fails
+with a clear message if the binary is missing.
 
 ## Quick start (same-UID, no root)
 

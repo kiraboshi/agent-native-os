@@ -24,6 +24,7 @@ SHELL_BIN=/usr/sbin/nologin
 ACTION=""
 EXPECTED_STAGE_SHA=""
 FLAKE_REF=""
+CUA_DRIVER_INPUT=${CUA_DRIVER_INPUT:-}
 
 usage() {
   sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
@@ -179,9 +180,17 @@ apply_flake() {
   fi
   local flake=$FLAKE_REF
   [ -f "$flake" ] || flake="path:${flake}"
+  local nix_args=(build "$flake#agent-toolchain" --out-link "$STAGE_DIR/current")
+  if [ -n "$CUA_DRIVER_INPUT" ]; then
+    if [ ! -f "$CUA_DRIVER_INPUT/cua-driver" ]; then
+      echo "provision-service-account: CUA_DRIVER_INPUT=$CUA_DRIVER_INPUT has no cua-driver binary" >&2
+      return 1
+    fi
+    nix_args+=(--override-input cua-driver "path:$CUA_DRIVER_INPUT")
+  fi
   install -d -o root -g root -m 0755 "$STAGE_DIR"
   if "$nix_bin" --extra-experimental-features 'nix-command flakes' \
-       build "$flake#agent-toolchain" --out-link "$STAGE_DIR/current"; then
+       "${nix_args[@]}"; then
     local real
     real=$(readlink -f "$STAGE_DIR/current")
     printf '%s\n' "$real" > "$STAGE_DIR/current.lock"

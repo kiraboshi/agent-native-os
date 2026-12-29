@@ -23,6 +23,7 @@
 #   AGENT_CDP_PORT         CDP port                      (default: 9225)
 #   AGENT_HTTP_PORT        http port                     (default: 18765)
 #   AGENT_FLAKE            flake ref (default: <repo>/flake.nix; "none" skips)
+#   CUA_DRIVER_INPUT       dir with cua-driver + flake.nix for --override-input
 #   AGENT_DEMO_OUT         evidence output dir           (default: <repo>/evidence/demo-service-account)
 #   AGENT_KEEP_RUNNING=1   do not stop the session at the end
 #   AGENT_HOST             run the session inside a named nested host
