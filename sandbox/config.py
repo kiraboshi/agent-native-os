@@ -31,6 +31,32 @@ KINDS = ("display", "qemu", "unkernel")
 NETWORK_MODES = ("none", "isolated", "host", "egress")
 MOUNT_MODES = ("ro", "rw")
 
+# Host system trees that must never be shared read-write with a guest.  A
+# writable mount of a host program/runtime tree lets the guest mutate the
+# host (an in-guest `npm install` against a mounted runtime pruned a host
+# native module once).  System trees are also pointless to mount: the guest
+# has its own /usr, /bin, /sbin, /lib.  A read-only mount is allowed only for
+# inspection; prefer a fresh Nix-built install in the guest.
+SYSTEM_HOST_ROOTS = (
+    "/bin", "/sbin", "/usr", "/lib", "/lib32", "/lib64", "/libx32",
+    "/etc", "/boot", "/dev", "/proc", "/sys", "/run", "/var", "/opt",
+    "/nix",
+)
+# User home trees are allowed (workspaces live there) but never read-write
+# as a whole home: the guard checks for exact system roots below; a home
+# directory mount is legitimate for data workspaces.
+
+
+def is_system_host_path(host: str) -> bool:
+    """True when a host mount source is (or is inside) a system tree."""
+    import os
+
+    norm = os.path.normpath(os.path.abspath(host))
+    for root in SYSTEM_HOST_ROOTS:
+        if norm == root or norm.startswith(root + os.sep):
+            return True
+    return False
+
 
 @dataclass
 class Mount:
@@ -115,6 +141,11 @@ class SandboxConfig:
         for m in self.mounts:
             if m.mode not in MOUNT_MODES:
                 raise ValueError(f"mount mode must be one of {MOUNT_MODES}: {m.mode!r}")
+            if m.mode == "rw" and is_system_host_path(m.host):
+                raise ValueError(
+                    f"refusing read-write mount of host system tree {m.host!r}: "
+                    "the guest has its own system; mount a data workspace or a "
+                    "fresh Nix-built install instead (ro is allowed for reading)")
         for p in self.ports:
             if not (1 <= p.host <= 65535 and 1 <= p.guest <= 65535):
                 raise ValueError(f"port out of range: {p}")

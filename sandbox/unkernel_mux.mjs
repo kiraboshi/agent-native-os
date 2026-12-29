@@ -47,6 +47,25 @@ try {
 if (cfg.kind !== "unkernel") fail(2, `config kind is ${cfg.kind}, expected unkernel`);
 if (!Number.isInteger(count) || count < 1 || count > 16) fail(2, `--count must be 1..16`);
 
+// Same guard as sandbox/config.py: a writable mount of a host system tree
+// lets the guest mutate the host (and the guest has its own /usr, /bin,
+// /sbin, /lib).  Keep this list in sync with SYSTEM_HOST_ROOTS there.
+const SYSTEM_HOST_ROOTS = [
+  "/bin", "/sbin", "/usr", "/lib", "/lib32", "/lib64", "/libx32",
+  "/etc", "/boot", "/dev", "/proc", "/sys", "/run", "/var", "/opt", "/nix",
+];
+function isSystemHostPath(p) {
+  const norm = resolve(p);
+  return SYSTEM_HOST_ROOTS.some((r) => norm === r || norm.startsWith(r + "/"));
+}
+for (const m of cfg.mounts ?? []) {
+  if ((m.mode ?? "rw") === "rw" && isSystemHostPath(m.host)) {
+    fail(2, `refusing read-write mount of host system tree ${m.host}: the guest ` +
+      "has its own system; mount a data workspace or a fresh Nix-built install " +
+      "instead (ro is allowed for reading)");
+  }
+}
+
 const rss = () => Math.round(process.memoryUsage().rss / 1048576);
 const out = { ok: false, kernels: [], rssMiB: rss() };
 

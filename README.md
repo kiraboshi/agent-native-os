@@ -350,7 +350,15 @@ explicitly required. Install it with `plugin_manager {action:
 rebuilt after compaction like every other prompt section.
 
 Workspace mounts (`mounts: [{host, guest, mode: ro|rw}]`, `mode` defaults to
-`rw`; `ro` is opt-in) work on both isolation backends:
+`rw`; `ro` is opt-in) work on both isolation backends.  **Never share a host
+program/runtime tree read-write with a guest**: the guest can mutate it (an
+in-guest `npm install` against a mounted DSH runtime pruned a host native
+module once).  `config.py validate()` and `unkernel_mux.mjs` refuse an `rw`
+mount whose host path is under a system tree (`/bin`, `/sbin`, `/usr`, `/lib*`,
+`/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/var`, `/opt`, `/nix`); `ro`
+is allowed only for reading.  Guest programs should be fresh, self-contained
+installs — pinned through Nix — not host directories.  User data workspaces
+(under `/home`, `/tmp`, a checkout) are allowed `rw`:
 
 - unkernel: `nodeFs(host)` mounted at `guest` over 9p; `ro` is enforced by
   the 9p server (guest sees `ro`, writes get `EROFS`).

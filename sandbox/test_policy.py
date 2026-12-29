@@ -90,6 +90,25 @@ class PolicyTests(unittest.TestCase):
         host.validate()
         self.assertEqual(config.egress_rules(host), [])
 
+    def test_system_tree_mounts(self):
+        for path in ("/usr", "/bin", "/sbin", "/etc", "/lib", "/nix/store/x",
+                     "/usr/lib/node_modules"):
+            self.assertTrue(config.is_system_host_path(path), path)
+        for path in ("/home/kirakira/code", "/tmp/ws", "/home/kirakira/.dsh"):
+            self.assertFalse(config.is_system_host_path(path), path)
+
+        # rw of a system tree is refused; ro is allowed for inspection
+        bad = config.SandboxConfig(
+            kind="unkernel", tier="wasm",
+            mounts=[config.Mount("/usr", "/mnt/usr", "rw")])
+        with self.assertRaises(ValueError):
+            bad.validate()
+        ok = config.SandboxConfig(
+            kind="unkernel", tier="wasm",
+            mounts=[config.Mount("/usr", "/mnt/usr", "ro"),
+                    config.Mount("/tmp/ws", "/mnt/ws", "rw")])
+        ok.validate()
+
 
 if __name__ == "__main__":
     unittest.main()
