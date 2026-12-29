@@ -1,16 +1,26 @@
 # Agent Native OS — desktop session prototype (P0 subset)
 
-Unprivileged, self-contained agent desktop session controller + evidence harness.
-Everything lives under this directory; nothing outside it is written and no sudo
-is used.
+Agent desktop session controller + evidence harness. State lives under this
+directory. The hardened (service-account) mode needs one root provisioning step;
+the default mode needs none.
 
-**Default mode is not an isolated multi-user agent OS.** By default all
-processes run as the human user (UID 1000); the private display, Xauthority,
-profile, socket, and loopback ports are hygiene/fault-containment, not an OS
-security boundary. A dedicated service-account mode is implemented behind a
-one-time root provisioning step (see below). cgroups, filesystem/network/device
-grants, an approval UI, and hash-chained audit are still target work in
-`spec/SPEC.md`.
+Two modes, both implemented:
+
+- **Service-account mode (hardened, needs one root step).** Every session
+  child runs under a dedicated `agentctl` account via
+  `setpriv --reuid --regid --clear-groups --no-new-privs`, its state dir is
+  owned by that account, and the controller's private parent directories are
+  granted traverse-only ACLs. A nested host can own its own account
+  (`host create --service-account`), giving one privilege tier per nesting
+  level. This is real UID isolation: the human and the agent are different
+  accounts and neither can read the other's session state.
+- **Default mode (no root step).** All processes run as the human (UID 1000);
+  the private display, Xauthority, profile, socket, and loopback ports are
+  hygiene/fault-containment, not an OS security boundary. Use this for a
+  quick local run or when you cannot elevate.
+
+Still target work in `spec/SPEC.md` (not implemented in either mode): cgroups,
+filesystem/network/device grants, an approval UI, and hash-chained audit.
 
 ## Layout
 
@@ -197,13 +207,14 @@ Environment for every child: `DISPLAY=:98`, `XAUTHORITY=<session>/Xauthority`,
 
 ## Notes / limitations (verified on this host)
 
-- **Same-UID prototype**: no Linux UID/GID separation, no cgroups, no filesystem,
-  network, or device grants, no approval UI, and no hash-chained audit.
-  `agentctl` implements `create`, `start`, `status`, `stop`, `destroy`,
-  `list`, `demo`, `service-account-check`, `host create|list|show`, and
-  `toolchain show|build`; the broader `agentos` CLI in the spec is a contract,
-  not present here. The hardened service-account mode is provisioned and
-  verified on this host (see above).
+- **Not yet in the spec's full model**: cgroups, filesystem, network, and device
+  grants, an approval UI, and a hash-chained audit. UID/GID separation *is*
+  implemented (service-account mode, verified: `checks.child_uids_ok` true and
+  every child pid reports the `agentctl` uid); the default mode is the
+  same-UID fallback. `agentctl` implements `create`, `start`, `status`, `stop`,
+  `destroy`, `list`, `demo`, `service-account-check`, `host create|list|show`,
+  and `toolchain show|build`; the broader `agentos` CLI in the spec is a
+  contract, not present here.
 - **Bounded manifest**: a v3 bounded capability manifest is generated at
   `runtime/sessions/<id>/capability-manifest.json` and kept as a reviewed
   artifact. The prototype daemon runs in **standard** mode with an explicit
