@@ -18,6 +18,8 @@ The workspace supports several sandbox isolation tiers. Prefer the lightest tier
 - host: no isolation; use only when the task explicitly requires the host.
 
 All tiers use the same sandbox policy (memory, cpus, pids, mounts, network mode, and egress rules). Never assume host access from inside an isolated tier.
+
+Mount rule: never share a host program/runtime tree or a private config/state tree with a guest read-write — the guest can mutate it (an in-guest install against a mounted host runtime once pruned a host native module). The mount guard refuses rw mounts under system trees (/usr, /bin, /sbin, /lib*, /etc, /boot, /dev, /proc, /sys, /run, /var, /opt, /nix) and per-user private trees (~/.config, ~/.local, ~/.ssh, ~/.gnupg, ~/.dsh, ~/.cache, ~/.npm, ...). Guest programs are fresh, self-contained installs pinned through Nix, not host directories; mounts are data workspaces, ro when the guest only reads.
 </sandbox_isolation>`
 
 export function apply(ctx) {
