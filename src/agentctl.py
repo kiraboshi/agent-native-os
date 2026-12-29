@@ -701,6 +701,11 @@ class Session:
         # A private AT-SPI bus (started below) provides semantic element tokens;
         # without the toolchain's at-spi2-core the session falls back to pixels.
         e["NO_AT_BRIDGE"] = "0" if self.data.get("atspi") else "1"
+        # Chrome 147 does not publish web-content controls to AT-SPI in a
+        # minimal service environment unless a Qt accessibility client is
+        # advertised.  Verified: without this the bounded demo sees only
+        # browser chrome; with it the page controls are present.
+        e["QT_ACCESSIBILITY"] = "1" if self.data.get("atspi") else "0"
         # Nix flake toolchain (spec §5.4 environment block): the resolved
         # immutable store path is prepended to PATH at provision time.  The
         # agent never invokes nix; it only sees the read-only store.
