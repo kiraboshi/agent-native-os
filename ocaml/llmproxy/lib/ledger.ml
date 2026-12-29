@@ -147,7 +147,6 @@ type ledger_t = t
    waiters. Under concurrency this turns N fsyncs into ~1 per batch; a lone
    appender is flushed immediately (the flusher wakes on the first enqueue). *)
 module Writer = struct
-  let stats : (int * int) ref = ref (0, 0)  (* batches, records *)
   let linger : float ref = ref 0.002        (* max wait to coalesce a batch *)
 
   type pending = {
@@ -197,7 +196,6 @@ module Writer = struct
        | [] -> ()
        | ps ->
          let items = List.map (fun p -> (p.event, p.fields)) ps in
-         let b, r = !stats in stats := (b + 1, r + List.length items);
          (match append_many ledger items with
           | recs ->
             Mutex.lock mutex;

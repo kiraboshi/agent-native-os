@@ -327,10 +327,22 @@ let run cfg ~env ~host ~port ?(workers = 1) () =
   in
   if workers = 1 then serve_domain ()
   else begin
-    (* Run every worker (including this domain's) in its own domain; the
-       parent waits for them all. *)
-    let domains =
-      List.init workers (fun _ -> Eio.Domain_manager.run domain_mgr serve_domain)
+    (* Domain_manager.run blocks the calling fiber until that domain
+       finishes, so fork one fiber per worker and wait for all of them.
+       The last worker runs in this domain. *)
+    Eio.Switch.run @@ fun sw ->
+    let done_ = ref 0 in
+    let mu = Mutex.create () in
+    let cv = Condition.create () in
+    let mark () =
+      Mutex.lock mu; incr done_; Condition.broadcast cv; Mutex.unlock mu
     in
-    List.iter Domain.join domains
+    for _ = 1 to workers do
+      Eio.Fiber.fork ~sw (fun () ->
+          Fun.protect ~finally:mark (fun () ->
+              Eio.Domain_manager.run domain_mgr serve_domain))
+    done;
+    Mutex.lock mu;
+    while !done_ < workers do ignore (Condition.wait cv mu) done;
+    Mutex.unlock mu
   end

@@ -110,3 +110,11 @@ looks up library signatures in the installed `.mli` files; the
 workflow. Environment details: `docs/research/nix-ocaml-env-guidance.md`. See
 `ocaml/llmproxy/README.md` for the small behavioural differences (buffered
 SSE relay, `curl`-based discovery).
+
+Benchmarks use a compiled OCaml fake provider (`ocaml/llmproxy/fake/`, Eio +
+cohttp-eio, no GIL) and a Python client harness
+(`ocaml/llmproxy/bench/sweep.py`) that drives one keep-alive connection per
+session and samples the proxy's RSS/CPU/FDs from `/proc`:
+
+    dune build && python3 ocaml/llmproxy/bench/sweep.py --workers 4 \
+        --latency 0.05 --levels 25,100,200,400
