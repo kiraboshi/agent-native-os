@@ -116,10 +116,8 @@ let rec add_value (buf : Buffer.t) = function
   | `Bool true -> Buffer.add_string buf "true"
   | `Bool false -> Buffer.add_string buf "false"
   | `Null -> Buffer.add_string buf "null"
-  | `Tuple _ | `Variant _ ->
-    (* Yojson.Basic.t has no tuple/variant values; fail loudly rather than
-       emitting invalid JSON if one ever reaches the canonical writer. *)
-    failwith "canonical_json: unsupported JSON value"
+  (* Yojson.Basic.t is closed: no `Tuple`/`Variant`, so this match is
+     exhaustive. *)
 
 let canonical_json (j : Yojson.Basic.t) : string =
   let buf = Buffer.create 256 in

@@ -534,6 +534,82 @@ let main () =
   wait_accepts 50;
   check (Printf.sprintf "two upstream requests reuse one connection (accepts=%d)" !ka_accepts) (!ka_accepts = 1);
 
+  (* ---- unit-level regressions for the hot-path optimisations ---- *)
+  (* top-level field scanner must agree with a full parse *)
+  let raw_model body =
+    match List.assoc_opt "model" (Util.top_level_raw_fields ["model"; "stream"] body) with
+    | Some v -> (match Yojson.Basic.from_string v with `String m -> Some m | _ -> None | exception _ -> None)
+    | None -> None
+  in
+  let full_model body =
+    match Yojson.Basic.from_string body with
+    | `Assoc _ as j -> Util.member_s "model" j
+    | _ -> None
+    | exception _ -> None
+  in
+  List.iter (fun body ->
+      check (Printf.sprintf "scanner agrees with full parse: %s" (String.sub body 0 (min 40 (String.length body))))
+        (raw_model body = full_model body))
+    [ {|{"model":"a/b","stream":true,"messages":[{"role":"user","content":"hi"}]}|};
+      {|{"messages":[{"content":"}{\"model\":\"wrong\""}],"model":"right","stream":false}|};
+      {|{"model":"with \"quotes\" and \\ backslash","stream":true}|};
+      {|{"nested":{"model":"inner"},"model":"outer"}|};
+      {|{"a":[1,2,{"b":"c"}],"model":"m"}|};
+      {|{"model": "spaced" , "stream" : true }|};
+      {|{"stream":true}|};
+      {|{}|} ];
+  (* canonical JSON bytes are fixed (the ledger hash chain depends on them) *)
+  check "canonical json bytes are stable"
+    (Util.canonical_json (`Assoc [("b", `Int 1); ("a", `String "x\ty");
+                                  ("c", `List [`Bool true; `Null; `Float 1.5])])
+     = {|{"a":"x\ty","b":1,"c":[true,null,1.5]}|});
+  (* Cross-implementation bytes: the hash of a record with these fields is
+     fixed by the Python implementation (src/llmproxy.py content_hash). If
+     this changes, ledgers written by either implementation stop verifying
+     against the other. *)
+  let py_fields =
+    [ ("principal", `String "p"); ("cost_usd", `Float 0.5); ("total_tokens", `Int 10) ]
+  in
+  let py_body =
+    `Assoc ([("seq", `Int 1); ("ts", `String "2026-01-01T00:00:00+0000");
+             ("event", `String "usage")] @ py_fields
+            @ [("prev_hash", `String (String.make 64 '0'))])
+  in
+  check "canonical json matches python implementation"
+    (Util.sha256_hex (Util.canonical_json py_body)
+     = "a6e32998051a2accefd0d1944e8cf4ec2adf404f645e9ffd607627d13faee3b0");
+  (* summarize agrees with verify and totals the usage cost *)
+  let sdir = tmpdir () in
+  let sstore = Store.create sdir in
+  let sledger = Store.ledger sstore in
+  ignore (Ledger.append sledger "usage"
+            [("principal", `String "p"); ("cost_usd", `Float 0.5);
+             ("cached_input_cost_usd", `Float 0.1); ("new_inference_cost_usd", `Float 0.4);
+             ("computed_cost_usd", `Float 0.5)]);
+  ignore (Ledger.append sledger "usage"
+            [("principal", `String "p"); ("cost_usd", `Float 0.25);
+             ("cached_input_cost_usd", `Float 0.05); ("new_inference_cost_usd", `Float 0.2);
+             ("computed_cost_usd", `Float 0.25)]);
+  let sum = Ledger.summarize sledger in
+  let ok, n, _, _, _ = Ledger.verify sledger in
+  check "summarize agrees with verify" (sum.Ledger.verdict = ok && sum.records = n && n = 2);
+  check "summarize totals usage cost"
+    (abs_float (sum.Ledger.cost_usd -. 0.75) < 1e-9
+     && abs_float (sum.Ledger.cached_cost_usd -. 0.15) < 1e-9
+     && abs_float (sum.Ledger.new_inference_cost_usd -. 0.6) < 1e-9);
+  (* the per-domain key index must see a changed keys file *)
+  let kdir = tmpdir () in
+  let kstore = Store.create kdir in
+  let mk id hash = { Store.id; principal = "p"; provider = None; key_hash = hash;
+                     created_at = Util.now_iso (); expires_at = None;
+                     max_tokens_per_hour = None; max_cost_per_day = None;
+                     max_concurrent_requests = None; revoked_at = None } in
+  Store.save_keys kstore [("k1", mk "k1" "hash-one")];
+  check "key index finds issued key" (Store.find_key_by_hash kstore "hash-one" <> None);
+  Store.save_keys kstore [("k1", mk "k1" "hash-one"); ("k2", mk "k2" "hash-two")];
+  check "key index sees newly added key" (Store.find_key_by_hash kstore "hash-two" <> None);
+  check "key index does not return stale key" (Store.find_key_by_hash kstore "hash-gone" = None);
+
   Printf.printf "\n%d failure(s)\n%!" !failures;
   if !failures > 0 then exit 1
 

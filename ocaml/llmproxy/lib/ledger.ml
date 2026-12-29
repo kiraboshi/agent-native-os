@@ -69,7 +69,13 @@ let cached_tail (t : t) : int * string =
         t.tail <- Some tail;
         tail)
 
+(* A record's own "hash" field is appended after hashing, so a caller must
+   not pass one; drop it rather than emit a duplicate key. *)
+let without_hash fields =
+  List.filter (fun (k, _) -> k <> "hash") fields
+
 let build_record ~seq ~prev event fields =
+  let fields = without_hash fields in
   let rec_ =
     `Assoc
       ([("seq", `Int seq); ("ts", `String (Util.now_iso ()));
@@ -86,6 +92,7 @@ let build_record ~seq ~prev event fields =
    hash field is then spliced into that string at its sorted position, so the
    fields are not serialized a second time. *)
 let build_record_with_json ~seq ~prev event fields =
+  let fields = without_hash fields in
   let rec_ =
     `Assoc
       ([("seq", `Int seq); ("ts", `String (Util.now_iso ()));
