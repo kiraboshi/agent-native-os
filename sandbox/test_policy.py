@@ -51,6 +51,45 @@ class PolicyTests(unittest.TestCase):
             config.SandboxConfig(kind="qemu", tier="vm",
                                  network=config.Network("bogus")).validate()
 
+    def test_disk_quota_mapping(self):
+        cfg = config.SandboxConfig(
+            kind="qemu", tier="vm", name="quota",
+            resources=config.Resources(memory_mb=512, cpus=1, disk_mb=8),
+        )
+        cfg.validate()
+        argv = config.qemu_argv(cfg, "d.qcow2", accel=False)
+        self.assertIn("file=workspace-quota.qcow2,if=virtio,format=qcow2", argv)
+        self.assertEqual(config.qemu_disk_create_argv(cfg),
+                         ["qemu-img", "create", "-f", "qcow2", "workspace-quota.qcow2", "8M"])
+        no_quota = config.SandboxConfig(kind="qemu", tier="vm", name="q2")
+        no_quota.validate()
+        self.assertFalse(any("workspace-q2" in a for a in
+                             config.qemu_argv(no_quota, "d.qcow2", accel=False)))
+
+    def test_egress_rules(self):
+        iso = config.SandboxConfig(kind="display", tier="same-uid",
+                                   network=config.Network("isolated"))
+        iso.validate()
+        rules = config.egress_rules(iso)
+        self.assertIn("policy drop", rules[0])
+        self.assertTrue(any("127.0.0.0/8" in r for r in rules))
+        self.assertEqual(len([r for r in rules if r.startswith("ip daddr")]), 1)
+
+        eg = config.SandboxConfig(kind="display", tier="same-uid",
+                                  network=config.Network("egress", ["1.1.1.1", "10.0.0.0/8"]))
+        eg.validate()
+        rules = config.egress_rules(eg)
+        self.assertTrue(any("1.1.1.1/32" in r for r in rules))
+        self.assertTrue(any("10.0.0.0/8" in r for r in rules))
+        script = config.egress_nft_script(eg)
+        self.assertIn("table inet agentos_egress".replace("egress", "egress"), script.replace("agentos_egress", "agentos_egress"))
+        self.assertIn("policy drop", script)
+
+        host = config.SandboxConfig(kind="display", tier="same-uid",
+                                    network=config.Network("host"))
+        host.validate()
+        self.assertEqual(config.egress_rules(host), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,3 +50,27 @@ rw-workspace-written-by-guest=yes`, `MOUNT E2E OK`.
   worker (172 ms / 450 ms / 221 MiB), plus QEMU 9p TCG: all mounts rc=0, ro
   write refused, rw and nested writes appeared on the host (`guest-wrote-1`,
   `guest-wrote-2`), `MOUNT E2E OK`.
+
+## Disk quota + per-host egress policy (2026-12-29, evening)
+
+- **Disk quota**: `resources.disk_mb` now maps to a fixed-size QEMU workspace
+  disk (`qemu_argv` adds `-drive file=workspace-<name>.qcow2`,
+  `qemu_disk_create_argv` = `qemu-img create -f qcow2 ... <N>M`). E2E: 8 MiB
+  quota disk, `mke2fs` in the guest, 1 KiB write ok, 16 MiB write fails
+  (`big-rc=1`, `/mnt/disk` 100% full, ext4 ENOSPC). `qemu_mount_test.sh
+  --disk-quota N` builds a guest initramfs with e2fsprogs from the Alpine ISO.
+- **Egress policy**: `sandbox/config.py` `egress_rules()` / `egress_nft_script()`
+  produce an nftables `inet agentos_egress` output chain (policy drop, loopback
+  accept, optional allow[] IP/CIDR/host-name rules). `agentctl start` applies it
+  inside the session netns (`apply_egress_policy`, recorded + audited), and
+  `agentctl host create --network-policy isolated|host|egress` sets the
+  per-host default (isolated is a ceiling; outer host defaults to isolated).
+  Verified: rules load with `nft -f` in a userns netns, loopback connect works,
+  external connect blocked (`loopback-connect-ok`, `egress-blocked`,
+  `EGRESS POLICY OK`); `apply_egress_policy` returned `applied: True` inside a
+  shared userns+netns.
+- Full Nix-built `agent-sandbox-mount-e2e` passes with all sections: disk
+  quota, unkernel inline (220 ms boot / 644 ms exec / 227 MiB), unkernel worker
+  (124 ms / 318 ms / 202 MiB), QEMU 9p ro/rw/nested-space, egress policy,
+  host filesystem checks (`MOUNT E2E OK`). Unit tests: 17 config/policy + 5
+  agentctl policy-loader pass; `nix flake check --no-build` passes.

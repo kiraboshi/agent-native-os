@@ -54,6 +54,16 @@ base = {"tier": "wasm", "memory_mb": 512, "cpus": 1, "network": {"mode": "none"}
 (w / "qemu.json").write_text(json.dumps({**base, "name": "e2e-qemu", "kind": "qemu", "tier": "vm"}, indent=2))
 PY
 
+echo "=== qemu disk quota (8 MiB) ==="
+"$SANDBOX_SCRIPT_DIR/qemu_mount_test.sh" --config "$WORK/qemu.json" --image "$ISO" \
+  --work "$WORK/qemu-disk" --disk-quota 8 | tee "$WORK/qemu-disk.txt" \
+  | grep -E "^== |mkfs-rc|mount-rc|small-rc|big-rc|/mnt/disk" || true
+grep -q "mkfs-rc=0" "$WORK/qemu-disk.txt"
+grep -q "mount-rc=0" "$WORK/qemu-disk.txt"
+grep -q "small-rc=0" "$WORK/qemu-disk.txt"
+grep -q "big-rc=1" "$WORK/qemu-disk.txt"
+grep -q "== disk quota 8M ==" "$WORK/qemu-disk.txt"
+
 echo "=== unkernel (inline, $COUNT kernels) ==="
 "$MUX" --distro "$DISTRO" --config "$WORK/unkernel.json" --count "$COUNT" --json > "$WORK/unkernel-inline.json"
 python3 - "$WORK/unkernel-inline.json" <<'PY'
@@ -83,6 +93,50 @@ grep -q "write 0" "$WORK/qemu-mounts.txt" && grep -q "Read-only file system" "$W
 grep -q "write-rc=0" "$WORK/qemu-mounts.txt"
 grep -q "== mount 2" "$WORK/qemu-mounts.txt"
 grep -q "hello-nested" "$WORK/qemu-mounts.txt"
+
+echo "=== egress policy (control-layer nft rules in a userns netns) ==="
+python3 - "$WORK" "$HERE" <<'PY'
+import subprocess, sys, pathlib
+work = pathlib.Path(sys.argv[1]); here = pathlib.Path(sys.argv[2])
+# In the Nix wrapper the script is copied into the store; the sibling
+# sandbox/ dir is exported as SANDBOX_SCRIPT_DIR.
+import os
+sys.path.insert(0, os.environ.get("SANDBOX_SCRIPT_DIR", str(here)))
+import config
+cfg = config.SandboxConfig(kind="display", tier="same-uid",
+                           network=config.Network("isolated"))
+cfg.validate()
+(work / "egress.nft").write_text(config.egress_nft_script(cfg))
+inner = r"""
+import socket, threading
+srv=socket.socket(); srv.bind(("127.0.0.1",0)); srv.listen(1); port=srv.getsockname()[1]
+t=threading.Thread(target=lambda: srv.accept(), daemon=True); t.start()
+c=socket.socket(); c.settimeout(1)
+try:
+    c.connect(("127.0.0.1",port)); print("loopback-connect-ok")
+except Exception as e:
+    print("loopback-blocked", type(e).__name__); raise SystemExit(1)
+s=socket.socket(); s.settimeout(1)
+try:
+    s.connect(("1.1.1.1",80)); print("egress-open"); raise SystemExit(1)
+except OSError:
+    print("egress-blocked")
+"""
+(work / "egress_check.py").write_text(inner)
+test = (
+    "ip link set lo up; "
+    f"nft -f {work/'egress.nft'} || exit 7; "
+    'nft list chain inet agentos_egress out | grep -q "policy drop" || exit 8; '
+    'nft list chain inet agentos_egress out | grep -q "127.0.0.0/8" || exit 9; '
+    f"python3 {work/'egress_check.py'}"
+)
+r = subprocess.run(["unshare", "-rn", "sh", "-c", test], capture_output=True, text=True)
+print(r.stdout.strip())
+if r.returncode != 0:
+    print(r.stderr.strip(), file=sys.stderr)
+    raise SystemExit(r.returncode)
+PY
+echo "EGRESS POLICY OK"
 
 echo "=== host filesystem after guests ==="
 RO_UNCHANGED=$([ "$(cat "$WORK/ro/marker.txt")" = "hello-ro $STAMP" ] && [ ! -e "$WORK/ro/from-guest.txt" ] && echo yes || echo no)

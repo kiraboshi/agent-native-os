@@ -57,6 +57,22 @@ class PolicyLoaderTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.mod._load_sandbox_policy(self.args(sandbox_config=str(f)))
 
+    def test_host_network_policy(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.mod.configure_host(root_arg=str(root), host_id="h1")
+            hdir = root / "hosts" / "h1"
+            hdir.mkdir(parents=True)
+            (hdir / "state.json").write_text('{"id":"h1","network_policy":"egress"}')
+            self.assertEqual(self.mod.host_network_policy(), "egress")
+            (hdir / "state.json").write_text('{"id":"h1","network_policy":"host"}')
+            self.assertEqual(self.mod.host_network_policy(), "host")
+            # missing state falls back to the safe default
+            (hdir / "state.json").unlink()
+            self.assertEqual(self.mod.host_network_policy(), "isolated")
+            self.mod.configure_host(root_arg=str(root), host_id=None)
+            self.assertEqual(self.mod.host_network_policy(), "isolated")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -280,6 +280,66 @@ def network_plan(cfg: SandboxConfig) -> dict[str, Any]:
     }
 
 
+def qemu_workspace_disk(cfg: SandboxConfig) -> str:
+    """Path of the fixed-size workspace disk image (the disk quota)."""
+    return f"workspace-{cfg.name}.qcow2"
+
+
+def qemu_disk_create_argv(cfg: SandboxConfig, path: str | None = None) -> list[str]:
+    """qemu-img argv that creates the quota-sized workspace disk."""
+    if cfg.resources.disk_mb is None:
+        raise ValueError("no disk quota configured (resources.disk_mb)")
+    return ["qemu-img", "create", "-f", "qcow2", path or qemu_workspace_disk(cfg),
+            f"{cfg.resources.disk_mb}M"]
+
+
+def egress_rules(cfg: SandboxConfig) -> list[str]:
+    """nftables rules for a network-isolated session's output chain.
+
+    The control layer owns egress: a session's netns starts with policy drop
+    (loopback only); `network.mode == "egress"` opens only the destinations in
+    `network.allow` (IP/CIDR or resolvable host names).  Returns the rule
+    lines for the `inet agentos_egress` table's `out` chain; `host` mode
+    returns [] because it is deliberately unfiltered.
+    """
+    cfg.validate()
+    if cfg.network.mode == "host":
+        return []
+    lines = ["type filter hook output priority 0; policy drop",
+             'oif "lo" accept',
+             "ip daddr 127.0.0.0/8 accept",
+             "ip6 daddr ::1/128 accept"]
+    if cfg.network.mode == "egress":
+        import ipaddress
+        import socket
+
+        for entry in cfg.network.allow:
+            try:
+                net = ipaddress.ip_network(entry, strict=False)
+                lines.append(f"ip daddr {net} accept")
+                continue
+            except ValueError:
+                pass
+            try:
+                infos = socket.getaddrinfo(entry, None, socket.AF_INET)
+            except OSError:
+                raise ValueError(f"cannot resolve egress allow entry {entry!r}")
+            for info in {i[4][0] for i in infos}:
+                lines.append(f"ip daddr {info}/32 accept")
+    return lines
+
+
+def egress_nft_script(cfg: SandboxConfig, table: str = "agentos_egress") -> str:
+    """Complete `nft -f` script for the session's egress policy."""
+    rules = egress_rules(cfg)
+    body = "\n".join(f"    {r}" for r in rules)
+    return (
+        f"table inet {table} {{\n"
+        f"  chain out {{\n{body}\n  }}\n"
+        f"}}\n"
+    )
+
+
 def qemu_tag(m: Mount) -> str:
     """Stable 9p mount tag for a mount (short, no path characters)."""
     import hashlib
@@ -322,6 +382,12 @@ def qemu_argv(cfg: SandboxConfig, disk: str, *, accel: bool = True,
     args += ["-enable-kvm", "-cpu", "host"] if accel else ["-cpu", "max"]
     args += ["-smp", str(cfg.cpus), "-m", f"{cfg.memory_mb}M"]
     args += ["-drive", f"file={disk},if=virtio,format=qcow2"]
+    if cfg.resources.disk_mb is not None:
+        # A fixed-size writable workspace disk: the disk quota for the VM
+        # tier is a qcow2 image of exactly disk_mb MiB.  qemu-img creates it
+        # (see qemu_disk_create_argv); the guest writes fail with ENOSPC at
+        # that size.
+        args += ["-drive", f"file={qemu_workspace_disk(cfg)},if=virtio,format=qcow2"]
     for i, m in enumerate(cfg.mounts):
         # 9p (virtfs) works with every distro kernel that has 9p; the guest
         # mounts it with `mount -t 9p -o trans=virtio,version=9p2000.L,ro

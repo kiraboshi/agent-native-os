@@ -377,6 +377,28 @@ backend argv/options; `unkernel_options()` / `cgroup_limits()` /
 `resources` unless the `AGENTCTL_CGROUP_*` env vars override them, and folds
 the policy's mounts into the session's sandbox fs grants.
 
+Disk quota: `resources.disk_mb` maps to a fixed-size writable workspace disk
+for the QEMU tier (`qemu_argv` adds `-drive file=workspace-<name>.qcow2` and
+`qemu_disk_create_argv` creates it with `qemu-img create ... <N>M`; the guest
+gets `ENOSPC` at that size).  The e2e driver creates an 8 MiB quota disk,
+`mke2fs`es it in the guest, writes a 1 KiB file (ok) and a 16 MiB file
+(fails, `big-rc=1`, `/mnt/disk` 100% full).  The cgroup v2 limits are the
+display tier's quota.
+
+Egress policy is owned by the control layer: an isolated session's network
+namespace starts with only loopback and an nftables `inet agentos_egress`
+output chain with policy drop (`egress_rules()` / `egress_nft_script()` in
+`sandbox/config.py`).  `network.mode == "egress"` opens only `network.allow`
+(IP/CIDR or resolvable host names, resolved to /32 rules); `host` is the
+deliberately unfiltered mode.  `agentctl start` applies the policy inside the
+session netns (`apply_egress_policy`), records it as `egress_policy` and audits
+it.  Per-host policy: `agentctl host create --network-policy
+isolated|host|egress` is stored on the host and is the default for sessions on
+that host; an isolated host is a ceiling (a session cannot widen it), and the
+outer host defaults to isolated.  The e2e loads the generated rules in a
+user+net namespace and proves loopback still connects while an external
+destination is unreachable (`EGRESS POLICY OK`).
+
 ## Session processes
 
 | process | role |
