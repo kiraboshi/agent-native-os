@@ -89,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("doctor", help="broker/controller doctor (admin)")
     p = sub.add_parser("identity", help="show the authenticated agent identity")
     p.add_argument("--agent-id", dest="agent_id_opt")
+    p.add_argument("action", nargs="?", choices=["show", "init-personal"], default="show")
+    p.add_argument("--name", default="Personal agent")
 
     ag = sub.add_parser("agent", help="manage agent tokens (admin)")
     agsub = ag.add_subparsers(dest="agent_cmd", required=True)
@@ -112,7 +114,35 @@ def main(argv: list[str] | None = None) -> int:
     g = grsub.add_parser("list")
     g.add_argument("--agent-id")
     g = grsub.add_parser("revoke")
-    g.add_argument("--id", type=int, required=True)
+    g.add_argument("--id", type=int)
+    g.add_argument("--agent-id", dest="grant_agent_id")
+
+    rv = sub.add_parser("revoke", help="revoke an agent's grants (all or one)")
+    rv.add_argument("agent_id")
+    rv.add_argument("--grant-id", type=int)
+
+    ex = sub.add_parser("exec", help="run one command inside a session")
+    ex.add_argument("--session", required=True)
+    ex.add_argument("--timeout", type=float)
+    ex.add_argument("exec_cmd", nargs=argparse.REMAINDER)
+
+    br = sub.add_parser("browser", help="policy-filtered browser CDP proxy")
+    brsub = br.add_subparsers(dest="browser_cmd", required=True)
+    b = brsub.add_parser("cdp")
+    b.add_argument("--session", required=True)
+    b.add_argument("--method", required=True)
+    b.add_argument("--params-json", default="{}")
+    b.add_argument("--timeout", type=float)
+
+    tk = sub.add_parser("task", help="task-shaped aliases for sessions")
+    tksub = tk.add_subparsers(dest="task_cmd", required=True)
+    t = tksub.add_parser("create")
+    t.add_argument("--agent-id", dest="session_agent_id")
+    t.add_argument("--label")
+    t = tksub.add_parser("list")
+    t = tksub.add_parser("show")
+    t.add_argument("--session")
+    t.add_argument("--agent-id", dest="session_agent_id")
 
     ss = sub.add_parser("session", help="manage broker-owned sessions")
     ssub = ss.add_subparsers(dest="session_cmd", required=True)
@@ -131,6 +161,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tool", required=True)
     p.add_argument("--args-json", default="{}")
     p.add_argument("--timeout", type=float)
+    p = ssub.add_parser("exec")
+    p.add_argument("--session")
+    p.add_argument("--agent-id", dest="session_agent_id")
+    p.add_argument("--timeout", type=float)
+    p.add_argument("exec_cmd", nargs=argparse.REMAINDER)
 
     args = ap.parse_args(argv)
     sock = find_socket(args.socket)
@@ -144,9 +179,13 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "doctor":
         req = {"op": "doctor"}
     elif args.cmd == "identity":
-        req = {"op": "identity"}
-        if aid:
-            req["agent_id"] = aid
+        if args.action == "init-personal":
+            req = {"op": "agent.add", "id": "personal", "role": "profile",
+                   "label": args.name}
+        else:
+            req = {"op": "identity"}
+            if aid:
+                req["agent_id"] = aid
     elif args.cmd == "agent":
         if args.agent_cmd == "add":
             req = {"op": "agent.add", "id": args.id, "role": args.role,
@@ -168,7 +207,46 @@ def main(argv: list[str] | None = None) -> int:
             if args.agent_id:
                 req["agent_id"] = args.agent_id
         else:
-            req = {"op": "grant.revoke", "id": args.id}
+            req = {"op": "grant.revoke"}
+            if args.id is not None:
+                req["id"] = args.id
+            if args.grant_agent_id:
+                req["agent_id"] = args.grant_agent_id
+    elif args.cmd == "revoke":
+        req = {"op": "grant.revoke", "agent_id": args.agent_id}
+        if args.grant_id is not None:
+            req["id"] = args.grant_id
+    elif args.cmd == "exec":
+        cmd = list(args.exec_cmd or [])
+        if cmd and cmd[0] == "--":
+            cmd = cmd[1:]
+        if not cmd:
+            raise SystemExit("agentos: exec requires a command after --")
+        req = {"op": "session.exec", "session": args.session, "cmd": cmd}
+        if args.timeout:
+            req["timeout"] = args.timeout
+    elif args.cmd == "browser":
+        try:
+            params = json.loads(args.params_json)
+        except json.JSONDecodeError as e:
+            raise SystemExit(f"agentos: invalid --params-json: {e}") from e
+        if not isinstance(params, dict):
+            raise SystemExit("agentos: --params-json must be a JSON object")
+        req = {"op": "session.cua", "session": args.session, "tool": "browser_cdp",
+               "args": {"method": args.method, "params": params}}
+        if args.timeout:
+            req["timeout"] = args.timeout
+    elif args.cmd == "task":
+        if args.task_cmd == "create":
+            req = {"op": "session.ensure"}
+            if args.label:
+                req["label"] = args.label
+        elif args.task_cmd == "list":
+            req = {"op": "session.list"}
+        else:
+            req = {"op": "session.status"}
+            if args.session:
+                req["session"] = args.session
     elif args.cmd == "session":
         if args.session_cmd == "ensure":
             req = {"op": "session.ensure"}
@@ -190,6 +268,15 @@ def main(argv: list[str] | None = None) -> int:
             req = {"op": "session.cua", "tool": args.tool, "args": call_args}
             if args.timeout:
                 req["timeout"] = args.timeout
+        elif args.session_cmd == "exec":
+            cmd = list(args.exec_cmd or [])
+            if cmd and cmd[0] == "--":
+                cmd = cmd[1:]
+            if not cmd:
+                raise SystemExit("agentos: session exec requires a command after --")
+            req = {"op": "session.exec", "cmd": cmd}
+            if args.timeout:
+                req["timeout"] = args.timeout
         else:
             req = {"op": f"session.{args.session_cmd}"}
             if args.session_cmd in ("demo", "status") and args.timeout:
@@ -205,7 +292,8 @@ def main(argv: list[str] | None = None) -> int:
     # Admin operations are sent without a token when none is configured.  Agent
     # operations must include one; grant list is admin without a token and
     # agent-scoped with one.
-    if args.cmd in ("identity", "session"):
+    if (args.cmd in ("identity", "session", "exec", "browser", "task")
+            and not (args.cmd == "identity" and args.action == "init-personal")):
         if not token:
             raise SystemExit("agentos: no agent token (use --token, AGENTOS_TOKEN, or "
                              "~/.config/agent-native-os/token)")

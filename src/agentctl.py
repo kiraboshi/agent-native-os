@@ -2936,6 +2936,39 @@ def cmd_cua(args: argparse.Namespace) -> int:
     return 0 if res.get("_exit") == 0 and not res.get("refusal") else 1
 
 
+def cmd_exec(args: argparse.Namespace) -> int:
+    """Run one command inside a running session's identity, sandbox and netns."""
+    s = find_session(args.session)
+    if s.data.get("status") != "running":
+        raise SystemExit(f"agentctl: session {s.id} is {s.data.get('status')}, not running")
+    cmd = list(args.cmd or [])
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        raise SystemExit("agentctl: exec requires a command after --")
+    full = s.child_cmd(cmd)
+    s.audit.event("exec", cmd=cmd, sandbox=bool(s.data.get("sandbox")),
+                  network_mode=s.data.get("network_mode"))
+    p = subprocess.Popen(full, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, env=s.env(), cwd=str(s.dir),
+                         start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=args.timeout)
+        exit_code = p.returncode
+    except subprocess.TimeoutExpired:
+        exit_code = 124
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGKILL)
+        out, err = p.communicate()
+        err = (err or "") + f"timeout after {args.timeout}s"
+    print(json.dumps({"ok": exit_code == 0, "session": s.id, "exit": exit_code,
+                      "stdout": out, "stderr": err,
+                      "sandbox": bool(s.data.get("sandbox")),
+                      "network_mode": s.data.get("network_mode")},
+                     indent=2, default=str))
+    return 0 if exit_code == 0 else 1
+
+
 def cmd_task(args: argparse.Namespace) -> int:
     """Run one session as a long-lived systemd task unit.
 
@@ -3184,6 +3217,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--screenshot-out")
     p.add_argument("--timeout", type=float, default=90.0)
     p.set_defaults(func=cmd_cua)
+
+    p = sub.add_parser("exec", help="run one command inside a running session")
+    p.add_argument("--session", required=True)
+    p.add_argument("--timeout", type=float, default=30.0)
+    p.add_argument("cmd", nargs=argparse.REMAINDER,
+                   help="command (use -- before the command)")
+    p.set_defaults(func=cmd_exec)
 
     p = sub.add_parser("task", help="run a session as a long-lived task (systemd)")
     p.add_argument("--session")

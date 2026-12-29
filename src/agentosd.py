@@ -192,7 +192,8 @@ class Broker:
         except Exception as e:  # noqa: BLE001
             log(f"audit failed for {event}: {e}")
 
-    def _run_agentctl(self, args: list[str], timeout: float = 120.0) -> subprocess.CompletedProcess:
+    def _run_agentctl(self, args: list[str], timeout: float = 120.0,
+                      check: bool = True) -> subprocess.CompletedProcess:
         cmd = [sys.executable, str(self.agentctl_py),
                "--root", str(self.state), "--runtime-dir", str(self.runtime),
                "--stage-dir", str(self.stage), *args]
@@ -200,13 +201,14 @@ class Broker:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired as e:
             raise BrokerError(f"agentctl {' '.join(args[:2])} timed out after {timeout}s") from e
-        if r.returncode != 0:
+        if check and r.returncode != 0:
             detail = (r.stderr or r.stdout or "").strip()
             raise BrokerError(f"agentctl {' '.join(args[:2])} failed ({r.returncode}): {detail[-2000:]}")
         return r
 
-    def _json_agentctl(self, args: list[str], timeout: float = 120.0) -> dict[str, Any]:
-        r = self._run_agentctl(args, timeout=timeout)
+    def _json_agentctl(self, args: list[str], timeout: float = 120.0,
+                       check: bool = True) -> dict[str, Any]:
+        r = self._run_agentctl(args, timeout=timeout, check=check)
         out = r.stdout.strip()
         try:
             val = json.loads(out)
@@ -633,6 +635,24 @@ class Broker:
                    ok=res.get("ok"), evidence_dir=str(out))
         return {"ok": True, "result": res, "evidence_dir": str(out), "session": row["id"]}
 
+    def session_exec(self, req: dict[str, Any], agent: dict[str, Any]) -> dict[str, Any]:
+        sid = str(req.get("session") or "")
+        row = self._row(sid) if sid else self._session_for_agent(str(req.get("agent_id") or agent["id"]))
+        if not row:
+            raise BrokerError("no session")
+        self._check_owner(agent, row)
+        cmd = req.get("cmd")
+        if (not isinstance(cmd, list) or not cmd
+                or not all(isinstance(c, str) and c for c in cmd)):
+            raise BrokerError("cmd must be a non-empty list of strings")
+        timeout = float(req.get("timeout") or 30)
+        res = self._json_agentctl(["exec", "--session", row["id"], "--timeout",
+                                   str(timeout), "--", *cmd], timeout=timeout + 15,
+                                  check=False)
+        self.audit("broker_session_exec", session=row["id"], agent_id=row["agent_id"],
+                   cmd=cmd, exit=res.get("exit"))
+        return {"ok": True, "result": res, "session": row["id"]}
+
     def identity(self, req: dict[str, Any], agent: dict[str, Any]) -> dict[str, Any]:
         aid = str(req.get("agent_id") or agent["id"])
         if agent["role"] != "profile" and aid != agent["id"]:
@@ -699,7 +719,17 @@ class Broker:
             raise BrokerError("admin operation requires peer UID 0")
         gid = req.get("id")
         if gid is None:
-            raise BrokerError("grant id is required")
+            aid = str(req.get("agent_id") or "")
+            if not aid:
+                raise BrokerError("grant id or agent_id is required")
+            rows = self.db.all(
+                "SELECT id FROM grants WHERE agent_id=? AND revoked_at IS NULL", (aid,))
+            now = now_iso()
+            for r in rows:
+                self.db.execute("UPDATE grants SET revoked_at=? WHERE id=?", (now, r["id"]))
+            self.audit("broker_grants_revoked", agent_id=aid,
+                       grant_ids=[r["id"] for r in rows])
+            return {"ok": True, "agent_id": aid, "revoked": [r["id"] for r in rows]}
         self.db.execute("UPDATE grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
                         (now_iso(), int(gid)))
         self.audit("broker_grant_revoked", grant_id=int(gid))
@@ -769,7 +799,7 @@ class Broker:
             return self.doctor(req, peer_uid)
         if op not in ("session.ensure", "session.create", "session.start", "session.stop",
                       "session.destroy", "session.status", "session.list", "session.cua",
-                      "session.demo", "identity"):
+                      "session.demo", "session.exec", "identity"):
             raise BrokerError(f"unknown operation: {op}")
         agent = self.authenticate(req)
         if op == "session.ensure":
@@ -790,6 +820,8 @@ class Broker:
             return self.session_cua(req, agent)
         if op == "session.demo":
             return self.session_demo(req, agent)
+        if op == "session.exec":
+            return self.session_exec(req, agent)
         if op == "identity":
             return self.identity(req, agent)
         raise BrokerError(f"unhandled operation: {op}")

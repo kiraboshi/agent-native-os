@@ -221,8 +221,13 @@ agentos identity                      # with the profile token
 agentos session ensure --agent-id <id> --label "my desktop"
 agentos session status --session session-201
 agentos session cua --session session-201 --tool list_windows --args-json '{}'
+agentos session exec --session session-201 -- sh -c 'id; ls /home'
+agentos browser cdp --session session-201 --method Page.navigate --params-json '{"url":"https://example.com"}'
 agentos session demo --session session-201
 agentos session stop|destroy --session session-201
+agentos task create --label "my desktop"    # task-shaped aliases
+agentos task list
+agentos task show --session session-201
 
 # admin (peer UID 0 only):
 agentos agent add --id <id> --role agent --label "..." --max-sessions 2
@@ -233,6 +238,8 @@ agentos grant add --agent-id <id> --kind device --value /dev/full
 agentos grant add --agent-id <id> --kind network --value host
 agentos grant list --agent-id <id>
 agentos grant revoke --id <grant-id>
+agentos revoke <agent-id>                 # revoke all of an agent's grants
+agentos identity init-personal --name "Personal agent"
 ```
 
 `session ensure` creates the agent's session if needed (one per agent id) and
@@ -511,10 +518,11 @@ client CLI.
   per-session `agentos-<uid>` accounts; verified `checks.child_uids_ok` true
   and every child pid reports the session account uid), the `agentosd` broker
   with SQLite state and grants, and the `agentos` CLI (`health`, `doctor`,
-  `identity`, `agent add|list|remove`, `grant add|list|revoke`, `session
-  ensure|create|start|stop|destroy|status|list|cua|demo`). `agentctl` still
+  `identity`, `agent add|list|remove`, `grant add|list|revoke`, `revoke`,
+  `exec`, `browser cdp`, `task create|list|show`, and `session
+  ensure|create|start|stop|destroy|status|list|cua|exec|demo`). `agentctl` still
   implements `create`, `start`, `status`, `stop`, `destroy`, `list`, `demo`,
-  `audit verify|tail`, `approve request|list|answer|ui`, `cua`, `task`,
+  `audit verify|tail`, `approve request|list|answer|ui`, `cua`, `exec`, `task`,
   `doctor`, `identity`, `evidence collect`, `service-account-check`,
   `host create|list|show`, and `toolchain show|build`; the default no-root
   mode is still the same-UID fallback.

@@ -40,7 +40,8 @@ the full P0/P1 product. It is not yet a complete agent OS. The verified prototyp
   a filesystem (`ro`/`rw`), device, and network (`isolated`/`host`) grant store, and
   `agentos-task@<session>.service` task units (`Delegate=yes`, CPU/memory/tasks accounting).
   Operations: `health`, `doctor`, `identity`, `agent add|list|remove`, `grant add|list|revoke`,
-  `session ensure|create|start|stop|destroy|status|list|cua|demo`.
+  `session ensure|create|start|stop|destroy|status|list|cua|exec|demo`, `exec`, `browser cdp`,
+  `task create|list|show`, `revoke`, `identity init-personal`.
 - Client CLI `src/agentos.py` (`bin/agentos`): JSON over the broker socket, token from `--token`,
   `AGENTOS_TOKEN`, `--token-file`/`AGENTOS_TOKEN_FILE`, or `~/.config/agent-native-os/token`;
   socket from `--socket`, `AGENTOS_BROKER_SOCKET`, `/run/agent-native-os/broker.sock`, or the
@@ -77,11 +78,12 @@ the full P0/P1 product. It is not yet a complete agent OS. The verified prototyp
    deliberately refuses `Runtime.evaluate`, so verification uses AT-SPI; if AT-SPI, the window
    id, or bounded startup fails, the controller records `cua_bounded_failed` and falls back to
    a standard daemon with `--grant existing-profile`. The fallback is never silent.
-3. The `agentctl` CLI now has `cua`, `task`, `doctor`, `identity`, and `evidence collect` in
-   addition to the lifecycle and approval commands. The `agentos` CLI covers the broker surface
-   (section 5.3); `exec`, `browser cdp`, `task show`, `identity init-personal`, and `revoke` as
-   separate commands are not implemented as written. State for the broker is SQLite; per-session
-   runtime state is still JSON (`runtime/sessions/<id>/state.json`). The kernel exposes no
+3. The `agentctl` CLI now has `cua`, `exec`, `task`, `doctor`, `identity`, and `evidence
+   collect` in addition to the lifecycle and approval commands. The `agentos` CLI covers the
+   broker surface (section 5.3): `exec`, `browser cdp` (mapped to the bounded `browser_cdp`
+   CUA tool, so the origin/manifest policy still applies), `task create|list|show`,
+   `identity init-personal|show`, and `revoke` are implemented. State for the broker is SQLite;
+   per-session runtime state is still JSON (`runtime/sessions/<id>/state.json`). The kernel exposes no
    `devices` cgroup controller, so device *denial* is not enforced (device grants are additive
    `--dev-bind` mounts), and there are no nftables rules; network policy is the per-session
    network namespace. The policy layer is coarse: admin = peer UID 0, no per-action policy
@@ -284,18 +286,19 @@ agents, `net`/`clipboard`/`approval` grant kinds, `approvals`, and a dedicated `
 (audit is the hash-chained JSONL chain, mirrored to `runtime/audit/audit.jsonl`).
 
 ### 5.3 CLI surface (`bin/agentos`)
-**Implemented (`bin/agentos`, client for `agentosd`):** `health`, `doctor`, `identity`,
-`agent add|list|remove`, `grant add|list|revoke`, and `session
-ensure|create|start|stop|destroy|status|list|cua|demo`. All print JSON and exit 1 when
+**Implemented (`bin/agentos`, client for `agentosd`):** `health`, `doctor`, `identity
+[show|init-personal]`, `agent add|list|remove`, `grant add|list|revoke`, `revoke <agent-id>`,
+`exec <id> -- CMD`, `browser cdp`, `task create|list|show`, and `session
+ensure|create|start|stop|destroy|status|list|cua|exec|demo`. All print JSON and exit 1 when
 `ok` is false. The lower-level controller `bin/agentctl` still implements the session lifecycle,
-`cua`, `task`, `doctor`, `identity`, `evidence collect`, `approve`, `audit`, `host`, and
+`cua`, `exec`, `task`, `doctor`, `identity`, `evidence collect`, `approve`, `audit`, `host`, and
 `toolchain` (see section 0).
 
-**Contract target (not yet implemented as written):** `identity init-personal`,
-`grant <id> --fs|--net|--device|--clipboard` (implemented in broker form as `grant add
---kind ...`), `revoke <id>` (implemented as `grant revoke --id` / `session stop`),
-`exec <id> -- CMD`, `task create/list/show`, `browser start|stop|cdp`, `approve` on the
-`agentos` CLI (still on `agentctl`).
+**Contract target (not yet implemented as written):** `grant <id> --fs|--net|--device|--clipboard`
+(implemented in broker form as `grant add --kind ...`; no clipboard grant), `approve` on the
+`agentos` CLI (still on `agentctl`), `browser start|stop` (the browser starts with the session;
+`browser cdp` is the proxy), and `task create --manifest` (no manifest file; sessions use the
+broker grant store and per-agent env).
 All commands exit 0 on success, 1 on failure, 2 on usage, 3 on `NEEDS_ROOT`. All accept `--json`.
 
 | Command | Purpose | Key flags |
@@ -602,10 +605,10 @@ Cua runtimes with AT-SPI token input, cgroup limits, a hash-chained audit chain,
 broker, the hardened demo rerun, and the broker (`agentosd`/`agentos`) end to end in a QEMU
 guest: per-session UID, bwrap sandbox, loopback-only netns, fs/device/network grants, fleet
 quota, stop/destroy cleanup, cross-agent refusal, non-root admin refusal, `doctor`, `identity`,
-`grant` add/list/revoke, and `evidence collect`. The numbered criteria below use the
-`agentos`/`task` CLI names; `exec`, `browser cdp`, `task create/list/show`, and
-`identity init-personal` are still not implemented as written, so those items are **not yet
-met** as written.
+`grant` add/list/revoke, `revoke`, `exec`, `browser cdp`, `task create/list/show`,
+`identity init-personal`, and `evidence collect`. The numbered criteria below use the
+`agentos`/`task` CLI names; `task create --manifest` has no manifest file and clipboard grants
+are not implemented, so those items are **not yet met** as written.
 
 P0 (must pass on this host without root):
 1. `agentos doctor --json` exits 0 and reports: Debian 13, X11 `:0`, no passwordless sudo, no
