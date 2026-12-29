@@ -3252,7 +3252,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("cell", help="commission isolated agent systems (spec/cell.md)")
     p.add_argument("cell_action",
                    choices=["create", "list", "show", "status", "destroy",
-                            "gc", "init-spec"])
+                            "gc", "init-spec", "comms"])
+    p.add_argument("comms_action", nargs="?",
+                   choices=["start", "stop", "status", "register"])
+    p.add_argument("--name", help="comms register: account name")
     p.add_argument("--spec", help="cell.toml (create; default template if omitted)")
     p.add_argument("--id", help="cell id c-<8hex> (show/status/destroy)")
     p.add_argument("--confirm", help="destroy: echo the cell id to confirm")

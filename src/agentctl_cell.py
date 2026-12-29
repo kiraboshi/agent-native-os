@@ -21,7 +21,10 @@ import json
 import os
 import secrets
 import shutil
+import socket
+import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -45,6 +48,7 @@ PORT_CDP0 = 10           # 10..19 session CDP
 PORT_HTTP0 = 20          # 20..29 session HTTP
 PORT_DSH_WEB = 30
 PORT_QUOTA = 31
+PORT_COMPONENT = 3        # Prosody internal component (comms auditor)
 
 DEFAULT_CELL_TOML = """\
 version = 1
@@ -528,6 +532,237 @@ def cell_init_spec(args) -> int:
 
 # --- entry ------------------------------------------------------------------
 
+# --- comms fabric (spec/cell.md §5) -----------------------------------------
+
+def _prosody_bin() -> str:
+    b = shutil.which("prosody")
+    if not b:
+        raise SystemExit("agentctl cell: prosody not found on PATH")
+    return b
+
+
+def _prosodyctl_bin() -> str:
+    b = shutil.which("prosodyctl")
+    if not b:
+        raise SystemExit("agentctl cell: prosodyctl not found on PATH")
+    return b
+
+
+def _msgboard_bin() -> str | None:
+    env = os.environ.get("AGENTCTL_MSGBOARD_BIN", "").strip()
+    if env and os.access(env, os.X_OK):
+        return env
+    cands = [
+        Path.home() / "Documents/deepseek-harness/default-workspace/fleet/"
+        "fireworks-deepseek/msgboard/venv/bin/msgboard",
+        Path.home() / ".local/bin/msgboard",
+    ]
+    for c in cands:
+        if c.exists() and os.access(c, os.X_OK):
+            return str(c)
+    return shutil.which("msgboard")
+
+
+def _render_prosody_cfg(cell: dict[str, Any]) -> Path:
+    cdir = _cell_dir(cell["id"])
+    tpl = (G["ROOT"] / "spec" / "templates" / "prosody.cell.cfg.lua").read_text()
+    domain = cell["xmpp"]["domain"]
+    cfg = (tpl
+           .replace("{{CELL_ID}}", cell["id"])
+           .replace("{{DOMAIN}}", domain)
+           .replace("{{DATA_DIR}}", str(cdir / "comms" / "prosody" / "data"))
+           .replace("{{PIDFILE}}", str(cdir / "comms" / "prosody" / "prosody.pid"))
+           .replace("{{C2S_PORT}}", str(cell["ports"]["xmpp_c2s"]))
+           .replace("{{COMPONENT_PORT}}", str(cell["port_base"] + PORT_COMPONENT)))
+    out = cdir / "comms" / "prosody" / "prosody.cfg.lua"
+    out.write_text(cfg)
+    return out
+
+
+def _port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _spawn_logged(argv: list[str], log_path: Path, pidfile: Path,
+                   env: dict[str, str] | None = None) -> int:
+    """Start a detached child, record its pid, return it."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    lf = open(log_path, "ab")
+    p = subprocess.Popen(argv, stdout=lf, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, start_new_session=True,
+                         env=env)
+    pidfile.parent.mkdir(parents=True, exist_ok=True)
+    pidfile.write_text(f"{p.pid}\n")
+    return p.pid
+
+
+def _wait_port(port: int, secs: float = 10.0) -> bool:
+    deadline = time.time() + secs
+    while time.time() < deadline:
+        if _port_open(port):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def comms_start(args) -> int:
+    cell = _read_cell(args.id)
+    cdir = _cell_dir(args.id)
+    if cell["status"] not in ("created", "stopped", "active"):
+        return _err(f"cell is {cell['status']}; cannot start comms",
+                    "bad_state")
+    started: dict[str, Any] = {}
+
+    # --- Prosody ---
+    cfg = _render_prosody_cfg(cell)
+    c2s = cell["ports"]["xmpp_c2s"]
+    if _port_open(c2s):
+        return _err(f"port {c2s} already in use; refusing (stale process?)",
+                    "port_in_use")
+    pid = _spawn_logged([_prosody_bin(), "--config", str(cfg), "-F"],
+                        cdir / "comms" / "prosody" / "prosody.out.log",
+                        cdir / "comms" / "prosody" / "prosody.pid")
+    if not _wait_port(c2s, 15):
+        return _err(f"prosody (pid {pid}) did not open {c2s} in 15s; "
+                    f"see comms/prosody/prosody.out.log", "comms_failed")
+    started["prosody"] = {"pid": pid, "c2s_port": c2s,
+                          "domain": cell["xmpp"]["domain"]}
+
+    # --- msgboard ---
+    mb = _msgboard_bin()
+    if mb:
+        mport = cell["ports"]["msgboard"]
+        data = cdir / "comms" / "msgboard" / "board-data"
+        if _port_open(mport):
+            return _err(f"port {mport} already in use", "port_in_use")
+        if not (data / "board.db").exists():
+            r = subprocess.run([mb, "init", "--data-dir", str(data)],
+                               capture_output=True, text=True, timeout=60)
+            if r.returncode != 0:
+                return _err(f"msgboard init failed: {r.stderr.strip()}",
+                            "comms_failed")
+        mpid = _spawn_logged([mb, "serve", "--data-dir", str(data),
+                              "--host", "127.0.0.1", "--port", str(mport)],
+                             cdir / "comms" / "msgboard" / "msgboard.log",
+                             cdir / "comms" / "msgboard" / "msgboard.pid")
+        if not _wait_port(mport, 15):
+            return _err(f"msgboard (pid {mpid}) did not open {mport}",
+                        "comms_failed")
+        started["msgboard"] = {"pid": mpid, "port": mport,
+                               "operator_token": str(data / "operator.token")}
+    else:
+        started["msgboard"] = {"skipped": "msgboard binary not found "
+                               "(set AGENTCTL_MSGBOARD_BIN)"}
+
+    cell["status"] = "active"
+    cell["lifecycle"]["last_activity"] = _now()
+    _write_cell(args.id, cell)
+    _audit(args.id, "comms.start", started)
+    print(json.dumps({"ok": True, "cell": args.id, "started": started},
+                     indent=2))
+    return 0
+
+
+def comms_stop(args) -> int:
+    cell = _read_cell(args.id)
+    cdir = _cell_dir(args.id)
+    stopped = []
+    for name, pidfile in (
+            ("prosody", cdir / "comms" / "prosody" / "prosody.pid"),
+            ("msgboard", cdir / "comms" / "msgboard" / "msgboard.pid")):
+        if not pidfile.exists():
+            continue
+        try:
+            pid = int(pidfile.read_text().strip())
+            os.kill(pid, 15)
+            for _ in range(40):
+                try:
+                    os.kill(pid, 0)
+                except OSError:
+                    break
+                time.sleep(0.25)
+            try:
+                os.kill(pid, 0)
+                os.kill(pid, 9)
+            except OSError:
+                pass
+            stopped.append({"name": name, "pid": pid})
+        except Exception:
+            continue
+        finally:
+            pidfile.unlink(missing_ok=True)
+    if cell["status"] == "active":
+        cell["status"] = "stopped"
+        _write_cell(args.id, cell)
+    _audit(args.id, "comms.stop", {"stopped": stopped})
+    print(json.dumps({"ok": True, "cell": args.id, "stopped": stopped},
+                     indent=2))
+    return 0
+
+
+def comms_status(args) -> int:
+    cell = _read_cell(args.id)
+    out = {"cell": args.id,
+           "prosody": {"port": cell["ports"]["xmpp_c2s"],
+                       "open": _port_open(cell["ports"]["xmpp_c2s"])},
+           "msgboard": {"port": cell["ports"]["msgboard"],
+                        "open": _port_open(cell["ports"]["msgboard"])}}
+    if out["msgboard"]["open"]:
+        try:
+            import urllib.request
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{cell['ports']['msgboard']}/v1/health",
+                    timeout=3) as r:
+                out["msgboard"]["health"] = json.loads(r.read())
+        except Exception as e:
+            out["msgboard"]["health_error"] = str(e)
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def comms_register(args) -> int:
+    """Provision an XMPP account via prosodyctl (controller-only path)."""
+    cell = _read_cell(args.id)
+    cdir = _cell_dir(args.id)
+    cfg = cdir / "comms" / "prosody" / "prosody.cfg.lua"
+    if not cfg.exists():
+        return _err("comms not rendered yet; run cell comms start first",
+                    "bad_state")
+    name = getattr(args, "name", None)
+    if not name:
+        return _err("--name required", "usage", 2)
+    password = secrets.token_urlsafe(18)
+    env = dict(os.environ, PROSODY_CONFIG=str(cfg))
+    r = subprocess.run([_prosodyctl_bin(), "register", name,
+                        cell["xmpp"]["domain"], password],
+                       capture_output=True, text=True, env=env, timeout=30)
+    if r.returncode != 0:
+        return _err(f"prosodyctl register failed: "
+                    f"{(r.stderr or r.stdout).strip()}", "comms_failed")
+    acct_dir = cdir / "agent-xmpp"
+    acct_dir.mkdir(exist_ok=True)
+    accts = {}
+    acct_file = acct_dir / "accounts.json"
+    if acct_file.exists():
+        try:
+            accts = json.loads(acct_file.read_text())
+        except Exception:
+            accts = {}
+    accts[name] = {"jid": f"{name}@{cell['xmpp']['domain']}",
+                   "password": password}
+    acct_file.write_text(json.dumps(accts, indent=2))
+    os.chmod(acct_file, 0o600)
+    _audit(args.id, "comms.account.create",
+           {"jid": accts[name]["jid"],
+            "password_sha256": hashlib.sha256(password.encode()).hexdigest()})
+    print(json.dumps({"ok": True, "jid": accts[name]["jid"]}))
+    return 0
+
+
 def cmd_cell(args, g: dict[str, Any]) -> int:
     global G
     G = g
@@ -546,4 +781,15 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
         return cell_gc(args)
     if action == "init-spec":
         return cell_init_spec(args)
+    if action == "comms":
+        sub = getattr(args, "comms_action", None)
+        if sub == "start":
+            return comms_start(args)
+        if sub == "stop":
+            return comms_stop(args)
+        if sub == "status":
+            return comms_status(args)
+        if sub == "register":
+            return comms_register(args)
+        raise SystemExit("agentctl cell comms: start|stop|status|register")
     raise SystemExit(f"agentctl cell: unknown action {action}")
