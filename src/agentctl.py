@@ -1299,6 +1299,9 @@ def start_chrome(s: Session) -> int:
         "--no-sandbox",
         "--disable-dev-shm-usage",
         "--disable-gpu",
+        # The demo reads page controls from the AT-SPI tree; without this flag
+        # Chromium does not expose web contents in a private session bus.
+        "--force-renderer-accessibility",
         "--password-store=basic",
         "--no-first-run",
         "--no-default-browser-check",
