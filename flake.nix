@@ -53,6 +53,8 @@
         xauth = pkgs.xauth;
         xdpyinfo = pkgs.xdpyinfo;
         xprop = pkgs.xprop;
+        dbus = pkgs.dbus;
+        atspi = pkgs.at-spi2-core;
       };
 
       # One immutable store path: bin/ is a symlink farm of every tool the
@@ -69,10 +71,20 @@
         ln -s ${tools.xauth}/bin/xauth $out/bin/xauth
         ln -s ${tools.xdpyinfo}/bin/xdpyinfo $out/bin/xdpyinfo
         ln -s ${tools.xprop}/bin/xprop $out/bin/xprop
+        ln -s ${tools.dbus}/bin/dbus-daemon $out/bin/dbus-daemon
+        ln -s ${tools.dbus}/bin/dbus-send $out/bin/dbus-send
+        # at-spi-bus-launcher locates at-spi2-registryd relative to its own
+        # libexec directory, so wrap the store binary instead of symlinking it
+        # into the flat bin/ farm.
+        cat > $out/bin/at-spi-bus-launcher <<EOF
+        #!/bin/sh
+        exec ${tools.atspi}/libexec/at-spi-bus-launcher "\$@"
+        EOF
+        chmod +x $out/bin/at-spi-bus-launcher
         ln -s ${cua-driver-pkg}/bin/cua-driver $out/bin/cua-driver
         ln -s ${chromium} $out/bin/chrome
         cat > $out/env.json <<'EOF'
-        {"PATH_NOTE": "prepend $out/bin to PATH", "CUA_DRIVER_TELEMETRY": "0", "NO_AT_BRIDGE": "1"}
+        {"PATH_NOTE": "prepend $out/bin to PATH", "CUA_DRIVER_TELEMETRY": "0", "NO_AT_BRIDGE": "0"}
         EOF
       '';
     in

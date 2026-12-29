@@ -1,0 +1,56 @@
+## browser_prepare
+rc=0
+{
+  "status": "ok",
+  "action": "attached_existing_profile",
+  "target_id": "bt-8727bd0e-632c-42bc-892e-14bce3a7bf1d",
+  "tabs": [
+    {
+      "active": true,
+      "tab_id": "tab-66fb8e3d-3004-4ed1-8dfc-2e78656aeb8d",
+      "title": "Agent Native OS Test",
+      "url": "http://127.0.0.1:18775/index.html"
+    }
+  ]
+}
+
+## browser_cdp Runtime.evaluate (origin-scoped refusal)
+rc=1
+{
+  "result": null,
+  "refusal": {
+    "message": "Permission denied: the capability manifest cannot restrict this method to an approved origin"
+  },
+  "refused": true,
+  "stderr": "Permission denied: the capability manifest cannot restrict this method to an approved origin"
+}
+
+## browser_cdp Page.navigate outside origin
+rc=1
+{
+  "result": null,
+  "refusal": {
+    "message": "Permission denied: the live browser origin is outside the capability manifest"
+  },
+  "refused": true,
+  "stderr": "Permission denied: the live browser origin is outside the capability manifest"
+}
+
+## browser runtime click (tool outside manifest)
+rc=1
+Permission denied: tool 'click' is outside the capability manifest
+
+## desktop runtime browser_cdp (tool outside manifest)
+rc=1
+Permission denied: tool 'browser_cdp' is outside the capability manifest
+
+## controller allowlist bogus_tool (not dispatched)
+rc=1
+{
+  "refusal": {
+    "code": "tool_not_allowlisted",
+    "message": "tool 'bogus_tool' is not in the controller allowlist"
+  },
+  "status": "refused",
+  "refused": true
+}

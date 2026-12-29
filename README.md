@@ -37,7 +37,20 @@ primitives, and the evidence harness. What is still target work is listed in
 - **Evidence**: every demo run produces screenshots, an x11grab screen
   recording, and a `report.json`; the demo refuses to report `ok: true` when
   any capture is missing.
-- **Audit**: an append-only JSONL audit per session (not hash-chained).
+- **Hash-chained audit**: every session audit record carries `seq`,
+  `prev_hash`, and `hash`, and is mirrored to the controller-owned
+  `runtime/audit/audit.jsonl`; `audit verify` recomputes the chain and reports
+  the first broken record, and `audit tail` follows it.
+- **Bounded Cua runtimes**: the preferred path runs two v3 bounded daemons
+  (browser-only origin-scoped + desktop-only pid/window-scoped) on separate
+  sockets. A standard-mode daemon with `--grant existing-profile` is only an
+  audited fallback.
+- **Cgroup limits**: a delegated cgroup v2 child applies `pids.max`,
+  `memory.max`, and `cpu.max` to every session child; the path, controllers,
+  and applied limits are recorded in state and audit.
+- **Approval broker**: a controller-owned Unix-socket broker creates
+  single-use nonces, enforces TTL and replay checks, and optionally displays a
+  zenity prompt on the human `:0` session.
 
 ## Layout
 
@@ -73,8 +86,21 @@ if it is missing.
 ./bin/agentctl start
 ./bin/agentctl status
 ./bin/agentctl demo --out evidence/demo-session-98
+./bin/agentctl audit verify --session session-98
 ./bin/agentctl stop          # keep the session dir
 ./bin/agentctl destroy       # stop + delete the session dir
+```
+
+Approval requests need the controller running in the human session:
+
+```sh
+# human session (:0)
+./bin/agentctl approve ui --display :0
+# another terminal (agent side)
+./bin/agentctl approve request --action cua.call --detail "click Submit" --ttl 600
+# human terminal / UI
+./bin/agentctl approve list
+./bin/agentctl approve answer <nonce> --yes
 ```
 
 `scripts/run-demo.sh` does create/start/status/demo in one shot; override the
@@ -197,11 +223,18 @@ controller-owned tools intact. `agentctl status` reports the toolchain in use.
 | Xvfb `:98` (`tools/xvfb/bin/Xvfb`) | private display 1280x800x24, `-auth <session>/Xauthority -nolisten tcp` (no `-ac`) |
 | xfwm4 | window manager on the private display; Cua Driver's foreground input needs EWMH focus (`_NET_ACTIVE_WINDOW`), which a bare Xvfb does not provide |
 | `python3 -m http.server 18765` | serves `www/` on 127.0.0.1 only |
-| Chromium | fresh private `--user-data-dir`, CDP on 127.0.0.1:9225, minimal flags (`--no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run --no-default-browser-check`) |
-| Cua Driver `serve` | private socket `/tmp/agentctl-session-98.sock`, private HOME/XDG, `--permission-mode standard --grant existing-profile` |
+| private D-Bus `dbus-daemon` | socket `/tmp/agentctl-<session>-dbus.sock`; every child gets `DBUS_SESSION_BUS_ADDRESS` |
+| AT-SPI bus launcher | `at-spi-bus-launcher --launch-immediately` on the private bus; optional (degrades with `atspi_unavailable`) |
+| Chromium | fresh private `--user-data-dir`, CDP on 127.0.0.1:9225, minimal flags (`--no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run --no-default-browser-check --password-store=basic`) |
+| Cua Driver `serve` (browser) | bounded v3 manifest, socket `/tmp/agentctl-<session>-browser.sock`, browser tools only, origin-scoped |
+| Cua Driver `serve` (desktop) | bounded v3 manifest, socket `/tmp/agentctl-<session>.sock`, desktop tools only, pid/window-scoped |
 
 Environment for every child: `DISPLAY=:98`, `XAUTHORITY=<session>/Xauthority`,
-`HOME=<session>/home`, private `XDG_*`, `TMPDIR=/tmp`, `CUA_DRIVER_TELEMETRY=0`.
+`HOME=<session>/home`, private `XDG_*`, `DBUS_SESSION_BUS_ADDRESS` pointing at
+the private bus, `TMPDIR=/tmp/agentctl-<session>-tmp` (0700, removed on stop),
+`CUA_DRIVER_TELEMETRY=0`, and `NO_AT_BRIDGE` unset while the private AT-SPI bus
+is available. Every child pid is added to the session cgroup
+`agentctl-<session>` when a delegated cgroup v2 parent is writable.
 
 ## Demo path
 
@@ -210,11 +243,13 @@ Environment for every child: `DISPLAY=:98`, `XAUTHORITY=<session>/Xauthority`,
 3. `browser_prepare` with `strategy: {kind: existing_profile}`
 4. `get_browser_state` — bind window -> `target_id` + tab
 5. `browser_cdp Page.navigate` to `http://127.0.0.1:18765/index.html`
-6. `get_window_state` (screenshot -> click context), then `click` / `type_text` /
-   `click` in `delivery_mode: foreground` (real XTEST events)
-7. `browser_cdp Runtime.evaluate` — verify `#name` value and `#result` text
+6. `get_window_state` (screenshot -> AT-SPI element tokens), then token-based
+   `click` / `type_text` / `click` (coordinate fallback only if tokens are
+   unavailable in standard mode)
+7. verify `#name` and `#result` from the AT-SPI tree in bounded mode; in the
+   audited standard fallback only, `browser_cdp Runtime.evaluate` is used
 8. window + desktop screenshots, ffmpeg x11grab screen recording -> mp4
-9. `report.json` + `runtime/sessions/<id>/audit.jsonl`
+9. `report.json` + `runtime/sessions/<id>/audit.jsonl` + controller audit mirror
 
 The report is `ok: true` only if the browser steps verified **and** the four
 capture artifacts exist and are non-empty (`missing_evidence` lists anything
@@ -337,12 +372,12 @@ This prototype is the first two steps of the build order in the analysis:
 | Dedicated agent display (own Xvfb, Xauthority, Chromium profile, private bus) | **Implemented** — `agentctl create/start`; no `:0`, no host `XAUTHORITY`, no host session bus, no host `$HOME`. |
 | Separate Linux principal (two trust tiers) | **Implemented (hardened mode)** — `agentctl` account via `setpriv --reuid --regid --clear-groups --no-new-privs`; per-session ownership; traverse-only ACLs; one tier per nested host. |
 | Program environment under Nix (toolchain discovery, no interactive-shell PATH dependency) | **Implemented** — `flake.nix` toolchain published to `$STAGE_DIR/current` and prepended to session `PATH`. |
-| Semantic computer/browser actions + changed-state report | **Partially** — CUA driver `standard` mode with coordinate-based input and a `verify` step; no AT-SPI semantic controls (no accessibility tree: `NO_AT_BRIDGE=1`), no watch/serve. |
+| Semantic computer/browser actions + changed-state report | **Partially** — bounded CUA runtimes use AT-SPI element tokens on a private bus and verify the result from the accessibility tree; coordinate input remains only as a fallback. Watch/serve and a full changed-state report are not implemented. |
 | Hidden workspace, foreground lease, `ask`/`show`/`hide`/`borrow`/`point` | **Not implemented** — the agent display is fully separate; there is no borrowing protocol yet. |
 | Broker (`agentd`): registry, grants, policy, task ledger, per-task tokens | **Not implemented** — `agentctl` is the CLI/controller; there is no daemon, grant store, or per-task token. |
-| Trusted approval UI in the human session | **Not implemented**. |
-| cgroups, filesystem/network/device grants | **Not implemented**. |
-| Hash-chained audit | **Not implemented** — `audit.jsonl` is plain append-only JSONL. |
+| Trusted approval UI in the human session | **Implemented (same-UID prototype)** — controller-owned socket, ≥256-bit single-use nonce, TTL, replay rejection, optional zenity prompt on `:0`; the same-UID fallback cannot prevent a same-UID agent from connecting to the controller socket. |
+| cgroups, filesystem/network/device grants | **Partially** — cgroup v2 `pids.max`/`memory.max`/`cpu.max` with graceful fallback; browser origins are scoped by the bounded manifest. No general fs/net grant store, no device grants (this host has no `devices` controller), and no nftables/netns rules. |
+| Hash-chained audit | **Implemented** — per-session `seq`/`prev_hash`/`hash` chain, mirrored controller chain, `audit verify`/`audit tail`. |
 | Ownership-aware changes (Nix/apt/xfconf) | **Not implemented** — `agentctl` never edits system or user config. |
 | Roster, default agent, task panel, shared skills, usage surfaces | **Not implemented** — this is the product layer, out of P0 scope. |
 
@@ -356,7 +391,7 @@ This prototype is the first two steps of the build order in the analysis:
    private session bus, restricted home, separate browser profile. Success
    criterion: an agent can read and screenshot its own display but cannot
    touch the human desktop. *(This repository implements the display and the
-   principal; cgroups and restricted filesystem/network grants remain.)*
+   principal and cgroup limits; restricted filesystem/network grants remain.)*
 3. **Authority and action.** Trusted approval UI, per-agent and per-task
    grants, a revocable foreground lease, an append-only action ledger, then
    the Linux computer/browser contract: windows, controls,
@@ -372,44 +407,72 @@ This prototype is the first two steps of the build order in the analysis:
 
 ## Notes and limitations
 
-- **Not yet in the full model**: cgroups, filesystem, network, and device
-  grants, an approval UI, and a hash-chained audit. UID/GID separation *is*
-  implemented (service-account mode, verified: `checks.child_uids_ok` true and
-  every child pid reports the `agentctl` uid); the default mode is the
-  same-UID fallback. `agentctl` implements `create`, `start`, `status`, `stop`,
-  `destroy`, `list`, `demo`, `service-account-check`, `host create|list|show`,
-  and `toolchain show|build`; the broader `agentos` CLI in the spec is a
-  contract, not present here.
-- **Bounded manifest**: a v3 bounded capability manifest is generated at
-  `runtime/sessions/<id>/capability-manifest.json` and kept as a reviewed
-  artifact. The prototype daemon runs in **standard** mode with an explicit
-  `--grant existing-profile`, because (a) a bounded origin-scoped browser
-  manifest refuses desktop input tools (`click`, `type_text`,
-  `get_window_state`) and refuses `Runtime.evaluate`, and (b) the driver-owned
-  isolated browser launch cannot discover the nix-store Chromium (no
-  standard-path install). A separate bounded daemon with the artifact was
-  probed and denied unlisted tools (`evidence/bounded-denial.txt`). See
-  `spec/bounded-manifest.md` and `spec/SPEC.md` section 8.
+- **Not yet in the full model**: a general filesystem/network/device grant
+  store, per-task identities, and the broader `agentos` CLI. UID/GID
+  separation *is* implemented (service-account mode, verified:
+  `checks.child_uids_ok` true and every child pid reports the `agentctl` uid);
+  the default mode is the same-UID fallback. `agentctl` implements `create`,
+  `start`, `status`, `stop`, `destroy`, `list`, `demo`, `audit verify|tail`,
+  `approve request|list|answer|ui`, `service-account-check`,
+  `host create|list|show`, and `toolchain show|build`.
+- **Approval boundary (same-UID prototype)**: the controller socket is 0600
+  and checks `SO_PEERCRED`, and the nonce is ≥256 bits, single-use, TTL-bound,
+  and never returned by `approve request`. The `zenity` prompt path is intended
+  for the human `:0` session but was not opened on the human desktop during
+  validation; the CLI `list`/`answer` path was verified. A same-UID agent can
+  still connect to the controller socket and read controller files, so this is
+  not yet a human/agent security boundary; separate UIDs/socket groups are P1.
+- **Cgroups**: the controller creates a delegated cgroup v2 child and applies
+  `pids.max=1024`, `memory.max=4G`, `cpu.max=200000 100000` by default
+  (`AGENTCTL_CGROUP_PIDS_MAX`, `AGENTCTL_CGROUP_MEMORY_MAX`,
+  `AGENTCTL_CGROUP_CPU_MAX` override them). Missing controllers or an
+  unwritable ancestor degrade to `cgroup.enabled=false` with an audit record.
+  This host exposes only `cpu`, `memory`, and `pids` in the delegated slice;
+  there is no `devices` controller, so device grants are not enforceable here,
+  and there is no nftables/netns network policy. Browser origins are scoped by
+  the bounded manifest instead.
+- **Bounded manifest**: two v3 bounded capability manifests are generated at
+  `runtime/sessions/<id>/capability-manifest.json` (browser) and
+  `desktop-capability-manifest.json` (desktop), on separate sockets. The
+  browser runtime refuses `Runtime.evaluate` and out-of-origin navigation; the
+  desktop runtime refuses browser tools. The demo succeeds in bounded mode
+  using AT-SPI tokens and tree verification (`evidence/bounded-refusals.txt`).
+  The driver-owned isolated browser launch still cannot discover the Nix-store
+  Chromium, so the browser runtime attaches to the controller-launched private
+  profile. If AT-SPI or the window id is unavailable, or a bounded runtime
+  fails, the controller records `cua_bounded_failed` and falls back to a
+  standard daemon with `--grant existing-profile`; that fallback is never
+  silent. See `spec/bounded-manifest.md` and `spec/SPEC.md` section 8.
 - **CUA telemetry**: `CUA_DRIVER_TELEMETRY=0` is set for session children, and
   `cua-driver telemetry disable` was run for the private prototype homes
   (verified `Telemetry: disabled (source: persisted)`). The user-level
   `~/.cua-driver` installation itself still reports telemetry enabled.
 - **Chromium + TMPDIR**: Chrome 147 aborts (Trace/breakpoint trap) when TMPDIR
-  points inside the workspace; `/tmp` works. The controller sets `TMPDIR=/tmp`.
+  points inside the workspace. The controller sets
+  `TMPDIR=/tmp/agentctl-<session>-tmp` (0700, removed on stop), which is under
+  `/tmp` and was exercised by the bounded demo.
 - **Window-manager dependency**: without xfwm4, Cua Driver foreground input is
   refused with `foreground_unavailable: focus left the guarded window`.
-- **Click coordinates**: page CSS rects are offset from the window top by
-  `outerHeight - innerHeight` (browser chrome, 143 px here); the demo translates
-  page rects to window coordinates and passes a fresh screenshot context.
-- **Socket path**: Unix socket paths must be under `SUN_LEN`, so the CUA socket
-  is `/tmp/agentctl-<session>.sock` (the session dir path is too long).
-- **No AT-SPI accessibility tree** (`NO_AT_BRIDGE=1`), so `get_window_state`
-  returns no element tokens; input is coordinate-based.
+- **Click coordinates**: bounded mode prefers AT-SPI element tokens. The
+  coordinate fallback still accounts for the page-CSS-to-window offset
+  (`outerHeight - innerHeight`, 143 px here) and passes a fresh screenshot
+  context.
+- **Socket paths**: Unix socket paths must stay under `SUN_LEN`; the controller
+  uses `/tmp/agentctl-<session>.sock` (desktop CUA),
+  `/tmp/agentctl-<session>-browser.sock`, `/tmp/agentctl-<session>-dbus.sock`,
+  and `/tmp/agentctl-approval-<hash>.sock`.
+- **AT-SPI**: a private D-Bus and `at-spi-bus-launcher` are started per session;
+  `get_window_state` returns element tokens and the demo clicks/types by token.
+  AT-SPI is optional: if the launcher is unavailable the controller records
+  `atspi_unavailable`, leaves `NO_AT_BRIDGE=1` in child env, and uses the
+  audited standard-mode fallback.
 - **Evidence directory ownership**: the capture writers (`import`, `ffmpeg`,
   the CUA daemon) run as the service account, so `cmd_demo` chowns the evidence
-  dir to that account. A root-owned 0755 dir made every capture fail with
+  tree to that account. A root-owned 0755 dir made every capture fail with
   `EACCES` while the browser steps still reported `ok`; the `missing_evidence`
-  check now prevents that from passing silently.
+  check now prevents that from passing silently. The root-run evidence in
+  `evidence/demo-service-account/` predates the bounded/cgroup changes and
+  needs one root rerun of `scripts/run-hardened-demo.sh` for final verification.
 
 ## Evidence
 
@@ -418,14 +481,19 @@ MP4s). Run the demo to produce them; `evidence/*.txt` notes are kept:
 
 - `evidence/bounded-denial.txt` — bounded daemon status plus `Permission denied`
   for `health_report`, `click`, and `list_windows`.
+- `evidence/bounded-refusals.txt` — two-runtime bounded session: browser
+  `Runtime.evaluate` and out-of-origin `Page.navigate` refusals, wrong-runtime
+  tool refusals, and a controller allowlist refusal.
 - `evidence/service-account-preflight.txt` — provisioning check reports
   `MISSING`/`NEEDS_ROOT`; non-root `--apply`, `agentctl service-account-check`,
   and `create --service-account` exit 3; unprivileged `setpriv`/`runuser` probes
   fail with `Operation not permitted` / `may not be used by non-root users`.
 - `evidence/prototype-checks.txt` — prototype behaviour checks.
 
-A verified run produces `report.json` with `ok: true`, the CUA
-`browser_prepare`/`get_browser_state`/`Page.navigate` steps, foreground `click`
-and `type_text`, CDP verification of `{value: "Kira", result: "Hello Kira —
-verified via CDP"}`, screenshots, and a screen recording. The service-account
-run additionally has `service_account: "agentctl"` and `child_uids_ok: true`.
+A verified bounded run produces `report.json` with `ok: true`, the CUA
+`browser_prepare`/`get_browser_state`/`Page.navigate` steps, token-based
+`click`/`type_text`, AT-SPI verification of `{value: "Kira", result: "Hello
+Kira — verified via CDP"}`, screenshots, and a screen recording. A standard
+fallback run uses `Runtime.evaluate` for verification and records the fallback
+in state/audit. The service-account run additionally has
+`service_account: "agentctl"` and `child_uids_ok: true`.

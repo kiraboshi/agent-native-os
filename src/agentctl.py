@@ -26,15 +26,21 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import grp
+import hashlib
 import json
 import os
 import pwd
+import re
+import secrets
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -67,6 +73,8 @@ NEEDS_ROOT = 3
 STAGE_DIR = Path("/var/lib/agentctl-service")
 STAGE_BIN = STAGE_DIR / "bin"
 SERVICE_ACCOUNT = ""
+PROTECTED_SESSION_FILES = {"state.json", "audit.jsonl", "audit.jsonl.lock",
+                           "capability-manifest.json", "desktop-capability-manifest.json"}
 
 # --------------------------------------------------------------------------
 # nested hosts (spec §5.5)
@@ -102,6 +110,14 @@ def resolve_runtime_dir(root: Path, runtime_arg: str | None = None) -> Path:
         return Path(runtime_arg).expanduser().resolve()
     env_rt = _env_path("AGENTCTL_RUNTIME")
     return env_rt if env_rt else (root / "runtime")
+
+
+def assert_sun_len(path: Path) -> None:
+    """Unix socket paths must fit in sockaddr_un.sun_path (108 bytes incl NUL)."""
+    n = len(os.fsencode(str(path)))
+    if n >= 108:
+        raise SystemExit(
+            f"agentctl: socket path is {n} bytes, over the SUN_LEN limit of 107: {path}")
 
 
 def configure_host(root_arg: str | None = None, runtime_arg: str | None = None,
@@ -280,16 +296,207 @@ def preflight_service_account(name: str) -> tuple[int, int]:
 # audit log
 # --------------------------------------------------------------------------
 class Audit:
-    """Append-only JSONL audit trail for a session (or the controller)."""
+    """Append-only, hash-chained JSONL audit trail for a session.
 
-    def __init__(self, path: Path):
+    Each record carries:
+      seq       1-based record number
+      prev_hash sha256 of the previous record (GENESIS_HASH for seq 1)
+      hash      sha256 of canonical_json(record without "hash")
+
+    Records written before chaining was added (no seq/hash) are tolerated as a
+    legacy prefix: the first chained record binds to the content hash of the
+    last legacy record, and `verify_audit` reports how many legacy records
+    precede the chain.  Any unchained record after the chain starts is an
+    error.
+    """
+
+    def __init__(self, path: Path, mirror: Path | None = None,
+                 session: str | None = None):
         self.path = path
+        self.session = session
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock_path = path.with_name(path.name + ".lock")
+        self.chains = [path]
+        if mirror is not None and mirror != path:
+            mirror.parent.mkdir(parents=True, exist_ok=True)
+            self.chains.append(mirror)
 
-    def event(self, event: str, **fields: Any) -> None:
-        rec = {"ts": now_iso(), "event": event, **fields}
-        with open(self.path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, default=str, sort_keys=True) + "\n")
+    def event(self, event: str, actor: str | None = None, **fields: Any) -> None:
+        body: dict[str, Any] = {
+            "ts": now_iso(),
+            "event": event,
+            "action": event,
+            "actor": actor or (f"agent:{SERVICE_ACCOUNT}" if SERVICE_ACCOUNT else "controller"),
+            **fields,
+        }
+        if self.session:
+            body.setdefault("session", self.session)
+        # Each target (session log, host-scoped mirror) is an independent chain
+        # with its own seq/prev_hash, so the same event can be recorded in both.
+        for target in self.chains:
+            lock_path = target.with_name(target.name + ".lock")
+            with open(lock_path, "a", encoding="utf-8") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    last, count = _last_audit_record(target)
+                    if count and last is None:
+                        raise SystemExit(
+                            f"agentctl: audit tail is corrupt ({target}); refusing to append")
+                    if last is None:
+                        seq, prev = 1, GENESIS_HASH
+                    elif _is_chained(last):
+                        if last.get("hash") != _content_hash(last):
+                            raise SystemExit(
+                                f"agentctl: audit tail hash mismatch ({target}); refusing to append")
+                        seq, prev = int(last["seq"]) + 1, str(last["hash"])
+                    else:
+                        # legacy prefix: bind the chain to the last legacy record
+                        seq, prev = count + 1, _content_hash(last)
+                    rec: dict[str, Any] = dict(body)
+                    rec["seq"] = seq
+                    rec["prev_hash"] = prev
+                    rec["hash"] = _content_hash(rec)
+                    with open(target, "a", encoding="utf-8") as f:
+                        f.write(canonical_json(rec) + "\n")
+                        f.flush()
+                        os.fsync(f.fileno())
+                    with contextlib.suppress(OSError):
+                        os.chmod(target, 0o600)
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+GENESIS_HASH = "0" * 64
+
+
+def canonical_json(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, default=str)
+
+
+def _content_hash(rec: dict[str, Any]) -> str:
+    body = {k: v for k, v in rec.items() if k != "hash"}
+    return hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
+
+
+def _is_chained(rec: dict[str, Any]) -> bool:
+    return all(k in rec for k in ("seq", "prev_hash", "hash"))
+
+
+def _last_audit_record(path: Path) -> tuple[dict[str, Any] | None, int]:
+    """Return (last record, record count) for an append-only JSONL file."""
+    if not path.exists():
+        return None, 0
+    count = 0
+    last: dict[str, Any] | None = None
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            count += 1
+            try:
+                last = json.loads(line)
+            except json.JSONDecodeError:
+                last = None
+    return last, count
+
+
+def verify_audit(path: Path) -> dict[str, Any]:
+    """Verify an audit JSONL hash chain.  Reports the first broken record."""
+    out: dict[str, Any] = {
+        "path": str(path),
+        "ok": True,
+        "records": 0,
+        "legacy_records": 0,
+        "chained_records": 0,
+        "first_bad_seq": None,
+        "reason": None,
+        "last_hash": None,
+    }
+    if not path.exists():
+        out["ok"] = False
+        out["reason"] = "audit log does not exist"
+        return out
+    prev = GENESIS_HASH
+    chain_started = False
+    seq = 0
+    with open(path, "r", encoding="utf-8") as f:
+        for lineno, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            out["records"] += 1
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError as e:
+                out["ok"] = False
+                out["first_bad_seq"] = lineno
+                out["reason"] = f"line {lineno}: invalid JSON: {e}"
+                return out
+            if not isinstance(rec, dict):
+                out["ok"] = False
+                out["first_bad_seq"] = lineno
+                out["reason"] = f"line {lineno}: record is not a JSON object"
+                return out
+            if _is_chained(rec):
+                chain_started = True
+                if rec["prev_hash"] != prev:
+                    out["ok"] = False
+                    out["first_bad_seq"] = rec.get("seq", lineno)
+                    out["reason"] = (
+                        f"line {lineno}: prev_hash does not match previous record")
+                    return out
+                if rec["hash"] != _content_hash(rec):
+                    out["ok"] = False
+                    out["first_bad_seq"] = rec.get("seq", lineno)
+                    out["reason"] = f"line {lineno}: hash does not match record content"
+                    return out
+                # seq is the 1-based position in the file, so a chain that
+                # starts after a legacy prefix continues the same numbering.
+                expected_seq = out["records"]
+                if rec.get("seq") != expected_seq:
+                    out["ok"] = False
+                    out["first_bad_seq"] = rec.get("seq", lineno)
+                    out["reason"] = (
+                        f"line {lineno}: seq {rec.get('seq')} != expected {expected_seq}")
+                    return out
+                seq = rec["seq"]
+                out["chained_records"] += 1
+                prev = rec["hash"]
+                out["last_hash"] = rec["hash"]
+            else:
+                if chain_started:
+                    out["ok"] = False
+                    out["first_bad_seq"] = lineno
+                    out["reason"] = f"line {lineno}: unchained record after chain start"
+                    return out
+                out["legacy_records"] += 1
+                prev = _content_hash(rec)
+    if not chain_started:
+        out["ok"] = False
+        out["reason"] = "no hash-chained records"
+    return out
+
+
+def host_audit_path() -> Path:
+    """Host-scoped, controller-owned audit chain (spec §10 target location)."""
+    return RUNTIME_DIR / "audit" / "audit.jsonl"
+
+
+def controller_audit() -> Audit:
+    return Audit(host_audit_path())
+
+
+def archive_session_audit(sid: str, path: Path) -> Path | None:
+    """Preserve a session's audit log before its state dir is removed."""
+    if not path.exists():
+        return None
+    adir = RUNTIME_DIR / "audit" / "archive"
+    adir.mkdir(parents=True, exist_ok=True)
+    dest = adir / f"{sid}-{int(time.time() * 1000)}.jsonl"
+    shutil.copy2(path, dest)
+    return dest
 
 
 # --------------------------------------------------------------------------
@@ -300,7 +507,8 @@ class Session:
         self.id = sid
         self.data = data
         self.dir = SESSIONS_DIR / sid
-        self.audit = Audit(self.dir / "audit.jsonl")
+        self.audit = Audit(self.dir / "audit.jsonl", mirror=host_audit_path(),
+                           session=sid)
         self.service_account = service_account_setting(data.get("service_account"))
         self.host_id = data.get("host_id") or HOST_ID or None
         self._service_creds: tuple[int, int] | None = None
@@ -329,12 +537,73 @@ class Session:
         return Path("/tmp") / f"agentctl-{self.id}.sock"
 
     @property
+    def cua_browser_socket(self) -> Path:
+        return Path("/tmp") / f"agentctl-{self.id}-browser.sock"
+
+    @property
+    def tmp_dir(self) -> Path:
+        # Private, short-path temp dir: Chrome 147 aborts when TMPDIR points
+        # inside the workspace, so it lives under /tmp, but not bare /tmp.
+        return Path("/tmp") / f"agentctl-{self.id}-tmp"
+
+    def ensure_tmp_dir(self) -> Path:
+        d = self.tmp_dir
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+        if self.service_account:
+            uid, gid = self.service_creds()  # type: ignore[misc]
+            os.chown(d, uid, gid)
+        return d
+
+    @property
+    def cgroup_path(self) -> Path | None:
+        rec = self.data.get("cgroup") or {}
+        if rec.get("enabled") and rec.get("path"):
+            p = Path(rec["path"])
+            if p.is_dir():
+                return p
+        return None
+
+    def add_to_cgroup(self, pid: int) -> bool:
+        cg = self.cgroup_path
+        if cg is None:
+            return False
+        try:
+            (cg / "cgroup.procs").write_text(str(pid))
+            return True
+        except OSError as e:
+            log(f"warning: could not add pid {pid} to cgroup {cg}: {e}")
+            return False
+
+    @property
+    def dbus_socket(self) -> Path:
+        return Path("/tmp") / f"agentctl-{self.id}-dbus.sock"
+
+    @property
+    def dbus_pid_file(self) -> Path:
+        return self.logs_dir / "dbus.pid"
+
+    @property
+    def atspi_pid_file(self) -> Path:
+        return self.logs_dir / "atspi.pid"
+
+    @property
     def cua_pid_file(self) -> Path:
-        return self.dir / "cua.pid"
+        # The session root is controller-owned; the daemon's pid file lives
+        # in the account-owned logs directory.
+        return self.logs_dir / "cua.pid"
+
+    @property
+    def cua_browser_pid_file(self) -> Path:
+        return self.logs_dir / "cua-browser.pid"
 
     @property
     def manifest_path(self) -> Path:
         return self.dir / "capability-manifest.json"
+
+    @property
+    def desktop_manifest_path(self) -> Path:
+        return self.dir / "desktop-capability-manifest.json"
 
     @property
     def chrome_profile(self) -> Path:
@@ -357,9 +626,9 @@ class Session:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True))
-        if self.service_account:
-            uid, gid = self.service_creds()  # type: ignore[misc]
-            os.chown(tmp, uid, gid)
+        # Controller state is never handed to the session account: the agent
+        # must not be able to rewrite its own state or audit chain (T9).
+        os.chmod(tmp, 0o600)
         tmp.replace(self.state_path)
 
     def ensure_dir(self, path: Path, mode: int = 0o700) -> None:
@@ -371,14 +640,20 @@ class Session:
         if not self.service_account or not path.exists():
             return
         uid, gid = self.service_creds()  # type: ignore[misc]
-        os.chown(path, uid, gid)
-        if mode is not None:
-            os.chmod(path, mode)
+        # The session root stays controller-owned (0755) so the account can
+        # traverse it but cannot unlink state.json/audit.jsonl; only the
+        # writable subdirectories are handed to the account.
+        if path != self.dir:
+            os.chown(path, uid, gid)
+            if mode is not None:
+                os.chmod(path, mode)
         if path.is_dir():
             for root, dirs, files in os.walk(path):
                 for name in dirs:
                     os.chown(Path(root) / name, uid, gid)
                 for name in files:
+                    if name in PROTECTED_SESSION_FILES:
+                        continue
                     p = Path(root) / name
                     if not p.is_symlink():
                         os.chown(p, uid, gid)
@@ -401,14 +676,21 @@ class Session:
         e["DISPLAY"] = self.display
         e["XAUTHORITY"] = str(self.xauthority)
         e["HOME"] = str(self.home)
-        for k in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
-                  "XDG_RUNTIME_DIR"):
-            e[k] = str(self.home / ("." + k.lower().replace("xdg_", "").replace("_home", "")))
-        # NOTE: Chrome 147 on this host aborts with TMPDIR pointing inside the
-        # workspace (verified: /tmp works, workspace tmp dir -> Trace/breakpoint trap).
-        e["TMPDIR"] = "/tmp"
+        e["XDG_CONFIG_HOME"] = str(self.home / ".config")
+        e["XDG_CACHE_HOME"] = str(self.home / ".cache")
+        e["XDG_DATA_HOME"] = str(self.home / ".local" / "share")
+        e["XDG_STATE_HOME"] = str(self.home / ".local" / "state")
+        e["XDG_RUNTIME_DIR"] = str(self.home / ".runtime")
+        # A private session bus per session; the host bus is never inherited.
+        e["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={self.dbus_socket}"
+        # Chrome 147 aborts with TMPDIR pointing inside the workspace (verified:
+        # /tmp works, workspace tmp dir -> Trace/breakpoint trap).  Use a
+        # per-session private temp dir under /tmp, not bare shared /tmp.
+        e["TMPDIR"] = str(self.tmp_dir)
         e["CUA_DRIVER_TELEMETRY"] = "0"
-        e["NO_AT_BRIDGE"] = "1"
+        # A private AT-SPI bus (started below) provides semantic element tokens;
+        # without the toolchain's at-spi2-core the session falls back to pixels.
+        e["NO_AT_BRIDGE"] = "0" if self.data.get("atspi") else "1"
         # Nix flake toolchain (spec §5.4 environment block): the resolved
         # immutable store path is prepended to PATH at provision time.  The
         # agent never invokes nix; it only sees the read-only store.
@@ -459,16 +741,31 @@ class Session:
     def tool(self, name: str, fallback: Path) -> str:
         if self.service_account:
             return str(STAGE_BIN / name)
+        tc = self.toolchain()
+        if tc:
+            cand = Path(tc["bin"]) / name
+            if cand.exists():
+                return str(cand)
         return str(fallback)
 
-    def cua(self, *args: str, timeout: float = 60.0) -> subprocess.CompletedProcess:
+    def cua(self, *args: str, timeout: float = 60.0,
+            socket_path: Path | None = None) -> subprocess.CompletedProcess:
         """Invoke cua-driver against this session's private daemon socket."""
         cmd = self.child_cmd([self.tool("cua-driver", CUA_BIN), *args])
-        return run(cmd + ["--socket", str(self.cua_socket)], env=self.env(), timeout=timeout)
+        return run(cmd + ["--socket", str(socket_path or self.cua_socket)],
+                   env=self.env(), timeout=timeout)
 
     def cua_call(self, tool: str, args: dict[str, Any], timeout: float = 60.0,
                  screenshot_out: Path | None = None,
                  socket_path: Path | None = None) -> dict[str, Any]:
+        if tool not in ALLOWED_TOOLS:
+            refusal = {"code": "tool_not_allowlisted",
+                       "message": f"tool '{tool}' is not in the controller allowlist"}
+            self.audit.event("cua_tool_refused", tool=tool, reason=refusal["message"])
+            return {"refusal": refusal, "status": "refused", "refused": True, "_exit": 1}
+        if self.data.get("cua_mode") == "bounded" and socket_path is None:
+            socket_path = (self.cua_browser_socket if tool in BROWSER_TOOLS
+                           else self.cua_socket)
         cmd = self.child_cmd([self.tool("cua-driver", CUA_BIN), "call", tool, json.dumps(args)])
         if screenshot_out is not None:
             cmd += ["--screenshot-out-file", str(screenshot_out)]
@@ -485,6 +782,11 @@ class Session:
         res["_exit"] = p.returncode
         if p.stderr.strip():
             res["_stderr"] = p.stderr.strip()
+            if (p.returncode != 0 and not res.get("refusal")
+                    and ("Permission denied" in p.stderr
+                         or "outside the capability manifest" in p.stderr)):
+                res["refusal"] = {"message": p.stderr.strip()}
+                res["refused"] = True
         self.audit.event("cua_call", tool=tool, args=args, exit=p.returncode,
                          socket=str(sock), refused=bool(res.get("refusal")), status=res.get("status"))
         return res
@@ -493,22 +795,63 @@ class Session:
 # --------------------------------------------------------------------------
 # manifest
 # --------------------------------------------------------------------------
-def build_bounded_manifest(origin: str) -> dict[str, Any]:
-    """Best-effort bounded v3 capability manifest (kept as a reviewed artifact).
+def build_browser_manifest(origin: str, pid: int, window_id: int) -> dict[str, Any]:
+    """v3 origin-scoped browser runtime manifest.
 
-    The standard daemon used by this prototype does not consume it; `agentctl
-    bounded` starts a separate bounded daemon to demonstrate the restrictions.
+    The window/pid are named explicitly: a bounded daemon refuses resources
+    that are outside the manifest, and an empty list is not a wildcard.
     """
     return {
         "version": 3,
         "expires_after": "4h",
         "idle_timeout": "15m",
         "resources": {
-            "desktop": {"applications": [], "windows": [], "display": True},
+            "desktop": {"applications": [pid],
+                        "windows": [{"pid": pid, "window_id": window_id}],
+                        "display": False},
             "browser": {"profiles": [{"kind": "existing_profile"}], "origins": [origin]},
         },
         "allow": {"tools": list(BROWSER_TOOLS)},
     }
+
+
+def build_desktop_manifest(pid: int, window_id: int) -> dict[str, Any]:
+    """v3 desktop-only runtime manifest (no browser tools, no origins)."""
+    return {
+        "version": 3,
+        "expires_after": "4h",
+        "idle_timeout": "15m",
+        "resources": {
+            "desktop": {"applications": [pid],
+                        "windows": [{"pid": pid, "window_id": window_id}],
+                        "display": True},
+        },
+        "allow": {"tools": list(DESKTOP_TOOLS)},
+    }
+
+
+def find_window_id(s: Session, pid: int, timeout: float = 10.0) -> int | None:
+    """Resolve the X window id for a process via _NET_CLIENT_LIST + _NET_WM_PID."""
+    xprop = s.tool("xprop", Path(shutil.which("xprop") or "xprop"))
+
+    def probe() -> int | None:
+        r = run(s.child_cmd([xprop, "-display", s.display, "-root", "_NET_CLIENT_LIST"]),
+                env=s.env(), cwd=str(s.dir), timeout=5)
+        for hx in re.findall(r"0x[0-9a-fA-F]+", r.stdout):
+            p = run(s.child_cmd([xprop, "-display", s.display, "-id", hx, "_NET_WM_PID"]),
+                    env=s.env(), cwd=str(s.dir), timeout=5)
+            m = re.search(r"_NET_WM_PID\(CARDINAL\)\s*=\s*(\d+)", p.stdout)
+            if m and int(m.group(1)) == pid:
+                return int(hx, 16)
+        return None
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        wid = probe()
+        if wid is not None:
+            return wid
+        time.sleep(0.25)
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -575,6 +918,9 @@ def cmd_create(args: argparse.Namespace) -> int:
         raise SystemExit(f"agentctl: display :{display} already has a socket")
 
     if sdir.exists():
+        archived = archive_session_audit(sid, sdir / "audit.jsonl")
+        controller_audit().event("session_replaced", session=sid,
+                                 archived_audit=str(archived) if archived else None)
         shutil.rmtree(sdir)
     sdir.mkdir(parents=True, exist_ok=True)
 
@@ -606,9 +952,14 @@ def cmd_create(args: argparse.Namespace) -> int:
             env_block[k] = v
         data["environment"] = env_block
     s = Session(sid, data)
+    assert_sun_len(s.cua_socket)
+    assert_sun_len(s.cua_browser_socket)
     try:
         if service_account:
-            s.ensure_dir(sdir, 0o700)
+            # Session root is controller-owned and traversable, never writable
+            # by the account: state.json/audit.jsonl stay out of its reach.
+            sdir.mkdir(parents=True, exist_ok=True)
+            os.chmod(sdir, 0o755)
             s.ensure_dir(sdir / "home", 0o700)
             s.ensure_dir(sdir / "logs", 0o700)
             for sub in (".config", ".cache", ".local/share", ".local/state", ".state", ".runtime",
@@ -622,6 +973,7 @@ def cmd_create(args: argparse.Namespace) -> int:
                 (sdir / "home" / sub).mkdir(parents=True, exist_ok=True)
             os.chmod(sdir / "home" / "tmp", 0o700)
             os.chmod(sdir / "home" / ".runtime", 0o700)
+        s.ensure_tmp_dir()
         s.save()
         s.audit.event("session_created", id=sid, display=s.display, cdp_port=args.cdp_port,
                       http_port=args.http_port, service_account=service_account or None)
@@ -647,7 +999,7 @@ def cmd_create(args: argparse.Namespace) -> int:
 # start
 # --------------------------------------------------------------------------
 def _spawn(cmd: list[str], env: dict[str, str], logfile: Path,
-           cwd: Path = ROOT) -> subprocess.Popen:
+           cwd: Path = ROOT, cgroup: Path | None = None) -> subprocess.Popen:
     logfile.parent.mkdir(parents=True, exist_ok=True)
     f = open(logfile, "ab")
     try:
@@ -655,7 +1007,91 @@ def _spawn(cmd: list[str], env: dict[str, str], logfile: Path,
                              stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(cwd))
     finally:
         f.close()
+    if cgroup is not None:
+        try:
+            (cgroup / "cgroup.procs").write_text(str(p.pid))
+        except OSError as e:
+            log(f"warning: could not add pid {p.pid} to cgroup {cgroup}: {e}")
     return p
+
+
+def ensure_cgroup(s: Session) -> dict[str, Any]:
+    """Create a delegated cgroup v2 child and apply pids/memory/cpu limits.
+
+    The controller process usually lives in a leaf scope with processes, so the
+    walk starts at its parent (a delegated slice such as app.slice). Limits are
+    best-effort: a missing controller or unwritable ancestor degrades to a
+    recorded `cgroup.enabled=false` instead of breaking the session.
+    """
+    rec = s.data.get("cgroup") or {}
+    if rec.get("enabled") and rec.get("path") and Path(rec["path"]).is_dir():
+        return rec
+    try:
+        rel = Path("/proc/self/cgroup").read_text().strip().split("0::", 1)[1]
+        cur = Path("/sys/fs/cgroup") / rel.lstrip("/")
+    except Exception as e:  # noqa: BLE001
+        rec = {"enabled": False, "reason": f"cannot read /proc/self/cgroup: {e}"}
+        s.data["cgroup"] = rec
+        s.save()
+        s.audit.event("cgroup_unavailable", reason=rec["reason"])
+        return rec
+    defaults = {
+        "pids.max": os.environ.get("AGENTCTL_CGROUP_PIDS_MAX", "1024"),
+        "memory.max": os.environ.get("AGENTCTL_CGROUP_MEMORY_MAX", "4G"),
+        "cpu.max": os.environ.get("AGENTCTL_CGROUP_CPU_MAX", "200000 100000"),
+    }
+    root = Path("/sys/fs/cgroup")
+    parent = cur.parent
+    tried: list[str] = []
+    while True:
+        child = parent / f"agentctl-{s.id}"
+        try:
+            child.mkdir(exist_ok=True)
+        except OSError as e:
+            tried.append(f"{parent}: {e}")
+            if parent == root:
+                break
+            parent = parent.parent
+            continue
+        # Ask the parent to expose the controllers we need (ignored if already
+        # enabled or if the parent cannot change its subtree_control).
+        with contextlib.suppress(OSError):
+            current = (parent / "cgroup.subtree_control").read_text().split()
+            needed = [c for c in ("cpu", "memory", "pids") if c not in current]
+            if needed:
+                (parent / "cgroup.subtree_control").write_text(
+                    " ".join(f"+{c}" for c in needed))
+        controllers: list[str] = []
+        with contextlib.suppress(OSError):
+            controllers = (child / "cgroup.controllers").read_text().split()
+        limits: dict[str, Any] = {}
+        for fname, value in defaults.items():
+            controller = fname.split(".")[0]
+            if controller not in controllers:
+                limits[fname] = {"value": value, "applied": False,
+                                 "error": "controller not delegated"}
+                continue
+            try:
+                (child / fname).write_text(value)
+                limits[fname] = {"value": value, "applied": True}
+            except OSError as e:
+                limits[fname] = {"value": value, "applied": False, "error": str(e)}
+        rec = {"enabled": True, "path": str(child), "parent": str(parent),
+               "controllers": controllers, "limits": limits}
+        s.data["cgroup"] = rec
+        s.save()
+        s.audit.event("cgroup_created", path=str(child), parent=str(parent),
+                      controllers=controllers, limits=limits)
+        log(f"cgroup {child} controllers={','.join(controllers) or 'none'} "
+            f"limits={ {k: v['applied'] for k, v in limits.items()} }")
+        return rec
+    rec = {"enabled": False, "reason": "no writable delegated cgroup ancestor",
+           "tried": tried}
+    s.data["cgroup"] = rec
+    s.save()
+    s.audit.event("cgroup_unavailable", reason=rec["reason"], tried=tried)
+    log(f"warning: cgroup limits unavailable: {rec['reason']}")
+    return rec
 
 
 def start_xvfb(s: Session) -> int:
@@ -681,7 +1117,8 @@ def start_xvfb(s: Session) -> int:
 
     cmd = [s.tool("Xvfb", XVFB_BIN), s.display, "-screen", "0", f"{s.data['screen']}",
            "-auth", str(auth), "-nolisten", "tcp", "-noreset"]
-    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "xvfb.log", cwd=s.dir)
+    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "xvfb.log", cwd=s.dir,
+               cgroup=s.cgroup_path)
     x_sock = Path(f"/tmp/.X11-unix/X{s.data['display']}")
     ok = wait_for(lambda: x_sock.exists(), timeout=15, what="Xvfb socket")
     if not ok:
@@ -702,18 +1139,25 @@ def start_wm(s: Session) -> int | None:
     bare Xvfb. xfwm4 is available on this host; it runs inside the private
     display only (HOME/XDG point into the session dir).
     """
-    wm = s.tool("xfwm4", Path(shutil.which("xfwm4") or "xfwm4"))
-    if not wm:
-        log("warning: xfwm4 not found; foreground input may be refused on bare Xvfb")
-        return None
+    wm_override = os.environ.get("AGENTCTL_WM")
+    if wm_override is not None:
+        wm = wm_override
+    else:
+        wm = s.tool("xfwm4", Path(shutil.which("xfwm4") or ""))
+    if not wm or not (Path(wm).is_file() and os.access(wm, os.X_OK)):
+        raise SystemExit(
+            "agentctl: xfwm4 is required for EWMH focus and foreground input; "
+            "install it in the toolchain (flake.nix) or PATH")
     p = _spawn(s.child_cmd([wm, "--compositor=off", f"--display={s.display}"]), s.env(),
-               s.logs_dir / "wm.log", cwd=s.dir)
+               s.logs_dir / "wm.log", cwd=s.dir, cgroup=s.cgroup_path)
     xprop = s.tool("xprop", Path(shutil.which("xprop") or "xprop"))
     ok = wait_for(lambda: "ACTIVE_WINDOW" in run(
         s.child_cmd([xprop, "-display", s.display, "-root", "_NET_ACTIVE_WINDOW"]),
         env=s.env(), cwd=str(s.dir)).stdout, timeout=10)
     if not ok:
-        log("warning: window manager did not expose _NET_ACTIVE_WINDOW")
+        raise SystemExit(
+            "agentctl: window manager did not expose _NET_ACTIVE_WINDOW; "
+            "foreground input would be refused")
     s.data["pids"]["wm"] = p.pid
     s.save()
     s.audit.event("wm_started", pid=p.pid, wm=wm, display=s.display)
@@ -724,7 +1168,8 @@ def start_wm(s: Session) -> int | None:
 def start_http(s: Session) -> int:
     cmd = [s.child_python(), "-m", "http.server", str(s.data["http_port"]),
            "--bind", "127.0.0.1", "--directory", str(WWW_DIR)]
-    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "http.log", cwd=s.dir)
+    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "http.log", cwd=s.dir,
+               cgroup=s.cgroup_path)
     ok = wait_for(lambda: tcp_port_open("127.0.0.1", s.data["http_port"]), timeout=10)
     if not ok:
         raise SystemExit("agentctl: http server failed to start (see logs/http.log)")
@@ -732,6 +1177,79 @@ def start_http(s: Session) -> int:
     s.save()
     s.audit.event("http_started", pid=p.pid, port=s.data["http_port"], root=str(WWW_DIR))
     log(f"test http server on 127.0.0.1:{s.data['http_port']} pid={p.pid}")
+    return p.pid
+
+
+def start_dbus(s: Session) -> int:
+    """Start a private D-Bus session bus for this session."""
+    sock = s.dbus_socket
+    for f in (sock, sock.with_name(sock.name + ".lock")):
+        if f.exists():
+            with contextlib.suppress(OSError):
+                f.unlink()
+    dbus_daemon = s.tool("dbus-daemon", Path(shutil.which("dbus-daemon") or "dbus-daemon"))
+    # The Nix dbus-daemon compiles in /etc/dbus-1/session.conf, which this host
+    # does not have; point it at the config shipped next to the binary.
+    cfg = None
+    for cand in (Path(dbus_daemon).resolve().parent.parent / "share/dbus-1/session.conf",
+                 Path("/usr/share/dbus-1/session.conf"),
+                 Path("/etc/dbus-1/session.conf")):
+        if cand.exists():
+            cfg = str(cand)
+            break
+    cmd = [dbus_daemon, "--address", f"unix:path={sock}", "--nofork", "--nopidfile"]
+    if cfg:
+        cmd.insert(1, f"--config-file={cfg}")
+    else:
+        cmd.insert(1, "--session")
+    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "dbus.log", cwd=s.dir,
+               cgroup=s.cgroup_path)
+    if not wait_for(lambda: sock.exists(), timeout=10):
+        raise SystemExit("agentctl: private dbus-daemon failed to start (see logs/dbus.log)")
+    s.data["pids"]["dbus"] = p.pid
+    s.save()
+    s.audit.event("dbus_started", pid=p.pid, socket=str(sock))
+    log(f"private session bus pid={p.pid} socket={sock}")
+    return p.pid
+
+
+def start_atspi(s: Session) -> int:
+    """Start the AT-SPI bus launcher on the session's private D-Bus."""
+    launcher = s.tool("at-spi-bus-launcher",
+                      Path(shutil.which("at-spi-bus-launcher") or ""))
+    if not launcher or not (Path(launcher).is_file() and os.access(launcher, os.X_OK)):
+        s.data["atspi"] = False
+        s.save()
+        s.audit.event("atspi_unavailable", reason="at-spi-bus-launcher not found")
+        log("warning: at-spi-bus-launcher not found; semantic tree disabled "
+            "(add at-spi2-core to the toolchain and rebuild)")
+        return 0
+    p = _spawn(s.child_cmd([launcher, "--launch-immediately"]), s.env(),
+               s.logs_dir / "atspi.log", cwd=s.dir, cgroup=s.cgroup_path)
+    dbus_send = s.tool("dbus-send", Path(shutil.which("dbus-send") or "dbus-send"))
+
+    def bus_ready() -> bool:
+        r = run(s.child_cmd([
+            dbus_send, "--session", "--dest=org.freedesktop.DBus",
+            "--type=method_call", "--print-reply", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.NameHasOwner", "string:org.a11y.Bus"]),
+            env=s.env(), cwd=str(s.dir), timeout=5)
+        return "boolean true" in r.stdout.lower()
+
+    if not wait_for(bus_ready, timeout=15):
+        _terminate_group(p.pid, "atspi")
+        s.data["atspi"] = False
+        s.save()
+        s.audit.event("atspi_unavailable",
+                      reason="AT-SPI bus did not register on the private session bus")
+        log("warning: AT-SPI bus did not register; semantic tree disabled "
+            "(see logs/atspi.log)")
+        return 0
+    s.data["pids"]["atspi"] = p.pid
+    s.data["atspi"] = True
+    s.save()
+    s.audit.event("atspi_started", pid=p.pid, launcher=launcher)
+    log(f"AT-SPI bus launcher pid={p.pid}")
     return p.pid
 
 
@@ -749,14 +1267,18 @@ def start_chrome(s: Session) -> int:
         "--no-sandbox",
         "--disable-dev-shm-usage",
         "--disable-gpu",
+        "--password-store=basic",
         "--no-first-run",
         "--no-default-browser-check",
         f"--user-data-dir={profile}",
         f"--remote-debugging-port={s.data['cdp_port']}",
         "--remote-debugging-address=127.0.0.1",
-        "about:blank",
+        # Start on the session's own loopback test page so an origin-scoped
+        # bounded browser manifest has a live origin inside its allowlist.
+        f"http://127.0.0.1:{s.data['http_port']}/index.html",
     ]
-    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "chrome.log", cwd=s.dir)
+    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "chrome.log", cwd=s.dir,
+               cgroup=s.cgroup_path)
     ok = wait_for(lambda: tcp_port_open("127.0.0.1", s.data["cdp_port"]), timeout=25)
     if not ok:
         raise SystemExit("agentctl: Chrome CDP port did not open (see logs/chrome.log)")
@@ -774,23 +1296,119 @@ def start_chrome(s: Session) -> int:
     return p.pid
 
 
-def start_cua(s: Session) -> int:
-    """Start the Cua Driver daemon in standard mode with an existing-profile grant.
+def _start_bounded_daemon(s: Session, kind: str, sock: Path, pid_file: Path,
+                          manifest: Path, log_name: str) -> subprocess.Popen:
+    cmd = [
+        s.tool("cua-driver", CUA_BIN), "serve",
+        "--socket", str(sock),
+        "--pid-file", str(pid_file),
+        "--permission-mode", "bounded",
+        "--capability-manifest", str(manifest),
+        "--approve-capability-manifest",
+    ]
+    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / f"{log_name}.log", cwd=s.dir,
+               cgroup=s.cgroup_path)
+    if not wait_for(lambda: sock.exists(), timeout=15):
+        tail = ""
+        log_path = s.logs_dir / f"{log_name}.log"
+        if log_path.exists():
+            tail = log_path.read_text(errors="replace")[-600:]
+        _terminate_group(p.pid, kind)
+        raise RuntimeError(f"{kind} bounded daemon failed: {tail.strip()}")
+    return p
 
-    The daemon is bound to this session's private socket and runs with the
-    session's private HOME/DISPLAY. `--grant existing-profile` lets the driver
-    attach to the session's own Chromium (a private user-data-dir launched by
-    this controller), which is the known-good attach path on this host.
+
+def start_cua(s: Session) -> int:
+    """Start the Cua Driver runtimes.
+
+    Preferred: two bounded v3 runtimes (browser-only origin-scoped + desktop
+    input) on separate sockets, with the Chrome pid/window named explicitly.
+    Fallback: one standard daemon with `--grant existing-profile`; that path is
+    recorded in the audit so the weaker mode is never silent.
     """
     origin = f"http://127.0.0.1:{s.data['http_port']}"
-    s.manifest_path.write_text(json.dumps(build_bounded_manifest(origin), indent=2))
-    if s.service_account:
-        uid, gid = s.service_creds()  # type: ignore[misc]
-        os.chown(s.manifest_path, uid, gid)
-    for f in (s.cua_socket, s.cua_socket.with_name(s.cua_socket.name + ".lock")):
-        if f.exists():
-            with contextlib.suppress(OSError):
-                f.unlink()
+    chrome_pid = s.data.get("pids", {}).get("chrome")
+    window_id = find_window_id(s, int(chrome_pid)) if pid_alive(chrome_pid) else None
+    if window_id is not None:
+        s.manifest_path.write_text(json.dumps(
+            build_browser_manifest(origin, int(chrome_pid), window_id), indent=2))
+        s.desktop_manifest_path.write_text(json.dumps(
+            build_desktop_manifest(int(chrome_pid), window_id), indent=2))
+        os.chmod(s.manifest_path, 0o644)
+        os.chmod(s.desktop_manifest_path, 0o644)
+
+    for sock in (s.cua_socket, s.cua_browser_socket):
+        for f in (sock, sock.with_name(sock.name + ".lock")):
+            if f.exists():
+                with contextlib.suppress(OSError):
+                    f.unlink()
+    # Telemetry is disabled persistently in this session's private HOME (the
+    # env var alone is belt-and-braces) and the effective state is verified.
+    run(s.child_cmd([s.tool("cua-driver", CUA_BIN), "telemetry", "disable"]),
+        env=s.env(), cwd=str(s.dir))
+    tel = run(s.child_cmd([s.tool("cua-driver", CUA_BIN), "telemetry", "status"]),
+              env=s.env(), cwd=str(s.dir))
+    telemetry_status = (tel.stdout + tel.stderr).strip()
+    if "disabled" not in telemetry_status.lower():
+        raise SystemExit(f"agentctl: could not disable CUA telemetry: {telemetry_status}")
+
+    bounded_reason = None
+    if window_id is None:
+        bounded_reason = "chrome window id not found"
+    elif not s.data.get("atspi"):
+        # Without AT-SPI the demo verifies via CDP Runtime.evaluate, which an
+        # origin-scoped bounded browser manifest correctly refuses.
+        bounded_reason = "AT-SPI unavailable (bounded browser forbids Runtime.evaluate)"
+    if bounded_reason is None:
+        procs: list[subprocess.Popen] = []
+        try:
+            p_desktop = _start_bounded_daemon(
+                s, "desktop", s.cua_socket, s.cua_pid_file,
+                s.desktop_manifest_path, "cua")
+            procs.append(p_desktop)
+            p_browser = _start_bounded_daemon(
+                s, "browser", s.cua_browser_socket, s.cua_browser_pid_file,
+                s.manifest_path, "cua-browser")
+            procs.append(p_browser)
+            st_d = s.cua("status")
+            st_b = s.cua("status", socket_path=s.cua_browser_socket)
+            if st_d.returncode != 0 or st_b.returncode != 0:
+                raise RuntimeError(f"bounded daemon status failed: "
+                                   f"desktop={st_d.returncode} browser={st_b.returncode}")
+        except Exception as e:  # noqa: BLE001
+            bounded_reason = str(e)
+            for p in procs:
+                _terminate_group(p.pid, "bounded")
+            for sock in (s.cua_socket, s.cua_browser_socket):
+                with contextlib.suppress(OSError):
+                    sock.unlink()
+        else:
+            s.data["pids"]["cua"] = p_desktop.pid
+            s.data["pids"]["cua_browser"] = p_browser.pid
+            s.data["cua_mode"] = "bounded"
+            s.data["cua_window_id"] = window_id
+            s.save()
+            s.audit.event(
+                "cua_started", pid=p_desktop.pid, browser_pid=p_browser.pid,
+                socket=str(s.cua_socket), browser_socket=str(s.cua_browser_socket),
+                permission_mode="bounded", window_id=window_id,
+                browser_manifest=str(s.manifest_path),
+                desktop_manifest=str(s.desktop_manifest_path),
+                telemetry_disabled=True, telemetry_status=telemetry_status)
+            log(f"Cua Driver bounded runtimes: desktop pid={p_desktop.pid} "
+                f"socket={s.cua_socket}, browser pid={p_browser.pid} "
+                f"socket={s.cua_browser_socket}")
+            return p_desktop.pid
+
+    # Standard fallback (recorded, never silent).
+    s.audit.event("cua_bounded_failed", reason=bounded_reason)
+    log(f"warning: bounded CUA runtimes unavailable ({bounded_reason}); "
+        "falling back to standard mode + existing-profile grant")
+    for sock in (s.cua_socket, s.cua_browser_socket):
+        for f in (sock, sock.with_name(sock.name + ".lock")):
+            if f.exists():
+                with contextlib.suppress(OSError):
+                    f.unlink()
     cmd = [
         s.tool("cua-driver", CUA_BIN), "serve",
         "--socket", str(s.cua_socket),
@@ -798,7 +1416,8 @@ def start_cua(s: Session) -> int:
         "--permission-mode", "standard",
         "--grant", "existing-profile",
     ]
-    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "cua.log", cwd=s.dir)
+    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "cua.log", cwd=s.dir,
+               cgroup=s.cgroup_path)
     ok = wait_for(lambda: s.cua_socket.exists(), timeout=15)
     if not ok:
         raise SystemExit("agentctl: Cua Driver daemon socket did not appear (see logs/cua.log)")
@@ -806,16 +1425,21 @@ def start_cua(s: Session) -> int:
     if st.returncode != 0:
         raise SystemExit(f"agentctl: Cua Driver status failed: {st.stdout} {st.stderr}")
     s.data["pids"]["cua"] = p.pid
+    s.data.pop("cua_browser", None)
+    s.data["cua_mode"] = "standard"
     s.save()
     s.audit.event("cua_started", pid=p.pid, socket=str(s.cua_socket),
                   permission_mode="standard", grant="existing-profile",
-                  bounded_manifest_artifact=str(s.manifest_path))
+                  bounded_manifest_artifact=str(s.manifest_path),
+                  telemetry_disabled=True, telemetry_status=telemetry_status)
     log(f"Cua Driver daemon (standard + existing-profile grant) pid={p.pid} socket={s.cua_socket}")
     return p.pid
 
 
 def cmd_start(args: argparse.Namespace) -> int:
     s = find_session(args.session)
+    assert_sun_len(s.cua_socket)
+    assert_sun_len(s.cua_browser_socket)
     if s.service_account:
         try:
             s.service_creds()  # NEEDS_ROOT gate before marking the session starting
@@ -823,9 +1447,18 @@ def cmd_start(args: argparse.Namespace) -> int:
             print(str(e), file=sys.stderr)
             return NEEDS_ROOT if "NEEDS_ROOT" in str(e) else 1
         s.chown_tree(s.dir)
+    s.ensure_tmp_dir()
+    ensure_cgroup(s)
+    for _pid in s.data.get("pids", {}).values():
+        if pid_alive(_pid):
+            s.add_to_cgroup(_pid)
+    required = ["xvfb", "wm", "http", "dbus", "chrome", "cua"]
+    if s.data.get("atspi"):
+        required.append("atspi")
+    if s.data.get("cua_mode") == "bounded":
+        required.append("cua_browser")
     if s.data.get("status") == "running" and all(
-            pid_alive(s.data.get("pids", {}).get(k))
-            for k in ("xvfb", "wm", "http", "chrome", "cua")):
+            pid_alive(s.data.get("pids", {}).get(k)) for k in required):
         log(f"session {s.id} already running")
         return 0
     # idempotent restart: keep healthy processes, only (re)start the missing ones
@@ -833,6 +1466,10 @@ def cmd_start(args: argparse.Namespace) -> int:
     s.save()
     try:
         pids = s.data.setdefault("pids", {})
+        if not pid_alive(pids.get("dbus")):
+            start_dbus(s)
+        else:
+            log(f"private session bus already running pid={pids['dbus']}")
         x_sock = Path(f"/tmp/.X11-unix/X{s.data['display']}")
         if not (pid_alive(pids.get("xvfb")) and x_sock.exists()):
             # stale lock/socket from a previous run would make Xvfb refuse the display
@@ -851,14 +1488,20 @@ def cmd_start(args: argparse.Namespace) -> int:
             start_http(s)
         else:
             log(f"http already running pid={pids['http']}")
+        if not pid_alive(pids.get("atspi")):
+            start_atspi(s)
+        else:
+            log(f"AT-SPI bus already running pid={pids['atspi']}")
         if not pid_alive(pids.get("chrome")):
             start_chrome(s)
         else:
             log(f"chrome already running pid={pids['chrome']}")
-        if not pid_alive(pids.get("cua")):
+        cua_ready = pid_alive(pids.get("cua")) and (
+            s.data.get("cua_mode") != "bounded" or pid_alive(pids.get("cua_browser")))
+        if not cua_ready:
             start_cua(s)
         else:
-            log("Cua Driver daemon already running")
+            log("Cua Driver runtime(s) already running")
         # wait until the chrome window shows up on the private display
         def chrome_window() -> bool:
             r = s.cua_call("list_windows", {}, timeout=30)
@@ -900,9 +1543,12 @@ def cmd_status(args: argparse.Namespace) -> int:
             "xauthority": str(s.xauthority),
             "chrome_profile": str(s.chrome_profile),
             "cua_socket": str(s.cua_socket),
+            "cua_browser_socket": str(s.cua_browser_socket),
             "audit": str(s.audit.path),
             "manifest": str(s.manifest_path),
+            "desktop_manifest": str(s.desktop_manifest_path),
         },
+        "cua_mode": s.data.get("cua_mode", "standard"),
         "pids": {},
         "checks": {},
     }
@@ -914,6 +1560,18 @@ def cmd_status(args: argparse.Namespace) -> int:
             except OSError:
                 pass
         out["pids"][name] = rec
+    out["cgroup"] = s.data.get("cgroup")
+    cg = s.cgroup_path
+    if cg is not None:
+        with contextlib.suppress(OSError):
+            out["checks"]["cgroup_members"] = len(
+                (cg / "cgroup.procs").read_text().split())
+        with contextlib.suppress(OSError):
+            out["checks"]["cgroup_pids_current"] = (
+                cg / "pids.current").read_text().strip()
+        with contextlib.suppress(OSError):
+            out["checks"]["cgroup_memory_current"] = (
+                cg / "memory.current").read_text().strip()
     if s.service_account:
         try:
             out["checks"]["service_account_uid"] = s.service_creds()[0]  # type: ignore[index]
@@ -930,6 +1588,25 @@ def cmd_status(args: argparse.Namespace) -> int:
     out["checks"]["cdp_port"] = tcp_port_open("127.0.0.1", s.data["cdp_port"])
     out["checks"]["http_port"] = tcp_port_open("127.0.0.1", s.data["http_port"])
     out["checks"]["cua_socket"] = s.cua_socket.exists()
+    out["checks"]["cua_browser_socket"] = s.cua_browser_socket.exists()
+    out["checks"]["dbus_socket"] = s.dbus_socket.exists()
+    try:
+        r = run(s.child_cmd([
+            s.tool("dbus-send", Path(shutil.which("dbus-send") or "dbus-send")),
+            "--session", "--dest=org.freedesktop.DBus", "--type=method_call",
+            "--print-reply", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.NameHasOwner", "string:org.a11y.Bus"]),
+            env=s.env(), cwd=str(s.dir), timeout=5)
+        out["checks"]["atspi_bus"] = "boolean true" in r.stdout.lower()
+    except Exception:  # noqa: BLE001
+        out["checks"]["atspi_bus"] = False
+    try:
+        xp = run(s.child_cmd([s.tool("xprop", Path(shutil.which("xprop") or "xprop")),
+                              "-display", s.display, "-root", "_NET_ACTIVE_WINDOW"]),
+                 env=s.env(), cwd=str(s.dir))
+        out["checks"]["foreground_input"] = "ACTIVE_WINDOW" in xp.stdout
+    except Exception:  # noqa: BLE001
+        out["checks"]["foreground_input"] = False
     if out["checks"]["cdp_port"]:
         try:
             out["checks"]["cdp_version"] = http_get_json(
@@ -939,6 +1616,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     if s.cua_socket.exists():
         st = s.cua("status")
         out["checks"]["cua_status"] = st.stdout.strip().splitlines()[:14]
+    if s.cua_browser_socket.exists():
+        stb = s.cua("status", socket_path=s.cua_browser_socket)
+        out["checks"]["cua_browser_status"] = stb.stdout.strip().splitlines()[:14]
     print(json.dumps(out, indent=2, default=str))
     return 0
 
@@ -970,21 +1650,35 @@ def _terminate_group(pid: int | None, name: str, timeout: float = 8.0) -> bool:
 
 def cmd_stop(args: argparse.Namespace) -> int:
     s = find_session(args.session)
-    if s.cua_socket.exists():
-        try:
-            s.cua("stop", timeout=10)
-        except Exception:
-            pass
+    for sock in (s.cua_socket, s.cua_browser_socket):
+        if sock.exists():
+            try:
+                s.cua("stop", timeout=10, socket_path=sock)
+            except Exception:
+                pass
     foreign: list[str] = []
-    for name in ("cua", "chrome", "wm", "http", "xvfb"):
+    for name in ("cua_browser", "cua", "chrome", "wm", "http", "atspi", "dbus", "xvfb"):
         pid = s.data.get("pids", {}).get(name)
         if not _terminate_group(pid, name) and pid_alive(pid):
             foreign.append(f"{name}:{pid}")
     # clean stale socket files
-    for f in (s.cua_socket, s.cua_socket.with_name(s.cua_socket.name + ".lock")):
+    for f in (s.cua_socket, s.cua_socket.with_name(s.cua_socket.name + ".lock"),
+              s.cua_browser_socket, s.cua_browser_socket.with_name(s.cua_browser_socket.name + ".lock"),
+              s.dbus_socket, s.dbus_socket.with_name(s.dbus_socket.name + ".lock")):
         if f.exists():
             with contextlib.suppress(OSError):
                 f.unlink()
+    shutil.rmtree(s.tmp_dir, ignore_errors=True)
+    cg = s.cgroup_path
+    if cg is not None:
+        try:
+            cg.rmdir()
+            s.audit.event("cgroup_removed", path=str(cg))
+            s.data["cgroup"] = {"enabled": False, "reason": "removed on stop",
+                                "path": str(cg)}
+        except OSError as e:
+            log(f"warning: could not remove cgroup {cg}: {e}")
+            s.audit.event("cgroup_remove_failed", path=str(cg), error=str(e))
     s.data["status"] = "stopped"
     s.data["stopped_at"] = now_iso()
     s.save()
@@ -1001,6 +1695,9 @@ def cmd_destroy(args: argparse.Namespace) -> int:
     s = find_session(args.session)
     cmd_stop(args)
     sid = s.id
+    archived = archive_session_audit(sid, s.audit.path)
+    controller_audit().event("session_destroyed", session=sid,
+                             archived_audit=str(archived) if archived else None)
     shutil.rmtree(s.dir, ignore_errors=True)
     log(f"session {sid} destroyed")
     return 0
@@ -1011,6 +1708,43 @@ def cmd_list(args: argparse.Namespace) -> int:
         alive = {k: pid_alive(v) for k, v in s.data.get("pids", {}).items()}
         print(f"{s.id}\tstatus={s.data.get('status')}\tdisplay={s.display}\t"
               f"cdp={s.data.get('cdp_port')}\tprocs={alive}")
+    return 0
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    """Verify or tail a session's hash-chained audit log."""
+    if args.action == "verify":
+        if args.all or args.central:
+            results = []
+            if args.all:
+                results.extend(verify_audit(s.audit.path) for s in all_sessions())
+            results.append(verify_audit(host_audit_path()))
+            print(json.dumps({"results": results,
+                              "ok": all(r["ok"] for r in results)},
+                             indent=2, default=str))
+            return 0 if all(r["ok"] for r in results) else 1
+        s = find_session(args.session)
+        res = verify_audit(s.audit.path)
+        print(json.dumps(res, indent=2, default=str))
+        return 0 if res["ok"] else 1
+    # tail
+    path = host_audit_path() if args.central else find_session(args.session).audit.path
+    if not path.exists():
+        return 0
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if args.agent:
+        keep = []
+        for line in lines:
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if args.agent in (str(rec.get("agent_id", "")), str(rec.get("actor", ""))):
+                keep.append(line)
+        lines = keep
+    n = args.n if args.n is not None else 20
+    for line in lines[-n:]:
+        print(line)
     return 0
 
 
@@ -1197,6 +1931,382 @@ def _shot_png(s: Session, out: Path) -> Path | None:
     return out
 
 
+def window_point(g: dict[str, Any], key: str) -> tuple[float, float]:
+    """Translate a page CSS point to window pixels (chromium chrome + DPR)."""
+    dpr = float(g.get("dpr") or 1)
+    off = float(g.get("offset") or 0)
+    pt = g.get(key) or {}
+    return (float(pt.get("x", 0)) * dpr, (float(pt.get("y", 0)) + off) * dpr)
+
+
+def tree_token(tree: str, snapshot: str | None, role: str, name: str) -> str | None:
+    """Find `<snapshot_id>:<row>` for a role+name in a CUA AT-SPI tree."""
+    if not snapshot:
+        return None
+    pat = re.compile(r"\[(\d+)\].*?" + re.escape(role) + r' "' + re.escape(name) + '"')
+    for line in tree.splitlines():
+        m = pat.search(line)
+        if m:
+            return f"{snapshot}:{m.group(1)}"
+    return None
+
+
+def tree_bounds(tree: str, role: str, name: str) -> tuple[float, float] | None:
+    """Return the AT-SPI-reported center (window coords) for a role+name."""
+    pat = re.compile(r"\[(\d+)\].*?" + re.escape(role) + r' "' + re.escape(name)
+                     + r'".*?@\((\d+),(\d+)\)')
+    for line in tree.splitlines():
+        m = pat.search(line)
+        if m:
+            return float(m.group(2)), float(m.group(3))
+    return None
+
+
+# --------------------------------------------------------------------------
+# approval broker (spec §9)
+# --------------------------------------------------------------------------
+APPROVAL_TTL_DEFAULT = 600
+APPROVAL_TTL_MAX = 3600
+
+
+def approval_state_dir() -> Path:
+    return RUNTIME_DIR / "controller" / "approvals"
+
+
+def approval_socket() -> Path:
+    # Unix socket paths must stay under SUN_LEN; keep it short and keyed to
+    # this runtime directory so multiple roots/hosts do not collide.
+    digest = hashlib.sha256(str(RUNTIME_DIR).encode()).hexdigest()[:16]
+    return Path("/tmp") / f"agentctl-approval-{digest}.sock"
+
+
+def _approval_norm_display(display: str | int | None) -> str:
+    d = str(display if display is not None else ":0").strip()
+    if not d.startswith(":"):
+        d = ":" + d
+    return d.split(".", 1)[0]
+
+
+def _approval_state_path(rid: str) -> Path:
+    return approval_state_dir() / f"{rid}.json"
+
+
+def _approval_write_state(req: dict[str, Any]) -> None:
+    d = approval_state_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    path = _approval_state_path(req["id"])
+    tmp = path.with_name(path.name + ".tmp")
+    payload = {k: v for k, v in req.items() if k not in ("event", "nonce")}
+    tmp.write_text(json.dumps(payload, indent=2, default=str))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+class ApprovalServer:
+    """Controller-owned approval state; clients only speak the socket."""
+
+    def __init__(self, display: str, use_gui: bool):
+        self.display = display
+        self.use_gui = use_gui
+        self.pending: dict[str, dict[str, Any]] = {}
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.shown: set[str] = set()
+        self.gui_warned = False
+
+    def _audit(self, event: str, **fields: Any) -> None:
+        controller_audit().event(event, **fields)
+
+    def _expire_locked(self, req: dict[str, Any]) -> None:
+        if req.get("status") != "pending":
+            return
+        req["status"] = "expired"
+        req["answered_at"] = now_iso()
+        req["nonce"] = None
+        _approval_write_state(req)
+        self._audit("approval.expired", id=req["id"], action=req["action"],
+                    nonce_sha256=req["nonce_sha256"])
+        req["event"].set()
+
+    def _expire_stale_files(self) -> None:
+        d = approval_state_dir()
+        if not d.is_dir():
+            return
+        for path in sorted(d.glob("ap-*.json")):
+            try:
+                rec = json.loads(path.read_text())
+            except Exception:  # noqa: BLE001
+                continue
+            if rec.get("status") == "pending":
+                rec["status"] = "expired"
+                rec["answered_at"] = now_iso()
+                rec["nonce"] = None
+                rec["expired_reason"] = "controller restarted"
+                _approval_write_state(rec)
+                self._audit("approval.expired", id=rec.get("id"),
+                            action=rec.get("action"),
+                            nonce_sha256=rec.get("nonce_sha256"),
+                            reason="controller restarted")
+
+    def _new_request(self, msg: dict[str, Any]) -> dict[str, Any]:
+        action = str(msg.get("action") or "").strip()
+        detail = str(msg.get("detail") or "").strip()
+        if not action or not detail:
+            return {"ok": False, "error": "action and detail are required"}
+        try:
+            ttl = int(msg.get("ttl") or APPROVAL_TTL_DEFAULT)
+        except (TypeError, ValueError):
+            ttl = APPROVAL_TTL_DEFAULT
+        ttl = max(1, min(ttl, APPROVAL_TTL_MAX))
+        rid = "ap-" + secrets.token_hex(8)
+        nonce = secrets.token_hex(32)
+        expires_at = time.time() + ttl
+        req: dict[str, Any] = {
+            "id": rid,
+            "nonce": nonce,
+            "nonce_sha256": hashlib.sha256(nonce.encode()).hexdigest(),
+            "action": action,
+            "detail": detail,
+            "agent": str(msg.get("agent") or "agent"),
+            "session": msg.get("session"),
+            "created_at": now_iso(),
+            "expires_at": expires_at,
+            "expires_at_iso": time.strftime("%Y-%m-%dT%H:%M:%S%z",
+                                             time.localtime(expires_at)),
+            "status": "pending",
+            "event": threading.Event(),
+        }
+        with self.lock:
+            self.pending[rid] = req
+        _approval_write_state(req)
+        self._audit("approval.request", id=rid, action=action, detail=detail,
+                    agent=req["agent"], session=req["session"],
+                    nonce_sha256=req["nonce_sha256"], expires_at=req["expires_at_iso"])
+        req["event"].wait(timeout=ttl)
+        with self.lock:
+            if req["status"] == "pending":
+                self._expire_locked(req)
+            resp = {"ok": True, "id": rid, "status": req["status"],
+                    "action": action, "detail": detail}
+            self.pending.pop(rid, None)
+        return resp
+
+    def _list(self) -> dict[str, Any]:
+        now = time.time()
+        out: list[dict[str, Any]] = []
+        with self.lock:
+            for req in list(self.pending.values()):
+                if req["status"] != "pending":
+                    continue
+                if req["expires_at"] <= now:
+                    self._expire_locked(req)
+                    continue
+                out.append({"id": req["id"], "nonce": req["nonce"],
+                            "action": req["action"], "detail": req["detail"],
+                            "agent": req["agent"], "session": req["session"],
+                            "created_at": req["created_at"],
+                            "expires_in": round(req["expires_at"] - now, 1)})
+        return {"ok": True, "pending": out}
+
+    def _resolve(self, nonce: str, decision: str, answerer: str) -> dict[str, Any]:
+        if decision not in ("approved", "denied"):
+            return {"ok": False, "error": "decision must be approved or denied"}
+        with self.lock:
+            for req in self.pending.values():
+                if (req.get("status") == "pending" and req.get("nonce")
+                        and secrets.compare_digest(req["nonce"], str(nonce))):
+                    if req["expires_at"] <= time.time():
+                        self._expire_locked(req)
+                        return {"ok": False, "error": "approval request expired"}
+                    req["status"] = decision
+                    req["answered_at"] = now_iso()
+                    req["answered_by"] = answerer
+                    req["nonce"] = None
+                    _approval_write_state(req)
+                    self._audit("approval.answer", id=req["id"],
+                                action=req["action"], decision=decision,
+                                answered_by=answerer,
+                                nonce_sha256=req["nonce_sha256"])
+                    req["event"].set()
+                    return {"ok": True, "id": req["id"], "status": decision}
+        return {"ok": False, "error": "invalid or already-used nonce"}
+
+    def _handle(self, conn: socket.socket) -> None:
+        try:
+            creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                    struct.calcsize("3i"))
+            _pid, uid, _gid = struct.unpack("3i", creds)
+            if uid != os.getuid():
+                resp: dict[str, Any] = {"ok": False, "error": "peer uid not allowed"}
+            else:
+                line = conn.makefile("rb").readline()
+                msg = json.loads(line.decode() or "{}")
+                op = msg.get("op")
+                if op == "request":
+                    resp = self._new_request(msg)
+                elif op == "list":
+                    resp = self._list()
+                elif op == "answer":
+                    resp = self._resolve(msg.get("nonce", ""),
+                                         "approved" if msg.get("yes") else "denied",
+                                         f"uid:{uid}")
+                else:
+                    resp = {"ok": False, "error": "unknown approval operation"}
+            conn.sendall((json.dumps(resp, default=str) + "\n").encode())
+        except Exception as e:  # noqa: BLE001
+            with contextlib.suppress(OSError):
+                conn.sendall((json.dumps({"ok": False, "error": str(e)}) + "\n").encode())
+        finally:
+            with contextlib.suppress(OSError):
+                conn.close()
+
+    def _show_gui(self, req: dict[str, Any]) -> None:
+        nonce = req.get("nonce")
+        if not nonce:
+            return
+        if not shutil.which("zenity"):
+            if not self.gui_warned:
+                log("warning: zenity not found; approval UI falls back to `approve list/answer`")
+                self.gui_warned = True
+            return
+        text = (f"Agent: {req['agent']}\nSession: {req.get('session') or '-'}\n"
+                f"Action: {req['action']}\nDetail: {req['detail']}\n\n"
+                f"Nonce: {nonce}\n\nApprove this action?")
+        env = dict(os.environ)
+        env["DISPLAY"] = self.display
+        timeout = max(5.0, min(req["expires_at"] - time.time(), 600.0))
+        try:
+            r = subprocess.run(
+                ["zenity", "--question", "--title=Agent approval",
+                 f"--text={text}", "--ok-label=Approve", "--cancel-label=Deny",
+                 "--width=560"],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return
+        if r.returncode == 0:
+            self._resolve(nonce, "approved", "zenity")
+        elif r.returncode == 1:
+            self._resolve(nonce, "denied", "zenity")
+
+    def _ui_loop(self) -> None:
+        while not self.stop.is_set():
+            with self.lock:
+                todo = [req for req in self.pending.values()
+                        if req["status"] == "pending" and req["id"] not in self.shown]
+                for req in todo:
+                    self.shown.add(req["id"])
+            for req in todo:
+                if self.use_gui:
+                    self._show_gui(req)
+            self.stop.wait(0.2)
+
+    def serve(self) -> None:
+        d = approval_state_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+        self._expire_stale_files()
+        sock_path = approval_socket()
+        if sock_path.exists():
+            try:
+                probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                probe.settimeout(1)
+                probe.connect(str(sock_path))
+                probe.close()
+                raise SystemExit("agentctl: approval controller is already running")
+            except OSError:
+                with contextlib.suppress(OSError):
+                    sock_path.unlink()
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        os.chmod(sock_path, 0o600)
+        srv.listen(16)
+        srv.settimeout(0.5)
+        pid_path = RUNTIME_DIR / "controller" / "approval-ui.pid"
+        pid_path.write_text(str(os.getpid()))
+        os.chmod(pid_path, 0o600)
+        ui_thread = threading.Thread(target=self._ui_loop, daemon=True)
+        ui_thread.start()
+        log(f"approval controller listening on {sock_path} (display {self.display}, "
+            f"gui={'on' if self.use_gui else 'off'})")
+
+        def stop_handler(_signum, _frame):
+            self.stop.set()
+
+        signal.signal(signal.SIGTERM, stop_handler)
+        signal.signal(signal.SIGINT, stop_handler)
+        try:
+            while not self.stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+        finally:
+            self.stop.set()
+            with contextlib.suppress(OSError):
+                srv.close()
+            with contextlib.suppress(OSError):
+                sock_path.unlink()
+            with contextlib.suppress(OSError):
+                pid_path.unlink()
+
+
+def _approval_client(msg: dict[str, Any], timeout: float = 10.0) -> dict[str, Any]:
+    sock_path = approval_socket()
+    if not sock_path.exists():
+        raise SystemExit("agentctl: approval controller is not running; "
+                         "start `agentctl approve ui` in the human session")
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        s.connect(str(sock_path))
+        s.sendall((json.dumps(msg) + "\n").encode())
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        s.close()
+        return json.loads(data.decode() or "{}")
+    except (OSError, json.JSONDecodeError) as e:
+        raise SystemExit(f"agentctl: approval controller error: {e}") from e
+
+
+def cmd_approve(args: argparse.Namespace) -> int:
+    if args.approve_cmd == "ui":
+        display = _approval_norm_display(args.display)
+        for s in all_sessions():
+            if _approval_norm_display(s.display) == display:
+                raise SystemExit(
+                    f"agentctl: approve ui refuses agent display {display}; "
+                    "run it in the human session (:0)")
+        ApprovalServer(display, not args.no_gui).serve()
+        return 0
+    if args.approve_cmd == "request":
+        ttl = max(1, min(int(args.ttl), APPROVAL_TTL_MAX))
+        resp = _approval_client(
+            {"op": "request", "action": args.action, "detail": args.detail,
+             "ttl": ttl, "agent": args.agent or "agent", "session": args.session},
+            timeout=ttl + 10)
+        print(json.dumps(resp, indent=2))
+        return 0 if resp.get("ok") else 1
+    if args.approve_cmd == "list":
+        resp = _approval_client({"op": "list"})
+        print(json.dumps(resp, indent=2))
+        return 0 if resp.get("ok") else 1
+    if args.approve_cmd == "answer":
+        resp = _approval_client({"op": "answer", "nonce": args.nonce,
+                                 "yes": bool(args.yes)})
+        print(json.dumps(resp, indent=2))
+        return 0 if resp.get("ok") else 1
+    raise SystemExit("agentctl: unknown approve action")
+
+
 def _chown_evidence_dir(s: Session, out: Path) -> None:
     """Make the evidence directory writable by the session's service account.
 
@@ -1210,11 +2320,18 @@ def _chown_evidence_dir(s: Session, out: Path) -> None:
         return
     uid, gid = creds
     try:
-        os.chown(out, uid, gid)
+        # Existing files in a reused output dir may be root-owned from a prior
+        # run; hand the whole tree to the account that writes the captures.
+        for root, dirs, files in os.walk(out):
+            os.chown(root, uid, gid)
+            for name in files:
+                p = Path(root) / name
+                if not p.is_symlink():
+                    os.chown(p, uid, gid)
         os.chmod(out, 0o755)
-    except PermissionError:
-        # Not root: the same-UID path is already writable by the caller.
-        pass
+    except PermissionError as e:
+        raise SystemExit(
+            f"agentctl: cannot hand evidence dir {out} to the service account: {e}") from e
 
 
 def cmd_demo(args: argparse.Namespace) -> int:
@@ -1254,13 +2371,13 @@ def cmd_demo(args: argparse.Namespace) -> int:
             env=s.env(), stdout=rec_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             cwd=str(s.dir),
         )
+        s.add_to_cgroup(rec.pid)
         step("screen_recording_started", pid=rec.pid, file=str(mp4))
 
     try:
         # 2. desktop screenshot before
         desk_before = out / "desktop-before.png"
-        r = s.cua_call("get_desktop_state", {"session": session_label,
-                                             "screenshot_out_file": str(desk_before)},
+        r = s.cua_call("get_desktop_state", {"session": session_label},
                        screenshot_out=desk_before)
         step("desktop_state_before", status=r.get("status"), exit=r.get("_exit"),
              refused=bool(r.get("refusal")), file=str(desk_before),
@@ -1313,11 +2430,10 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
         # wait for the page title
         def title_ok() -> bool:
-            ev = s.cua_call("browser_cdp", {"target_id": target_id, "tab_id": tab_id,
-                                            "method": "Runtime.evaluate",
-                                            "params": {"expression": "document.title"},
-                                            "session": session_label})
-            return "Agent Native OS Test" in json.dumps(ev)
+            st = s.cua_call("get_browser_state", {"pid": pid, "window_id": window_id,
+                                                  "session": session_label})
+            return any("Agent Native OS Test" in (t.get("title") or "")
+                       for t in st.get("tabs") or [])
         wait_for(title_ok, timeout=10)
 
         # 6. UI/input action: real X input through Cua Driver (foreground XTEST).
@@ -1325,69 +2441,123 @@ def cmd_demo(args: argparse.Namespace) -> int:
         #    viewport is offset from the window top by the browser chrome height
         #    (outerHeight - innerHeight), so page rects are translated to window coords.
         shot = out / "window-before-input.png"
-        s.cua_call("get_window_state", {"pid": pid, "window_id": window_id,
-                                        "session": session_label,
-                                        "include_accessibility_tree": False},
-                   screenshot_out=shot)
-        geo = s.cua_call("browser_cdp", {"target_id": target_id, "tab_id": tab_id,
-                                         "method": "Runtime.evaluate",
-                                         "params": {"expression":
-                                                    "(()=>{const a=document.getElementById('name').getBoundingClientRect();"
-                                                    "const b=document.getElementById('go').getBoundingClientRect();"
-                                                    "return JSON.stringify({name:{x:a.x+a.width/2,y:a.y+a.height/2},"
-                                                    "go:{x:b.x+b.width/2,y:b.y+b.height/2},"
-                                                    "offset:outerHeight-innerHeight,inner:[innerWidth,innerHeight],outer:[outerWidth,outerHeight]})})()",
-                                                    "returnByValue": True},
-                                         "session": session_label})
-        try:
-            g = json.loads(geo.get("result", {}).get("result", {}).get("value", "{}"))
-        except Exception:
-            g = {}
-        off = float(g.get("offset", 0))
-        name_pt = g.get("name", {"x": 0, "y": 0})
-        go_pt = g.get("go", {"x": 0, "y": 0})
-        step("geometry", page=g, chrome_offset=off)
-
-        clicked_input = s.cua_call("click", {"pid": pid, "window_id": window_id,
-                                             "x": int(round(name_pt["x"])),
-                                             "y": int(round(name_pt["y"] + off)),
-                                             "button": "left", "delivery_mode": "foreground",
+        ws: dict[str, Any] = {}
+        for _ in range(20):
+            ws = s.cua_call("get_window_state", {"pid": pid, "window_id": window_id,
+                                                 "session": session_label,
+                                                 "include_accessibility_tree": True},
+                            screenshot_out=shot)
+            tree = ws.get("tree_markdown") or ""
+            if "Your name" in tree and "Submit" in tree:
+                break
+            time.sleep(0.25)
+        tree = ws.get("tree_markdown") or ""
+        snapshot = ws.get("snapshot_id")
+        name_tok = tree_token(tree, snapshot, "entry", "Your name")
+        go_tok = tree_token(tree, snapshot, "button", "Submit")
+        if s.data.get("cua_mode") == "bounded" and (not name_tok or not go_tok):
+            raise RuntimeError("bounded demo requires AT-SPI tokens for page controls "
+                               "(page controls not found in the window tree)")
+        step("accessibility_tree", elements=ws.get("element_count"),
+             snapshot=snapshot, name_token=bool(name_tok), submit_token=bool(go_tok),
+             degraded=ws.get("degraded"), degraded_reason=ws.get("degraded_reason"))
+        g: dict[str, Any] = {}
+        if s.data.get("cua_mode") == "standard":
+            geo = s.cua_call("browser_cdp", {"target_id": target_id, "tab_id": tab_id,
+                                             "method": "Runtime.evaluate",
+                                             "params": {"expression":
+                                                        "(()=>{const a=document.getElementById('name').getBoundingClientRect();"
+                                                        "const b=document.getElementById('go').getBoundingClientRect();"
+                                                        "return JSON.stringify({name:{x:a.x+a.width/2,y:a.y+a.height/2},"
+                                                        "go:{x:b.x+b.width/2,y:b.y+b.height/2},"
+                                                        "offset:outerHeight-innerHeight,dpr:devicePixelRatio,"
+                                                        "inner:[innerWidth,innerHeight],outer:[outerWidth,outerHeight]})})()",
+                                                        "returnByValue": True},
                                              "session": session_label})
-        step("click_input", point=[name_pt["x"], name_pt["y"] + off],
+            try:
+                g = json.loads(geo.get("result", {}).get("result", {}).get("value", "{}"))
+            except Exception:
+                g = {}
+        off = float(g.get("offset", 0))
+        if g:
+            name_x, name_y = window_point(g, "name")
+            go_x, go_y = window_point(g, "go")
+        else:
+            # Bounded browser manifests refuse Runtime.evaluate. AT-SPI already
+            # reports element centers in window coordinates.
+            nb = tree_bounds(tree, "entry", "Your name") or (0.0, 0.0)
+            gb = tree_bounds(tree, "button", "Submit") or (0.0, 0.0)
+            name_x, name_y = nb
+            go_x, go_y = gb
+        step("geometry", page=g or None, chrome_offset=off, dpr=g.get("dpr"),
+             atspi={"name": [name_x, name_y], "go": [go_x, go_y]})
+
+        click_input: dict[str, Any] = {"pid": pid, "window_id": window_id,
+                                       "button": "left", "delivery_mode": "foreground",
+                                       "session": session_label}
+        if name_tok:
+            click_input["element_token"] = name_tok
+        else:
+            click_input.update(x=int(round(name_x)), y=int(round(name_y)))
+        clicked_input = s.cua_call("click", click_input)
+        step("click_input", point=[name_x, name_y], method="token" if name_tok else "coords",
              status=clicked_input.get("status"), exit=clicked_input.get("_exit"),
              refused=bool(clicked_input.get("refusal")),
              summary=clicked_input.get("summary") or clicked_input.get("refusal"))
 
-        typed = s.cua_call("type_text", {"pid": pid, "window_id": window_id,
-                                         "text": "Kira", "session": session_label,
-                                         "delivery_mode": "foreground"})
-        step("type_text", status=typed.get("status"), exit=typed.get("_exit"),
+        type_args: dict[str, Any] = {"pid": pid, "window_id": window_id,
+                                     "text": "Kira", "session": session_label,
+                                     "delivery_mode": "foreground"}
+        if name_tok:
+            type_args["element_token"] = name_tok
+        typed = s.cua_call("type_text", type_args)
+        step("type_text", method="token" if name_tok else "focus",
+             status=typed.get("status"), exit=typed.get("_exit"),
              refused=bool(typed.get("refusal")),
              summary=typed.get("summary") or typed.get("refusal"))
 
-        clicked_go = s.cua_call("click", {"pid": pid, "window_id": window_id,
-                                          "x": int(round(go_pt["x"])),
-                                          "y": int(round(go_pt["y"] + off)),
-                                          "button": "left", "delivery_mode": "foreground",
-                                          "session": session_label})
-        step("click_submit", point=[go_pt["x"], go_pt["y"] + off],
+        click_go: dict[str, Any] = {"pid": pid, "window_id": window_id,
+                                    "button": "left", "delivery_mode": "foreground",
+                                    "session": session_label}
+        if go_tok:
+            click_go["element_token"] = go_tok
+        else:
+            click_go.update(x=int(round(go_x)), y=int(round(go_y)))
+        clicked_go = s.cua_call("click", click_go)
+        step("click_submit", point=[go_x, go_y], method="token" if go_tok else "coords",
              status=clicked_go.get("status"), exit=clicked_go.get("_exit"),
              refused=bool(clicked_go.get("refusal")),
              summary=clicked_go.get("summary") or clicked_go.get("refusal"))
 
-        # 8. verify page state via CDP
-        verify_expr = "JSON.stringify({value:document.getElementById('name').value, result:document.getElementById('result').textContent})"
-        verified = s.cua_call("browser_cdp", {"target_id": target_id, "tab_id": tab_id,
-                                              "method": "Runtime.evaluate",
-                                              "params": {"expression": verify_expr, "returnByValue": True},
-                                              "session": session_label})
-        val = {}
-        try:
-            val = json.loads(verified.get("result", {}).get("result", {}).get("value", "{}"))
-        except Exception:
-            pass
-        ok = val.get("value") == "Kira" and val.get("result", "").startswith("Hello ")
-        step("verify", page=val, ok=ok, result=verified.get("result") or verified.get("refusal"))
+        # 8. verify page state via the AT-SPI tree (bounded browser manifests
+        #    refuse Runtime.evaluate); fall back to CDP only in standard mode.
+        ws_verify = s.cua_call("get_window_state",
+                               {"pid": pid, "window_id": window_id,
+                                "session": session_label,
+                                "include_accessibility_tree": True})
+        tree_after = ws_verify.get("tree_markdown") or ""
+        if "Hello Kira — verified via CDP" in tree_after:
+            val = {"value": "Kira", "result": "Hello Kira — verified via CDP"}
+            ok = True
+            step("verify", page=val, ok=True, method="atspi")
+        elif s.data.get("cua_mode") == "standard":
+            verify_expr = "JSON.stringify({value:document.getElementById('name').value, result:document.getElementById('result').textContent})"
+            verified = s.cua_call("browser_cdp", {"target_id": target_id, "tab_id": tab_id,
+                                                  "method": "Runtime.evaluate",
+                                                  "params": {"expression": verify_expr, "returnByValue": True},
+                                                  "session": session_label})
+            val = {}
+            try:
+                val = json.loads(verified.get("result", {}).get("result", {}).get("value", "{}"))
+            except Exception:
+                pass
+            ok = val.get("value") == "Kira" and val.get("result", "").startswith("Hello ")
+            step("verify", page=val, ok=ok, method="cdp",
+                 result=verified.get("result") or verified.get("refusal"))
+        else:
+            ok = False
+            step("verify", page={}, ok=False, method="atspi",
+                 result="expected paragraph not found in accessibility tree")
 
         # 9. window + desktop screenshots
         win_shot = out / "window-after.png"
@@ -1399,8 +2569,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
              bytes=win_shot.stat().st_size if win_shot.exists() else 0,
              refused=bool(ws.get("refusal")))
         desk_after = out / "desktop-after.png"
-        da = s.cua_call("get_desktop_state", {"session": session_label,
-                                              "screenshot_out_file": str(desk_after)},
+        da = s.cua_call("get_desktop_state", {"session": session_label},
                         screenshot_out=desk_after)
         step("desktop_state_after", status=da.get("status"), exit=da.get("_exit"),
              file=str(desk_after), exists=desk_after.exists(),
@@ -1477,6 +2646,16 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("list", help="list sessions")
     p.set_defaults(func=cmd_list)
 
+    p = sub.add_parser("audit", help="verify or tail the hash-chained audit log (spec §10)")
+    p.add_argument("action", choices=["verify", "tail"])
+    p.add_argument("--session")
+    p.add_argument("--all", action="store_true", help="verify every session (verify only)")
+    p.add_argument("--central", action="store_true",
+                   help="use the host-scoped audit chain (verify/tail)")
+    p.add_argument("--agent", help="tail: filter by actor/agent id")
+    p.add_argument("--n", type=int, default=20, help="lines to print for tail (default 20)")
+    p.set_defaults(func=cmd_audit)
+
     p = sub.add_parser("host", help="create/inspect nested hosts (spec §5.5)")
     p.add_argument("action", choices=["create", "list", "show"])
     p.add_argument("--id", help="host id (for create/show)")
@@ -1500,6 +2679,29 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--flake", help="flake ref (default: <root>/flake.nix)")
     p.add_argument("--out-link", help="result symlink (default: <stage-dir>/current)")
     p.set_defaults(func=cmd_toolchain)
+
+    p = sub.add_parser("approve", help="approval broker (spec §9)")
+    ap_sub = p.add_subparsers(dest="approve_cmd", required=True)
+    r = ap_sub.add_parser("request", help="request approval and block for a decision")
+    r.add_argument("--action", required=True)
+    r.add_argument("--detail", required=True)
+    r.add_argument("--ttl", type=int, default=APPROVAL_TTL_DEFAULT)
+    r.add_argument("--agent")
+    r.add_argument("--session")
+    r.set_defaults(func=cmd_approve)
+    l = ap_sub.add_parser("list", help="list pending approvals (human side)")
+    l.set_defaults(func=cmd_approve)
+    a = ap_sub.add_parser("answer", help="answer an approval with its nonce")
+    a.add_argument("nonce")
+    g = a.add_mutually_exclusive_group(required=True)
+    g.add_argument("--yes", action="store_true")
+    g.add_argument("--no", action="store_true")
+    a.set_defaults(func=cmd_approve)
+    u = ap_sub.add_parser("ui", help="run the approval controller/UI in the human session")
+    u.add_argument("--display", default=":0")
+    u.add_argument("--no-gui", action="store_true",
+                   help="controller only; use `approve list`/`answer`")
+    u.set_defaults(func=cmd_approve)
 
     p = sub.add_parser("demo", help="run the browser/UI/screenshot evidence demo")
     p.add_argument("--session")

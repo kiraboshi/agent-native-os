@@ -1,10 +1,21 @@
-# Bounded Cua Driver capability manifest — findings
+# Bounded Cua Driver capability manifests — verified design
 
-The controller writes a v3 bounded manifest to
-`runtime/sessions/<id>/capability-manifest.json` for review. It is **not**
-consumed by the running daemon (see "Why standard mode" below).
+The controller runs **two bounded v3 Cua Driver runtimes per session** on separate
+Unix sockets. Both manifests are written to the session directory for review:
 
-## Schema (discovered by probing `cua-driver serve`)
+- `runtime/sessions/<id>/capability-manifest.json` — browser runtime
+  (`resources.browser` with the session's loopback origin; `allow.tools` =
+  browser tools only).
+- `runtime/sessions/<id>/desktop-capability-manifest.json` — desktop runtime
+  (`resources.desktop` with the session's Chrome pid/window; `allow.tools` =
+  desktop input tools only).
+
+The browser runtime cannot allow `click`/`type_text`/`get_window_state` (the
+driver rejects that combination at startup), and the desktop runtime cannot
+allow `browser_cdp`. Splitting them is therefore the only way to keep both
+origin-scoped browser work and desktop input under bounded enforcement.
+
+## Verified v3 schema
 
 ```json
 {
@@ -12,10 +23,14 @@ consumed by the running daemon (see "Why standard mode" below).
   "expires_after": "4h",
   "idle_timeout": "15m",
   "resources": {
-    "desktop": {"applications": [], "windows": [], "display": true},
+    "desktop": {
+      "applications": [1234],
+      "windows": [{"pid": 1234, "window_id": 4194307}],
+      "display": false
+    },
     "browser": {
       "profiles": [{"kind": "existing_profile"}],
-      "origins": ["http://127.0.0.1:18765"]
+      "origins": ["http://127.0.0.1:18775"]
     }
   },
   "allow": {"tools": ["browser_prepare", "get_browser_state", "browser_cdp"]}
@@ -23,44 +38,62 @@ consumed by the running daemon (see "Why standard mode" below).
 ```
 
 - v1/v2 require `mode: "bounded"`; v3 must **not** declare `mode`.
-- `resources.desktop`: `applications` and `windows` are sequences of i64 (pids /
-  xids), `display` is a boolean.
-- `resources.browser.profiles`: list of `{kind: ...}` where kind is `isolated`
-  or `existing_profile` (v2+). `existing_profiles` is a list of
-  `{pid, window_id}`.
-- `resources.browser.origins`: concrete origins (URLs), not wildcards.
-- An origin-scoped browser manifest **refuses** `Runtime.evaluate`,
-  `Runtime.callFunctionOn`, and `Page.navigateToHistoryEntry`; browser work and
-  desktop input must run in separate Cua runtimes with separate manifests.
-- `--approve-capability-manifest` is required in bounded mode.
-- `--permission-mode bounded --capability-manifest <f> --approve-capability-manifest`
+- `resources.desktop.applications` is a list of pids.
+- `resources.desktop.windows` is a list of `{"pid": int, "window_id": int}`
+  objects, **not** bare integers.
+- `resources.browser.origins` contains concrete origins (URLs), not wildcards.
+- An empty application/window list is not a wildcard: a call touching a resource
+  outside the manifest is refused with `bounded_resource_outside_manifest`.
+- An origin-scoped browser manifest refuses `Runtime.evaluate`,
+  `Runtime.callFunctionOn`, `Page.navigateToHistoryEntry`, and navigation whose
+  live origin is outside the allowlist.
+- `--permission-mode bounded --capability-manifest <file>
+  --approve-capability-manifest` is required. `--grant` is standard-mode only.
 
-## Why the prototype runs standard mode + `--grant existing-profile`
+## Startup and fallback
 
-1. **Origin-scoped browser manifests refuse desktop input tools.** Starting a
-   v3 manifest with browser origins and `click`/`type_text`/`get_window_state`
-   fails at startup:
-   `origin-scoped capability manifests cannot allow 'click' because it bypasses
-   the browser origin checks`.
-2. **Desktop-only manifests refuse browser tools** (`browser_prepare` etc. need
-   a browser resource).
-3. **Isolated driver-owned browser launch cannot find the nix-store Chromium**:
-   `browser_prepare` with `profile: isolated_new` returns
-   `browser_route_unavailable: no installed Chrome, Edge, Brave or Chromium was
-   found` (no standard-path install; PATH and `CUA_DRIVER_BROWSER_PROFILE_ROOT`
-   do not help).
-4. The known-good attach path is a **standard** daemon with
-   `--grant existing-profile`, attaching to the session's own Chromium (which
-   the controller launches with a private `--user-data-dir` and loopback CDP).
+1. The controller starts Chrome on the session's own loopback test page
+   (`http://127.0.0.1:<http_port>/index.html`) so the live origin is already in
+   the manifest.
+2. It resolves the Chrome window id via `_NET_CLIENT_LIST` + `_NET_WM_PID`,
+   writes both manifests, and starts the desktop runtime first, then the browser
+   runtime.
+3. If AT-SPI is unavailable, or the window cannot be resolved, or either bounded
+   runtime fails to start, the controller falls back to one **standard** daemon
+   with `--grant existing-profile`. The fallback is recorded in the audit as
+   `cua_bounded_failed` and in `state.json` (`cua_mode: "standard"`); it is
+   never silent.
+4. In bounded mode, `get_window_state` returns AT-SPI element tokens; the demo
+   uses token-based click/type and verifies the result from the AT-SPI tree
+   rather than `Runtime.evaluate`. Screenshot output uses the CLI
+   `--screenshot-out-file` flag because a `screenshot_out_file` tool argument
+   would itself be a filesystem path outside the manifest.
 
-So the prototype's isolation comes from the private display, private
-XAUTHORITY, private HOME/XDG, private profile, private loopback ports and
-private socket — the capability manifest is kept as a best-effort artifact and
-documented here. A separate bounded daemon started with this artifact was
-verified to report `permission mode: bounded`, `capability manifest:
-configured=true, approved_at_startup=true, valid=true`, and to deny unlisted
-tools (`health_report`, `click`, `list_windows`) with `Permission denied: tool
-'...' is outside the capability manifest` (`evidence/bounded-denial.txt`).
-Two bounded daemons (desktop-only + browser-only) were also probed; the browser
-one still cannot launch the isolated browser. The working demo daemon itself is
-**standard mode** and does not enforce this manifest.
+## Live evidence
+
+`evidence/bounded-refusals.txt` records a bounded session showing:
+
+- `browser_cdp Runtime.evaluate` → `Permission denied: the capability manifest
+  cannot restrict this method to an approved origin`.
+- `browser_cdp Page.navigate` to `https://example.com/` → `Permission denied:
+  the live browser origin is outside the capability manifest`.
+- `click` on the browser runtime and `browser_cdp` on the desktop runtime →
+  `Permission denied: tool '...' is outside the capability manifest`.
+- A tool outside the controller allowlist is refused before any daemon call and
+  audited as `cua_tool_refused`.
+
+The full demo under bounded mode is verified (`ok: true`, token-based input,
+AT-SPI verification, screenshots, desktop and window captures).
+
+## Remaining limitations
+
+- The driver-owned isolated browser launch cannot discover the Nix-store
+  Chromium on this host (`browser_route_unavailable`), so the browser runtime
+  attaches to the controller-launched private-profile Chromium via
+  `existing_profile`.
+- An origin-scoped browser runtime deliberately refuses `Runtime.evaluate`, so
+  page-state verification requires AT-SPI. Without AT-SPI the controller uses
+  the audited standard-mode fallback.
+- The bounded manifest scopes browser origins and desktop pid/window; it is not
+  a general filesystem/network/device grant store. Those broader grants remain
+  product work (see SPEC §11/§12).
