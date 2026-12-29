@@ -535,7 +535,10 @@ class Session:
 
     @property
     def xauthority(self) -> Path:
-        return self.dir / "Xauthority"
+        # Keep the cookie in the account-writable home: xauth creates a lock
+        # file next to it, and the session root is intentionally not writable
+        # by the service account.
+        return self.home / ".Xauthority"
 
     @property
     def cua_socket(self) -> Path:
