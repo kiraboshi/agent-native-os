@@ -13,7 +13,7 @@ let default_state () =
 
 let state_t =
   Arg.(value & opt string (default_state ()) & info ["state"] ~docv:"DIR"
-         ~doc:"Controller-owned state directory (default $LLMPROXY_STATE or /var/lib/agent-native-os/llmproxy).")
+         ~doc:"Controller-owned state directory (default \\$LLMPROXY_STATE or /var/lib/agent-native-os/llmproxy).")
 
 let print_json j = print_endline (Yojson.Basic.pretty_to_string j)
 
