@@ -292,7 +292,20 @@ let main () =
    | Some r ->
      check "usage total 1500" (Util.member_i "total_tokens" r = Some 1500);
      check "usage cost from table" (match Util.member_f "cost_usd" r with Some c -> abs_float (c -. 0.00232) < 1e-9 | None -> false);
-     check "usage source table" (Util.member_s "cost_source" r = Some "table")
+     check "usage source table" (Util.member_s "cost_source" r = Some "table");
+     (* our own split: 200 cached * 0.1 + 800 uncached * 1 + 500 * 3 per mtok *)
+     check "cached cost 0.00002"
+       (match Util.member_f "cached_input_cost_usd" r with Some c -> abs_float (c -. 0.00002) < 1e-12 | None -> false);
+     check "new inference cost 0.0023"
+       (match Util.member_f "new_inference_cost_usd" r with Some c -> abs_float (c -. 0.0023) < 1e-12 | None -> false);
+     check "uncached input cost 0.0008"
+       (match Util.member_f "uncached_input_cost_usd" r with Some c -> abs_float (c -. 0.0008) < 1e-12 | None -> false);
+     check "completion cost 0.0015"
+       (match Util.member_f "completion_cost_usd" r with Some c -> abs_float (c -. 0.0015) < 1e-12 | None -> false);
+     check "computed cost = cached + new"
+       (match Util.member_f "computed_cost_usd" r, Util.member_f "cached_input_cost_usd" r, Util.member_f "new_inference_cost_usd" r with
+        | Some m, Some c, Some n -> abs_float (m -. (c +. n)) < 1e-12
+        | _ -> false)
    | None -> check "usage record exists" false);
   (* non-stream + explicit provider prefix + query *)
   let st, body = http_call ~port:pp ~method_:"POST" ~path:"/p/acme/chat/completions?x=1"

@@ -182,6 +182,13 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(u["total_tokens"], 1500)
         # 800 uncached * 1 + 200 cached * 0.1 + 500 * 3 per mtok
         self.assertAlmostEqual(u["cost_usd"], (800 + 20 + 1500) / 1e6, places=9)
+        # our own split: cached prefix vs. new inference
+        self.assertEqual(u["cached_tokens"], 200)
+        self.assertAlmostEqual(u["cached_input_cost_usd"], 200 * 0.1 / 1e6, places=12)
+        self.assertAlmostEqual(u["new_inference_cost_usd"], (800 + 1500) / 1e6, places=12)
+        self.assertAlmostEqual(u["computed_cost_usd"],
+                               u["cached_input_cost_usd"] + u["new_inference_cost_usd"],
+                               places=12)
 
         # non-stream, explicit provider prefix
         status, raw = self.call(key, {"model": "acme/two"}, path="/p/acme/chat/completions")

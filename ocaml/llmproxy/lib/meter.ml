@@ -89,10 +89,29 @@ let charge (m : t) ~(key : Store.key) ~provider ~model ~(usage : Yojson.Basic.t 
   in
   let total = match member_i "total_tokens" usage with Some t -> t | None -> prompt + completion in
   let reported = member_f "cost" usage in
+  (* Our own split of the cost: cached prefix (cached input tokens at the
+     cached-input price) vs. new inference (uncached input + completion). *)
+  let p_in, p_out, p_cache =
+    match price with
+    | Some p -> (p.Pricing.input, p.Pricing.output, p.Pricing.cached_input)
+    | None -> (0.0, 0.0, 0.0)
+  in
+  let uncached = max 0 (prompt - cached) in
+  let cached_cost = float_of_int cached *. p_cache in
+  let uncached_cost = float_of_int uncached *. p_in in
+  let completion_cost = float_of_int completion *. p_out in
+  let table_cost = cached_cost +. uncached_cost +. completion_cost in
+  let new_inference_cost = uncached_cost +. completion_cost in
   let cost =
     match reported with
     | Some c -> c
-    | None -> (match price with Some p -> Pricing.usage_cost_usd usage p | None -> 0.0)
+    | None -> (match price with Some _ -> table_cost | None -> 0.0)
+  in
+  let cost_source =
+    match reported, price with
+    | Some _, _ -> "reported"
+    | None, Some _ -> "table"
+    | None, None -> "none"
   in
   let now = Unix.time () in
   let fields =
@@ -107,13 +126,16 @@ let charge (m : t) ~(key : Store.key) ~provider ~model ~(usage : Yojson.Basic.t 
       ("prompt_tokens", `Int prompt);
       ("completion_tokens", `Int completion);
       ("cached_tokens", `Int cached);
+      ("uncached_input_tokens", `Int uncached);
       ("total_tokens", `Int total);
       ("cost_usd", `Float cost);
+      ("cached_input_cost_usd", `Float cached_cost);
+      ("new_inference_cost_usd", `Float new_inference_cost);
+      ("uncached_input_cost_usd", `Float uncached_cost);
+      ("completion_cost_usd", `Float completion_cost);
+      ("computed_cost_usd", `Float table_cost);
       ("priced", `Bool (price <> None || reported <> None));
-      ("cost_source", `String (match reported, price with
-          | Some _, _ -> "reported"
-          | None, Some _ -> "table"
-          | None, None -> "none"));
+      ("cost_source", `String cost_source);
       ("ts_epoch", `Float now) ]
     @ (if usage_present then [] else [("usage_missing", `Bool true)])
   in

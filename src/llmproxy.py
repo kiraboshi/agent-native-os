@@ -423,15 +423,38 @@ class Meter:
             cost = float(reported)
         else:
             cost = usage_cost_usd(usage, price) if price else 0.0
+        # Our own split of the cost: cached prefix tokens at the cached-input
+        # price vs. new inference (uncached input + completion). Computed
+        # from the usage object and the cost table even when the provider
+        # reports the billed cost, so the two can be compared.
+        prompt = int(usage.get("prompt_tokens") or 0)
+        cached = int((usage.get("prompt_tokens_details") or {}).get(
+            "cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0)
+        completion = int(usage.get("completion_tokens") or 0)
+        uncached = max(0, prompt - cached)
+        if price:
+            p_in = float(price.get("input", 0.0))
+            p_out = float(price.get("output", 0.0))
+            p_cache = float(price.get("cached_input", p_in))
+            cached_cost = cached * p_cache
+            uncached_cost = uncached * p_in
+            completion_cost = completion * p_out
+        else:
+            cached_cost = uncached_cost = completion_cost = 0.0
+        computed_cost = cached_cost + uncached_cost + completion_cost
+        new_inference_cost = uncached_cost + completion_cost
         rec = self.store.ledger.append(
             "usage", principal=principal, provider=provider, model=model,
             key_id=key.get("id"), request_id=request_id, status=status,
             streamed=streamed, disconnected=disconnected,
-            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-            completion_tokens=int(usage.get("completion_tokens") or 0),
-            cached_tokens=int((usage.get("prompt_tokens_details") or {}).get(
-                "cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0),
+            prompt_tokens=prompt, completion_tokens=completion,
+            cached_tokens=cached, uncached_input_tokens=uncached,
             total_tokens=total, cost_usd=round(cost, 12),
+            cached_input_cost_usd=round(cached_cost, 12),
+            new_inference_cost_usd=round(new_inference_cost, 12),
+            uncached_input_cost_usd=round(uncached_cost, 12),
+            completion_cost_usd=round(completion_cost, 12),
+            computed_cost_usd=round(computed_cost, 12),
             priced=bool(price) or isinstance(reported, (int, float)),
             cost_source=("reported" if isinstance(reported, (int, float))
                          else "table" if price else "none"),
@@ -1023,12 +1046,24 @@ def cmd_usage(args, store: Store) -> int:
             continue
         a = agg.setdefault(p, {"requests": 0, "prompt_tokens": 0,
                                "completion_tokens": 0, "total_tokens": 0,
-                               "cost_usd": 0.0, "unpriced": 0})
+                               "cached_tokens": 0,
+                               "cost_usd": 0.0,
+                               "cached_input_cost_usd": 0.0,
+                               "new_inference_cost_usd": 0.0,
+                               "computed_cost_usd": 0.0,
+                               "unpriced": 0})
         a["requests"] += 1
         a["prompt_tokens"] += rec.get("prompt_tokens", 0)
         a["completion_tokens"] += rec.get("completion_tokens", 0)
         a["total_tokens"] += rec.get("total_tokens", 0)
+        a["cached_tokens"] += rec.get("cached_tokens", 0)
         a["cost_usd"] = round(a["cost_usd"] + rec.get("cost_usd", 0.0), 10)
+        a["cached_input_cost_usd"] = round(
+            a["cached_input_cost_usd"] + rec.get("cached_input_cost_usd", 0.0), 10)
+        a["new_inference_cost_usd"] = round(
+            a["new_inference_cost_usd"] + rec.get("new_inference_cost_usd", 0.0), 10)
+        a["computed_cost_usd"] = round(
+            a["computed_cost_usd"] + rec.get("computed_cost_usd", 0.0), 10)
         if not rec.get("priced") and rec.get("total_tokens"):
             a["unpriced"] += 1
     print(json.dumps({"since": args.since or "24h", "usage": agg}, indent=2))

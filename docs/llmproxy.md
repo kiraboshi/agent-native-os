@@ -29,6 +29,17 @@ side-effect broker or a secrets custodian later.
   `ledger.jsonl` (prompt/completion/cached/total tokens, cost, status,
   streamed, disconnected, request id). `usage [--principal] [--since]` sums
   a window; `ledger verify` recomputes the chain.
+- **Cost breakdown**: every `usage` record also carries the proxy's own
+  split of the request cost from the cost table — `cached_input_cost_usd`
+  (cached prefix tokens × cached-input price) and
+  `new_inference_cost_usd` (uncached input + completion) — plus
+  `uncached_input_cost_usd`, `completion_cost_usd` and `computed_cost_usd`
+  (= cached + new). The split is computed even when the provider reports
+  the billed `usage.cost` (which stays authoritative for `cost_usd`), so
+  `cost_usd` and `computed_cost_usd` can be compared. `usage` aggregates
+  `cached_tokens`, `cached_input_cost_usd`, `new_inference_cost_usd` and
+  `computed_cost_usd` per principal; `GET /health` reports cumulative
+  `cost.{total_usd,cached_input_usd,new_inference_usd,computed_usd}`.
 - **Enforcement**: quota checks before forwarding; 429 with a reason code
   (`max_tokens_per_hour`, `max_cost_per_day`, `max_concurrent_requests`).
   A client that disconnects mid-stream keeps its in-flight slot until the

@@ -145,12 +145,29 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
   if meth = `GET && path = "/health" then
     let v = Ledger.verify (Store.ledger cfg.store) in
     let ok, n, _, _, _ = v in
+    (* Cumulative split of cost: cached prefix vs. new inference. *)
+    let cached_cost = ref 0. and new_cost = ref 0. and computed = ref 0. and cost = ref 0. in
+    List.iter
+      (fun r ->
+         if Util.member_s "event" r = Some "usage" then begin
+           let f k = match Util.member_f k r with Some x -> x | None -> 0. in
+           cached_cost := !cached_cost +. f "cached_input_cost_usd";
+           new_cost := !new_cost +. f "new_inference_cost_usd";
+           computed := !computed +. f "computed_cost_usd";
+           cost := !cost +. f "cost_usd"
+         end)
+      (Ledger.records (Store.ledger cfg.store));
     reply `OK
       (`Assoc
          [ ("ok", `Bool true);
            ("version", `String "0.2.0");
            ("ledger", `Assoc [("ok", `Bool (ok = `Ok)); ("records", `Int n)]);
-           ("providers", `List (List.map (fun (n, _) -> `String n) (Store.load_providers cfg.store))) ])
+           ("providers", `List (List.map (fun (n, _) -> `String n) (Store.load_providers cfg.store)));
+           ("cost", `Assoc
+                      [ ("total_usd", `Float !cost);
+                        ("cached_input_usd", `Float !cached_cost);
+                        ("new_inference_usd", `Float !new_cost);
+                        ("computed_usd", `Float !computed) ]) ])
   else
     match authenticate cfg headers with
     | Error err ->

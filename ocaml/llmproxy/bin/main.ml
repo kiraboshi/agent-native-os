@@ -214,7 +214,11 @@ let key_revoke store id =
 let usage store principal since =
   let since_s = match since with Some s -> Util.parse_duration s | None -> 86400. in
   let since_t = Unix.time () -. since_s in
-  let tbl : (string, int * int * int * int * float * int) Hashtbl.t = Hashtbl.create 8 in
+  (* requests, prompt, completion, total, cost, unpriced, cached tokens,
+     cached cost, new inference cost, computed cost *)
+  let tbl : (string, int * int * int * int * float * int * int * float * float * float) Hashtbl.t =
+    Hashtbl.create 8
+  in
   List.iter
     (fun rec_ ->
        if Util.member_s "event" rec_ = Some "usage" then
@@ -225,18 +229,35 @@ let usage store principal since =
              let pt = match Util.member_i "prompt_tokens" rec_ with Some i -> i | None -> 0 in
              let ct = match Util.member_i "completion_tokens" rec_ with Some i -> i | None -> 0 in
              let tt = match Util.member_i "total_tokens" rec_ with Some i -> i | None -> 0 in
+             let cached = match Util.member_i "cached_tokens" rec_ with Some i -> i | None -> 0 in
              let cost = match Util.member_f "cost_usd" rec_ with Some f -> f | None -> 0. in
              let priced = Util.member_b "priced" rec_ = Some true in
-             let (r, a, b, c, d, u) = match Hashtbl.find_opt tbl p with Some x -> x | None -> (0, 0, 0, 0, 0., 0) in
-             Hashtbl.replace tbl p (r + 1, a + pt, b + ct, c + tt, d +. cost, u + (if priced || tt = 0 then 0 else 1)))
+             let cached_cost = match Util.member_f "cached_input_cost_usd" rec_ with Some f -> f | None -> 0. in
+             let new_cost = match Util.member_f "new_inference_cost_usd" rec_ with Some f -> f | None -> 0. in
+             let computed = match Util.member_f "computed_cost_usd" rec_ with Some f -> f | None -> 0. in
+             let (r, a, b, c, d, u, ck, cc, nc, mc) =
+               match Hashtbl.find_opt tbl p with
+               | Some x -> x
+               | None -> (0, 0, 0, 0, 0., 0, 0, 0., 0., 0.)
+             in
+             Hashtbl.replace tbl p
+               (r + 1, a + pt, b + ct, c + tt, d +. cost,
+                u + (if priced || tt = 0 then 0 else 1),
+                ck + cached, cc +. cached_cost, nc +. new_cost, mc +. computed))
     (Ledger.records (Store.ledger store));
   let usage_j =
     `Assoc
       (Hashtbl.fold
-         (fun p (r, a, b, c, d, u) acc ->
-            (p, `Assoc [("requests", `Int r); ("prompt_tokens", `Int a);
-                        ("completion_tokens", `Int b); ("total_tokens", `Int c);
-                        ("cost_usd", `Float d); ("unpriced", `Int u)]) :: acc)
+         (fun p (r, a, b, c, d, u, ck, cc, nc, mc) acc ->
+            (p, `Assoc
+                   [ ("requests", `Int r); ("prompt_tokens", `Int a);
+                     ("completion_tokens", `Int b); ("total_tokens", `Int c);
+                     ("cached_tokens", `Int ck);
+                     ("cost_usd", `Float d);
+                     ("cached_input_cost_usd", `Float cc);
+                     ("new_inference_cost_usd", `Float nc);
+                     ("computed_cost_usd", `Float mc);
+                     ("unpriced", `Int u) ]) :: acc)
          tbl [])
   in
   print_json (`Assoc [("since", `String (match since with Some s -> s | None -> "24h")); ("usage", usage_j)])
