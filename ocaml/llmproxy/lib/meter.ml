@@ -1,0 +1,129 @@
+(* Quota metering: in-flight counters and rolling token/cost windows rebuilt
+   from the ledger. One meter per proxy process (single Eio domain, so the
+   state is only touched cooperatively — no locks needed). *)
+
+type event = {
+  principal : string;
+  ts_epoch : float;
+  total_tokens : int;
+  cost_usd : float;
+}
+
+type t = {
+  store : Store.t;
+  mutable inflight : (string * int) list;
+  mutable events : event list;
+}
+
+let create store =
+  let ledger = Store.ledger store in
+  let cutoff = Unix.time () -. 2.0 *. 86400. in
+  let events =
+    List.filter_map
+      (fun rec_ ->
+        if Util.member_s "event" rec_ <> Some "usage" then None
+        else
+          match (Util.member_s "principal" rec_, Util.member_f "ts_epoch" rec_) with
+          | Some principal, Some ts when ts >= cutoff ->
+            Some
+              { principal; ts_epoch = ts;
+                total_tokens = (match Util.member_i "total_tokens" rec_ with Some i -> i | None -> 0);
+                cost_usd = (match Util.member_f "cost_usd" rec_ with Some f -> f | None -> 0.0) }
+          | _ -> None)
+      (Ledger.records ledger)
+  in
+  { store; inflight = []; events }
+
+let inflight_of m p = match List.assoc_opt p m.inflight with Some n -> n | None -> 0
+
+let enter m p = m.inflight <- (p, inflight_of m p + 1) :: List.remove_assoc p m.inflight
+
+let leave m p =
+  let n = max 0 (inflight_of m p - 1) in
+  m.inflight <- (p, n) :: List.remove_assoc p m.inflight
+
+let window m ~principal ~seconds =
+  let since = Unix.time () -. seconds in
+  List.filter (fun e -> e.principal = principal && e.ts_epoch >= since) m.events
+
+(* Returns a refusal reason code, or None when the request may proceed. *)
+let check (m : t) (k : Store.key) : string option =
+  let now = Unix.time () in
+  match k.expires_at with
+  | Some e when now >= e -> Some "key_expired"
+  | _ ->
+    (match k.max_concurrent_requests with
+     | Some n when inflight_of m k.principal >= n -> Some "max_concurrent_requests"
+     | _ ->
+       (match k.max_tokens_per_hour with
+        | Some limit ->
+          let used = List.fold_left (fun a e -> a + e.total_tokens) 0 (window m ~principal:k.principal ~seconds:3600.) in
+          if used >= limit then Some "max_tokens_per_hour" else
+            (match k.max_cost_per_day with
+             | Some limit ->
+               let used = List.fold_left (fun a e -> a +. e.cost_usd) 0. (window m ~principal:k.principal ~seconds:86400.) in
+               if used >= limit then Some "max_cost_per_day" else None
+             | None -> None)
+        | None ->
+          (match k.max_cost_per_day with
+           | Some limit ->
+             let used = List.fold_left (fun a e -> a +. e.cost_usd) 0. (window m ~principal:k.principal ~seconds:86400.) in
+             if used >= limit then Some "max_cost_per_day" else None
+           | None -> None)))
+
+(* Record one completed request. [usage] is the provider's usage object, or
+   None when the provider reported none (logged with zero tokens so the
+   request remains auditable). *)
+let charge (m : t) ~(key : Store.key) ~provider ~model ~(usage : Yojson.Basic.t option)
+    ~(price : Pricing.price option) ~request_id ~status ~streamed ~disconnected
+    : unit =
+  let open Util in
+  let usage = match usage with Some u -> u | None -> `Assoc [] in
+  let usage_present = usage <> `Assoc [] in
+  let prompt = match member_i "prompt_tokens" usage with Some i -> i | None -> 0 in
+  let completion = match member_i "completion_tokens" usage with Some i -> i | None -> 0 in
+  let cached =
+    match member "prompt_tokens_details" usage with
+    | Some d -> (match member_i "cached_tokens" d with Some c -> c | None -> 0)
+    | None -> (match member_i "prompt_cache_hit_tokens" usage with Some c -> c | None -> 0)
+  in
+  let total = match member_i "total_tokens" usage with Some t -> t | None -> prompt + completion in
+  let reported = member_f "cost" usage in
+  let cost =
+    match reported with
+    | Some c -> c
+    | None -> (match price with Some p -> Pricing.usage_cost_usd usage p | None -> 0.0)
+  in
+  let now = Unix.time () in
+  let fields =
+    [ ("principal", `String key.principal);
+      ("provider", `String provider);
+      ("model", `String model);
+      ("key_id", `String key.id);
+      ("request_id", `String request_id);
+      ("status", `Int status);
+      ("streamed", `Bool streamed);
+      ("disconnected", `Bool disconnected);
+      ("prompt_tokens", `Int prompt);
+      ("completion_tokens", `Int completion);
+      ("cached_tokens", `Int cached);
+      ("total_tokens", `Int total);
+      ("cost_usd", `Float cost);
+      ("priced", `Bool (price <> None || reported <> None));
+      ("cost_source", `String (match reported, price with
+          | Some _, _ -> "reported"
+          | None, Some _ -> "table"
+          | None, None -> "none"));
+      ("ts_epoch", `Float now) ]
+    @ (if usage_present then [] else [("usage_missing", `Bool true)])
+  in
+  ignore (Ledger.append (Store.ledger m.store) "usage" fields);
+  m.events <- { principal = key.principal; ts_epoch = now; total_tokens = total; cost_usd = cost } :: m.events
+
+let deny m ~principal ~provider ~reason ~path =
+  ignore
+    (Ledger.append (Store.ledger m.store) "denied"
+       [ ("principal", `String principal);
+         ("provider", `String provider);
+         ("reason", `String reason);
+         ("path", `String path) ])

@@ -1,0 +1,184 @@
+(* Controller-owned state directory: providers.json, pricing.json,
+   keys.json, ledger.jsonl. All files are 0600 and written atomically. *)
+
+type t = { dir : string }
+
+type provider = {
+  name : string;
+  base_url : string;           (* e.g. https://inference.trymorse.ai/v1 *)
+  api_key : string;            (* real key; never leaves the proxy *)
+  models_url : string option;
+  models : Yojson.Basic.t list;
+  pricing : (string * Pricing.price) list;
+  models_refreshed_at : string option;
+}
+
+type key = {
+  id : string;
+  principal : string;
+  provider : string option;
+  key_hash : string;
+  created_at : string;
+  expires_at : float option;
+  max_tokens_per_hour : int option;
+  max_cost_per_day : float option;
+  max_concurrent_requests : int option;
+  revoked_at : string option;
+}
+
+let create dir =
+  Util.mkdir_p dir 0o700;
+  (try Unix.chmod dir 0o700 with _ -> ());
+  { dir }
+
+let providers_path t = Filename.concat t.dir "providers.json"
+let pricing_path t = Filename.concat t.dir "pricing.json"
+let keys_path t = Filename.concat t.dir "keys.json"
+let ledger_path t = Filename.concat t.dir "ledger.jsonl"
+
+let ledger t = Ledger.create (ledger_path t)
+
+(* ---- providers -------------------------------------------------------- *)
+
+let provider_to_json (p : provider) : Yojson.Basic.t =
+  `Assoc
+    ([ ("name", `String p.name);
+       ("base_url", `String p.base_url);
+       ("api_key", `String p.api_key);
+       ("models", `List p.models);
+       ("pricing", `Assoc (List.map (fun (m, pr) -> (m, Pricing.to_json pr)) p.pricing)) ]
+     @ (match p.models_url with Some u -> [("models_url", `String u)] | None -> [])
+     @ (match p.models_refreshed_at with
+        | Some s -> [("models_refreshed_at", `String s)]
+        | None -> []))
+
+let provider_of_json j : provider option =
+  let open Util in
+  match (member_s "name" j, member_s "base_url" j, member_s "api_key" j) with
+  | Some name, Some base_url, Some api_key ->
+    let pricing =
+      match member "pricing" j with
+      | Some (`Assoc kvs) ->
+        List.filter_map
+          (fun (m, v) -> match Pricing.of_json v with Some p -> Some (m, p) | None -> None)
+          kvs
+      | _ -> []
+    in
+    Some
+      { name; base_url; api_key;
+        models_url = member_s "models_url" j;
+        models = member_list "models" j;
+        pricing;
+        models_refreshed_at = member_s "models_refreshed_at" j }
+  | _ -> None
+
+let load_providers t : (string * provider) list =
+  match Util.read_json (providers_path t) ~default:(`Assoc [("providers", `Assoc [])]) with
+  | j ->
+    (match Util.member "providers" j with
+     | Some (`Assoc kvs) -> List.filter_map (fun (n, v) ->
+         match provider_of_json v with Some p -> Some (n, p) | None -> None) kvs
+     | _ -> [])
+  | exception _ -> []
+
+let save_providers t (ps : (string * provider) list) =
+  Util.write_json_atomic (providers_path t)
+    (`Assoc [("providers", `Assoc (List.map (fun (n, p) -> (n, provider_to_json p)) ps))])
+
+let find_provider t name = List.assoc_opt name (load_providers t)
+
+(* ---- pricing ---------------------------------------------------------- *)
+
+let load_pricing t : (string * (string * Pricing.price) list) list =
+  match Util.read_json (pricing_path t) ~default:(`Assoc [("providers", `Assoc [])]) with
+  | j ->
+    (match Util.member "providers" j with
+     | Some (`Assoc kvs) ->
+       List.map
+         (fun (prov, v) ->
+           let models = match Util.member "models" v with Some (`Assoc m) -> m | _ -> [] in
+           (prov,
+            List.filter_map
+              (fun (m, pj) -> match Pricing.of_json pj with Some p -> Some (m, p) | None -> None)
+              models))
+         kvs
+     | _ -> [])
+  | exception _ -> []
+
+let save_pricing t (ps : (string * (string * Pricing.price) list) list) =
+  Util.write_json_atomic (pricing_path t)
+    (`Assoc
+       [ ("providers",
+          `Assoc
+            (List.map
+               (fun (prov, models) ->
+                 (prov, `Assoc [("models", `Assoc (List.map (fun (m, p) -> (m, Pricing.to_json p)) models))]))
+               ps)) ])
+
+let set_price t ~provider ~model (p : Pricing.price) =
+  let ps = load_pricing t in
+  let models = match List.assoc_opt provider ps with Some m -> m | None -> [] in
+  let models = (model, p) :: List.remove_assoc model models in
+  let ps = (provider, models) :: List.remove_assoc provider ps in
+  save_pricing t ps
+
+let lookup_price t ~provider ~model : Pricing.price option =
+  match List.assoc_opt provider (load_pricing t) with
+  | Some models ->
+    (match List.assoc_opt model models with
+     | Some p -> Some p
+     | None ->
+       (* fall back to the provider registry's own pricing snapshot *)
+       (match find_provider t provider with
+        | Some p -> List.assoc_opt model p.pricing
+        | None -> None))
+  | None ->
+    (match find_provider t provider with
+     | Some p -> List.assoc_opt model p.pricing
+     | None -> None)
+
+(* ---- keys ------------------------------------------------------------- *)
+
+let key_to_json (k : key) : Yojson.Basic.t =
+  `Assoc
+    ([ ("id", `String k.id);
+       ("principal", `String k.principal);
+       ("key_hash", `String k.key_hash);
+       ("created_at", `String k.created_at) ]
+     @ (match k.provider with Some p -> [("provider", `String p)] | None -> [])
+     @ (match k.expires_at with Some e -> [("expires_at", `Float e)] | None -> [])
+     @ (match k.max_tokens_per_hour with Some n -> [("max_tokens_per_hour", `Int n)] | None -> [])
+     @ (match k.max_cost_per_day with Some c -> [("max_cost_per_day", `Float c)] | None -> [])
+     @ (match k.max_concurrent_requests with Some n -> [("max_concurrent_requests", `Int n)] | None -> [])
+     @ (match k.revoked_at with Some r -> [("revoked_at", `String r)] | None -> []))
+
+let key_of_json j : key option =
+  let open Util in
+  match (member_s "id" j, member_s "principal" j, member_s "key_hash" j) with
+  | Some id, Some principal, Some key_hash ->
+    Some
+      { id; principal; key_hash;
+        provider = member_s "provider" j;
+        created_at = (match member_s "created_at" j with Some s -> s | None -> "");
+        expires_at = member_f "expires_at" j;
+        max_tokens_per_hour = member_i "max_tokens_per_hour" j;
+        max_cost_per_day = member_f "max_cost_per_day" j;
+        max_concurrent_requests = member_i "max_concurrent_requests" j;
+        revoked_at = member_s "revoked_at" j }
+  | _ -> None
+
+let load_keys t : (string * key) list =
+  match Util.read_json (keys_path t) ~default:(`Assoc [("keys", `Assoc [])]) with
+  | j ->
+    (match Util.member "keys" j with
+     | Some (`Assoc kvs) -> List.filter_map (fun (id, v) ->
+         match key_of_json v with Some k -> Some (id, k) | None -> None) kvs
+     | _ -> [])
+  | exception _ -> []
+
+let save_keys t (ks : (string * key) list) =
+  Util.write_json_atomic (keys_path t)
+    (`Assoc [("keys", `Assoc (List.map (fun (id, k) -> (id, key_to_json k)) ks))])
+
+let find_key_by_hash t hash =
+  List.find_opt (fun (_, k) -> k.key_hash = hash) (load_keys t)

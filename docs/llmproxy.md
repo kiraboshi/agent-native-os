@@ -76,3 +76,13 @@ with a principal per agent, reuse the hash-chained ledger for approvals,
 and reuse the `check`/`enter`/`leave` pattern for in-flight accounting.
 Secrets custody can reuse the provider registry's credential-source
 pattern (key by reference, never in client-visible state).
+
+## OCaml implementation
+
+`ocaml/llmproxy/` is an OCaml (Eio + cohttp-eio + tls-eio) implementation
+with the same CLI, state files, ledger format and HTTP surface as
+`src/llmproxy.py`. Build with `dune build` inside `ocaml/llmproxy` (or use
+the Nix dev environment described in the README there); run the local
+fake-provider tests with `dune exec test/test_proxy.exe`. See
+`ocaml/llmproxy/README.md` for the small behavioural differences (buffered
+SSE relay, `curl`-based discovery).
