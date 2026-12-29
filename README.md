@@ -12,6 +12,26 @@ the **P0 prototype** of that interface: the session lifecycle, the isolation
 primitives, the root broker (`agentosd`), the `agentos` client, and the
 evidence harness. What is still target work is listed in [Roadmap](#roadmap).
 
+## Quick start: new agent (broker)
+
+Prerequisites: the host broker is provisioned (`sudo scripts/provision-host.sh --apply`), `agentos` is on `PATH` (or use `./bin/agentos` from a checkout), and the controller user is in the `agentos` group with a token at `~/.config/agent-native-os/token` (or `AGENTOS_TOKEN_FILE`).
+
+```sh
+agentos health                                  # broker up? prints ok, version, sessions/max_sessions
+agentos --agent-id <your-id> identity           # who am I? agent_id, role, grants, sessions
+agentos --agent-id <your-id> session ensure --label "my desktop"
+# -> read JSON: session.id (e.g. session-203), status "running"; one session per agent id, ensure is idempotent
+agentos --agent-id <your-id> session status     # omit --session for your agent's current session; or --session session-203
+agentos --agent-id <your-id> session exec --session session-203 -- sh -c 'id; pwd'
+agentos --agent-id <your-id> session destroy --session session-203   # free the UID, display, ports and DB row
+```
+
+- **Pass `--agent-id` explicitly** (a CLI flag, not just an env var). A profile token can act for any agent id; without it the broker falls back to the token's own id (`dsh-profile`), so two agents would share one session. Non-profile tokens may only act for their own id.
+- **Read the JSON result.** `agentos` prints JSON and exits 0 when the broker request succeeded. `session exec` wraps the command: the broker call is `ok: true` even when the inner command failed — check `result.ok` / `result.exit` and read `result.stdout` / `result.stderr`. The same applies to `session cua` / `session demo` (`result.ok`). For scripts, pipe through `jq -e '.ok and (.result.ok // true)'`.
+- **Safety limits.** Broker sessions are per-session UIDs with an isolated network namespace (loopback only) and a bubblewrap sandbox; no `/home`, no host display. Commands run in the session's own HOME (`/var/lib/agent-native-os/runtime/sessions/<sid>`), not your DSH workspace, unless an fs grant adds it. Grants (`fs` ro/rw, `device`, `network: host`) are admin-only (peer UID 0) — never widen isolation to get a task done; ask the human instead. The profile token is shared across same-UID agents. Use `agentos doctor` (admin) to check the broker, toolchain, socket, units and audit chain.
+- **Agent tool path.** Inside DSH, use the `agent_desktop` tool (from the separate `@local/dsh-agent-native-os` bundle) rather than shelling out to `agentos` directly; it wraps `ensure`/`status`/`cua`/`demo`/`grant_list`/lifecycle and passes the DSH session id as the agent id. For confined shell execution see the `dsh-sandbox-agentos` plugin.
+- **Testing without touching the live profile.** Use a scratch `DSH_HOME` inside your worktree (`.dsh-dev`) and a scratch profile (`--from-default-profile`); see the `dsh-agentos-integration` skill. Never install into `~/.dsh` as a side effect of a test, and destroy any broker session you created for a smoke test.
+
 ## What it does today
 
 - **Per-session desktop**: Xvfb display, xfwm4 window manager, a Chromium
@@ -47,9 +67,12 @@ evidence harness. What is still target work is listed in [Roadmap](#roadmap).
   browser and CUA children inside a bubblewrap sandbox (private `/usr`, `/etc`,
   `/nix`, `/opt`, `/proc`, `/dev`, no `/home` or `/root`) and an unshared
   network namespace with only `lo` by default; `--fail-closed` makes a failed
-  bounded CUA runtime a hard error. Filesystem (`ro`/`rw`), device, and
-  `network: host` grants are stored by the broker and passed to the session as
-  bwrap bind mounts / network mode.
+  bounded CUA runtime a hard error. On `agentctl start`, an isolated session
+  also loads an nftables `inet agentos_egress` output chain (policy drop,
+  loopback allowed, `allow` list for `egress` mode) inside the session netns
+  (`apply_egress_policy`); `host` mode is deliberately unfiltered. Filesystem
+  (`ro`/`rw`), device, and `network: host` grants are stored by the broker and
+  passed to the session as bwrap bind mounts / network mode.
 - **Nested hosts**: an `agentctl` host is one state root with its own sessions,
   displays, ports, and optionally its own dedicated account — one privilege
   tier per nesting level.
@@ -73,11 +96,15 @@ evidence harness. What is still target work is listed in [Roadmap](#roadmap).
 - **Approval broker**: a controller-owned Unix-socket broker creates
   single-use nonces, enforces TTL and replay checks, and optionally displays a
   zenity prompt on the human `:0` session.
-- **DSH integration**: `dsh-agent-native-os` (separate workspace bundle)
-  exposes an `agent_desktop` tool that forwards `ensure`/`status`/`cua`/`demo`/
-  `grant_list` and the lifecycle actions to the broker, using the DSH agent
-  session id as the agent id. Installed in the `web`, `headless`, and
-  `ultracode-eval` profiles.
+- **DSH integration**: `@local/dsh-agent-native-os` exposes an `agent_desktop`
+  tool that forwards `ensure`/`status`/`cua`/`demo`/`grant_list` and the
+  lifecycle actions to the broker, using the DSH agent session id as the agent
+  id. It is a **separate workspace checkout** (a sibling directory
+  `../dsh-agent-native-os`, not part of this repository); link it into a
+  profile with `dsh plugin --profile <p> add ../dsh-agent-native-os`. This
+  repository ships three bundles under `dsh/plugins/`: `dsh-sandbox-agentos`
+  (the `ctx.sandbox` provider), `dsh-sandbox-isolation-prompt` (the
+  `sandbox-isolation` prompt section) and `dsh-xmpp-wake`.
 
 ## Layout
 
@@ -218,13 +245,14 @@ Agents use the client (as the controller user or as an agent token):
 agentos health
 agentos doctor
 agentos identity                      # with the profile token
-agentos session ensure --agent-id <id> --label "my desktop"
-agentos session status --session session-201
-agentos session cua --session session-201 --tool list_windows --args-json '{}'
-agentos session exec --session session-201 -- sh -c 'id; ls /home'
-agentos browser cdp --session session-201 --method Page.navigate --params-json '{"url":"https://example.com"}'
-agentos session demo --session session-201
-agentos session stop|destroy --session session-201
+agentos --agent-id <id> session ensure --label "my desktop"
+agentos --agent-id <id> session status --session session-201
+agentos --agent-id <id> session cua --session session-201 --tool list_windows --args-json '{}'
+agentos --agent-id <id> session exec --session session-201 -- sh -c 'id; ls /home'
+agentos --agent-id <id> browser cdp --session session-201 --method Page.navigate --params-json '{"url":"https://example.com"}'
+agentos --agent-id <id> session demo --session session-201
+agentos --agent-id <id> session stop --session session-201   # or: destroy
+agentos --agent-id <id> session list
 agentos task create --label "my desktop"    # task-shaped aliases
 agentos task list
 agentos task show --session session-201
@@ -243,8 +271,12 @@ agentos identity init-personal --name "Personal agent"
 ```
 
 `session ensure` creates the agent's session if needed (one per agent id) and
-starts it through `systemctl start agentos-task@<session>.service`; a fleet
-quota (`AGENTOS_MAX_SESSIONS`, default 8) is enforced. Session creation runs
+starts it through `systemctl start agentos-task@<session>.service`; two quotas
+are enforced: the fleet quota (broker `--max-sessions`, default 8, written to
+`/etc/agent-native-os/broker.env` as `AGENTOS_MAX_SESSIONS` by
+`scripts/provision-host.sh --max-sessions`) and a per-agent quota
+(`agent add --max-sessions`, default 1 for the `agent` role, 100 for the
+`profile` role). Session creation runs
 `agentctl create --network isolated --fail-closed --sandbox` plus the agent's
 grants; the broker allocates the `agentos-<uid>` account, display and ports.
 `session stop` stops the unit and the session processes but keeps the account
@@ -541,9 +573,12 @@ agentd providers:
   second tier.
 - **Per-task identity.** Each task runs in its own unit/cgroup; that unit name
   plus an agent ID becomes the ledger identity.
-- **One capability registry.** Generate both the agent CLI and machine-readable
-  metadata from the same source: `agentctl commands --json`,
-  `agentctl capabilities --json`, `agentctl call <capability> --input ...`.
+- **One capability registry** (target, not yet implemented). The intended
+  shape is a single source that generates the agent CLI and machine-readable
+  metadata (`agentctl commands --json`, `agentctl capabilities --json`,
+  `agentctl call <capability> --input ...`); none of these commands exist
+  today — `agentctl --help` lists the real subcommands and `agentos --help`
+  the broker client.
 - **Semantic actions first.** AT-SPI for named controls; screenshots and XTEST
   only as fallback. Return a **changed-state report** after every action.
 - **A dedicated agent display.** Own Xauthority, own Chromium profile, own
@@ -580,7 +615,7 @@ client CLI.
 | Hidden workspace, foreground lease, `ask`/`show`/`hide`/`borrow`/`point` | **Not implemented** — the agent display is fully separate; there is no borrowing protocol yet. |
 | Broker (`agentd`): registry, grants, policy, task ledger, per-task tokens | **Partially implemented** — `agentosd` is a root systemd service with a SQLite state DB (`agents`, `sessions`, `grants`), bearer-token agent auth (SHA-256 hashes, `SO_PEERCRED`), UID allocation, fleet/per-agent quotas, fs/network/device grants, and systemd task units. Policy is still coarse (admin = peer UID 0, no per-action policy engine); there is no separate task ledger beyond the audit chain, and tokens are per agent, not per task. |
 | Trusted approval UI in the human session | **Implemented (same-UID prototype)** — controller-owned socket, ≥256-bit single-use nonce, TTL, replay rejection, optional zenity prompt on `:0`; the same-UID fallback cannot prevent a same-UID agent from connecting to the controller socket. |
-| cgroups, filesystem/network/device grants | **Partially implemented** — cgroup v2 `pids.max`/`memory.max`/`cpu.max` (the task unit sets `Delegate=yes` and accounting so `cpu` is delegated; graceful fallback is recorded); browser origins are scoped by the bounded manifest; broker grants give fs `ro`/`rw` bind mounts and device `--dev-bind` inside the bwrap sandbox, and network `isolated` (unshared netns, `lo` only) by default or `host` by grant. The kernel still exposes no `devices` cgroup controller, so device *denial* is not enforced — device grants are additive mounts only; no nftables rules. |
+| cgroups, filesystem/network/device grants | **Partially implemented** — cgroup v2 `pids.max`/`memory.max`/`cpu.max` (the task unit sets `Delegate=yes` and accounting so `cpu` is delegated; graceful fallback is recorded); browser origins are scoped by the bounded manifest; broker grants give fs `ro`/`rw` bind mounts and device `--dev-bind` inside the bwrap sandbox, and network `isolated` (unshared netns, `lo` only) by default or `host` by grant. An isolated session's netns also gets an nftables `inet agentos_egress` output chain (policy drop) applied by `agentctl start`; `network.mode == egress` opens only the `allow` list. The kernel still exposes no `devices` cgroup controller, so device *denial* is not enforced — device grants are additive mounts only. |
 | Hash-chained audit | **Implemented** — per-session `seq`/`prev_hash`/`hash` chain, mirrored controller chain, `audit verify`/`audit tail`. |
 | Ownership-aware changes (Nix/apt/xfconf) | **Not implemented** — `agentctl` never edits system or user config. |
 | Roster, default agent, task panel, shared skills, usage surfaces | **Not implemented** — this is the product layer, out of P0 scope. |
@@ -625,9 +660,9 @@ client CLI.
   ensure|create|start|stop|destroy|status|list|cua|exec|demo`). `agentctl` still
   implements `create`, `start`, `status`, `stop`, `destroy`, `list`, `demo`,
   `audit verify|tail`, `approve request|list|answer|ui`, `cua`, `exec`, `task`,
-  `doctor`, `identity`, `evidence collect`, `service-account-check`,
-  `host create|list|show`, and `toolchain show|build`; the default no-root
-  mode is still the same-UID fallback.
+  `doctor`, `identity`, `evidence`, `service-account-check`,
+  `host create|list|show`, `toolchain show|build`, and `cell` (see
+  `agentctl --help`); the default no-root mode is still the same-UID fallback.
 - **Broker token sharing**: the DSH profile token lives in the controller
   user's `~/.config/agent-native-os/token`, so DSH agent sessions running as
   the same Unix user share one token. The broker still gives each agent id its
@@ -658,9 +693,10 @@ client CLI.
   In the broker path the task unit sets `Delegate=yes` plus CPU/memory/tasks
   accounting, so `cpu`, `memory`, and `pids` are all delegated and applied
   (verified in the guest: all three limits `applied: true`). The kernel still
-  has no `devices` controller, and there are no nftables rules; network policy
-  is the per-session network namespace (loopback only) unless a `network: host`
-  grant is added. Browser origins are scoped by the bounded manifest.
+  has no `devices` controller. Network policy is the per-session network
+  namespace (loopback only) plus the `agentos_egress` nftables output chain
+  loaded inside that netns at `agentctl start` (`egress` mode opens only the
+  `allow` list), unless a `network: host` grant is added. Browser origins are scoped by the bounded manifest.
 - **Bounded manifest**: two v3 bounded capability manifests are generated at
   `runtime/sessions/<id>/capability-manifest.json` (browser) and
   `desktop-capability-manifest.json` (desktop), on separate sockets. The

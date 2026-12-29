@@ -15,7 +15,7 @@ env). Prefer the lightest tier that fits the job.
 | --- | --- | --- |
 | **unkernel (wasm Linux)** | typical command execution and test environments | default for ordinary shell work and tests: fast boot, low memory, wasm Linux kernel inside the host Node process, 9p workspace mounts (ro/rw) |
 | **QEMU** | needs a real kernel, device emulation, its own disk image (disk quota, boot-time behavior) | full VM; `-virtfs` 9p mounts; TCG works without KVM |
-| **display tier** | GUI/browser work | per-agent UID, X display, Chromium; the agent's private desktop session |
+| **display tier** | GUI/browser work | per-agent UID, X display, Chromium; the agent's private desktop session. Reach it through the DSH `agent_desktop` tool or the `agentos` broker CLI (`health`, `identity`, `session ensure|status|exec`) — see README "Quick start: new agent (broker)". Do not drive `:0` or `agentctl` directly from an isolated tier |
 | **host** | no isolation; only when the task explicitly requires the host | never assume host access from inside an isolated tier |
 
 ## Shared policy
@@ -27,16 +27,27 @@ env). Prefer the lightest tier that fits the job.
   fixed-size qcow2 workspace disk for QEMU.
 - `mounts: [{host, guest, mode: ro|rw}]` — `mode` defaults to `rw`; `ro` is
   opt-in and host-enforced (9p `readOnly` / QEMU `readonly=on`).
-- `network: {mode: isolated|none|host|egress, allow}` — `isolated`/`none` are
-  loopback only; `egress` opens only the `allow` list; `host` is deliberately
-  unfiltered. `agentctl start` applies the nftables `agentos_egress` output
-  chain inside the session netns; per-host policy is
-  `agentctl host create --network-policy isolated|host|egress` (isolated is a
-  ceiling).
+- `network: {mode: isolated|none|host|egress, allow}` — `isolated`/`none`
+  (and the alias `loopback`) are loopback only; `egress` opens only the
+  `allow` list (IP/CIDR or host names); `host` is deliberately unfiltered.
+  For the display tier, `agentctl start` loads the nftables `inet
+  agentos_egress` output chain (policy drop, loopback allowed) inside the
+  session netns (`apply_egress_policy`), and `egress` mode adds the `allow`
+  entries. Broker-created sessions get `network: isolated` by default; a
+  `network: host` grant (admin-only, peer UID 0) switches a session to host
+  networking. Per-host policy is `agentctl host create --network-policy
+  isolated|host|egress` (default `isolated`; an isolated host is a ceiling, a
+  session cannot widen it).
+
+The config schema is the `config.py` dataclasses loaded by
+`SandboxConfig.from_dict`: required `kind` (`display`|`qemu`|`unkernel`) and
+`tier`; optional `name`, `image`, `resources` (above; legacy top-level `cpus`
+/ `memory_mb` are also accepted), `mounts`, `network`, `ports`, `env`.
+`python3 sandbox/config.py defaults <kind>` prints a valid starting point.
 
 `python3 sandbox/config.py validate FILE`, `policy FILE`, `qemu-argv FILE`,
-`qemu-mounts FILE`, `unkernel_options()` and `display_plan()` materialise the
-same document for each backend.
+`qemu-mounts FILE`, `display-plan FILE`, `unkernel_options()` and
+`display_plan()` materialise the same document for each backend.
 
 ## Mount rule (important)
 
