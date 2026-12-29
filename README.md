@@ -355,8 +355,10 @@ program/runtime tree read-write with a guest**: the guest can mutate it (an
 in-guest `npm install` against a mounted DSH runtime pruned a host native
 module once).  `config.py validate()` and `unkernel_mux.mjs` refuse an `rw`
 mount whose host path is under a system tree (`/bin`, `/sbin`, `/usr`, `/lib*`,
-`/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/var`, `/opt`, `/nix`); `ro`
-is allowed only for reading.  Guest programs should be fresh, self-contained
+`/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/var`, `/opt`, `/nix`) or a
+per-user private tree (`~/.config`, `~/.local`, `~/.ssh`, `~/.gnupg`, `~/.dsh`,
+`~/.cache`, `~/.npm`, … — credentials and tool state, not workspaces); `ro` is
+allowed only for reading.  Guest programs should be fresh, self-contained
 installs — pinned through Nix — not host directories.  User data workspaces
 (under `/home`, `/tmp`, a checkout) are allowed `rw`:
 

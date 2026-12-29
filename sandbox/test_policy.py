@@ -92,9 +92,14 @@ class PolicyTests(unittest.TestCase):
 
     def test_system_tree_mounts(self):
         for path in ("/usr", "/bin", "/sbin", "/etc", "/lib", "/nix/store/x",
-                     "/usr/lib/node_modules"):
+                     "/usr/lib/node_modules",
+                     "/home/kirakira/.config", "/home/kirakira/.config/gh",
+                     "/home/kirakira/.config/agent-native-os/token",
+                     "/home/kirakira/.local", "/home/kirakira/.local/share",
+                     "/home/kirakira/.ssh", "/home/kirakira/.gnupg",
+                     "/home/kirakira/.dsh"):
             self.assertTrue(config.is_system_host_path(path), path)
-        for path in ("/home/kirakira/code", "/tmp/ws", "/home/kirakira/.dsh"):
+        for path in ("/home/kirakira/code", "/tmp/ws", "/home/kirakira"):
             self.assertFalse(config.is_system_host_path(path), path)
 
         # rw of a system tree is refused; ro is allowed for inspection

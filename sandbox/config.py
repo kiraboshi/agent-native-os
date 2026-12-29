@@ -45,15 +45,34 @@ SYSTEM_HOST_ROOTS = (
 # User home trees are allowed (workspaces live there) but never read-write
 # as a whole home: the guard checks for exact system roots below; a home
 # directory mount is legitimate for data workspaces.
+#
+# Per-user config/state trees hold credentials and tool state, not
+# workspaces: ~/.config/agent-native-os/token, ~/.config/agent-xmpp,
+# ~/.config/gh, ~/.ssh, ~/.gnupg, ~/.local/share, ~/.local/state, ...  They
+# must never be shared with a guest.  A data workspace lives in the home
+# directory itself (a checkout, a project dir) and is allowed.
+USER_PRIVATE_SUFFIXES = (
+    "/.config", "/.local", "/.ssh", "/.gnupg", "/.aws", "/.kube",
+    "/.dsh", "/.cache", "/.npm", "/.pnpm-store", "/.cargo", "/.rustup",
+    "/.mozilla", "/.thunderbird", "/.pki",
+)
 
 
 def is_system_host_path(host: str) -> bool:
-    """True when a host mount source is (or is inside) a system tree."""
+    """True when a host mount source is (or is inside) a system tree or a
+    per-user private config/state tree."""
     import os
 
     norm = os.path.normpath(os.path.abspath(host))
     for root in SYSTEM_HOST_ROOTS:
         if norm == root or norm.startswith(root + os.sep):
+            return True
+    for suffix in USER_PRIVATE_SUFFIXES:
+        # /home/<user>/.config and anything under it, for any user
+        if norm.endswith(suffix) or norm.startswith(suffix + os.sep):
+            return True
+        marker = suffix + os.sep
+        if marker in norm + os.sep:
             return True
     return False
 

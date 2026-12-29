@@ -54,9 +54,18 @@ const SYSTEM_HOST_ROOTS = [
   "/bin", "/sbin", "/usr", "/lib", "/lib32", "/lib64", "/libx32",
   "/etc", "/boot", "/dev", "/proc", "/sys", "/run", "/var", "/opt", "/nix",
 ];
+// Per-user private config/state trees: credentials and tool state, never a
+// workspace.  Keep in sync with USER_PRIVATE_SUFFIXES in sandbox/config.py.
+const USER_PRIVATE_SUFFIXES = [
+  "/.config", "/.local", "/.ssh", "/.gnupg", "/.aws", "/.kube",
+  "/.dsh", "/.cache", "/.npm", "/.pnpm-store", "/.cargo", "/.rustup",
+  "/.mozilla", "/.thunderbird", "/.pki",
+];
 function isSystemHostPath(p) {
   const norm = resolve(p);
-  return SYSTEM_HOST_ROOTS.some((r) => norm === r || norm.startsWith(r + "/"));
+  if (SYSTEM_HOST_ROOTS.some((r) => norm === r || norm.startsWith(r + "/"))) return true;
+  return USER_PRIVATE_SUFFIXES.some((s) =>
+    norm.endsWith(s) || norm.startsWith(s + "/") || (norm + "/").includes(s + "/"));
 }
 for (const m of cfg.mounts ?? []) {
   if ((m.mode ?? "rw") === "rw" && isSystemHostPath(m.host)) {
