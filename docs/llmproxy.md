@@ -1,0 +1,78 @@
+# llmproxy — in-house LLM gateway
+
+`src/llmproxy.py` is a small, dependency-free (stdlib-only) transparent LLM
+API proxy for agent-native-os. It implements the `cellquota` role from
+`spec/cell.md` §7 and is written as a library so the same core can back a
+side-effect broker or a secrets custodian later.
+
+## What it does
+
+- **Provider registry**: register a provider with its base URL and a
+  credential source (`--api-key-env` or `--api-key-file`). The real key is
+  stored in the controller-owned state dir (0600) and never leaves the proxy.
+- **Model enumeration**: `--discover` (or `provider refresh`) calls the
+  provider's `/models` endpoint, stores the model list and, when the listing
+  carries prices (trymorse `tiers[].price`, micros per million tokens), fills
+  the cost table automatically.
+- **Cost table**: `pricing set` (manual, per model, USD per Mtok by default,
+  `--unit token` also accepted) and `pricing import` (JSON map or a discovery
+  listing). Per-token USD is stored; a manual entry overrides discovery.
+- **Proxy keys**: `key issue --principal ID [--provider P]
+  [--max-tokens-per-hour N] [--max-cost-per-day C]
+  [--max-concurrent-requests N] [--expires 8h]`. Keys are `sk-cell-…`; only
+  their SHA-256 hash is stored. `key revoke` is immediate.
+- **Transparent pass-through**: method, path, query, request body and
+  response bytes (including SSE streams) are relayed unchanged. The proxy
+  only swaps the `Authorization` header to the provider key and reads the
+  JSON `usage` from the final SSE chunk or the JSON body.
+- **Token metrics**: every request appends a hash-chained `usage` record to
+  `ledger.jsonl` (prompt/completion/cached/total tokens, cost, status,
+  streamed, disconnected, request id). `usage [--principal] [--since]` sums
+  a window; `ledger verify` recomputes the chain.
+- **Enforcement**: quota checks before forwarding; 429 with a reason code
+  (`max_tokens_per_hour`, `max_cost_per_day`, `max_concurrent_requests`).
+  A client that disconnects mid-stream keeps its in-flight slot until the
+  upstream finishes (documented residual: one in-flight request may be
+  under-counted).
+
+## Routing
+
+- `POST /v1/chat/completions` → the key's bound provider (or the only one
+  registered), path passed through as-is, appended to the provider base URL
+  path unless already prefixed.
+- `POST /p/<provider>/<rest>` → explicit provider; prefix stripped and
+  `<rest>` appended to the base URL path.
+- `GET /health` → proxy status and ledger verification (no auth).
+
+Clients (DSH cell profiles) point `baseURL` at `http://127.0.0.1:<port>` and
+use a proxy key as the API key. The real provider key stays in the state
+dir.
+
+## CLI
+
+```
+llmproxy [--state DIR] serve [--host 127.0.0.1] [--port 18080]
+llmproxy [--state DIR] provider add NAME --base-url URL (--api-key-env E | --api-key-file F)
+        [--models-url URL] [--discover] [--force]
+llmproxy [--state DIR] provider list|show|remove|refresh NAME
+llmproxy [--state DIR] pricing set PROVIDER MODEL --input P --output P
+        [--cached-input P] [--currency USD] [--unit mtok|token]
+llmproxy [--state DIR] pricing import PROVIDER FILE.json
+llmproxy [--state DIR] pricing list [--provider NAME]
+llmproxy [--state DIR] key issue --principal ID [...] | key list | key revoke ID
+llmproxy [--state DIR] usage [--principal ID] [--since 24h]
+llmproxy [--state DIR] ledger verify
+llmproxy [--state DIR] doctor
+```
+
+State dir default: `$LLMPROXY_STATE` or `/var/lib/agent-native-os/llmproxy`
+(controller-owned, 0700).
+
+## Reuse
+
+The module exposes `Store`, `Ledger`, `Meter`, `discover_models`,
+`usage_cost_usd` and `make_server`. A side-effect broker can issue keys
+with a principal per agent, reuse the hash-chained ledger for approvals,
+and reuse the `check`/`enter`/`leave` pattern for in-flight accounting.
+Secrets custody can reuse the provider registry's credential-source
+pattern (key by reference, never in client-visible state).
