@@ -120,6 +120,21 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 3
 fi
 
+# Always leave a controller-readable copy of the run output.  The demo is
+# normally launched through sudo from a terminal; relying on the caller's
+# shell redirection made failed runs invisible when the output stayed on the
+# terminal.
+LOG_FILE=${AGENT_DEMO_LOG:-/tmp/hardened-demo.log}
+if [ -d /tmp ] && [ -w /tmp ]; then
+  rm -f -- "$LOG_FILE"
+  : > "$LOG_FILE"
+  chmod 0644 "$LOG_FILE" 2>/dev/null || true
+  exec > >(tee "$LOG_FILE") 2>&1
+  printf 'log: %s\n' "$LOG_FILE"
+fi
+printf 'repo: %s\n' "$REPO_ROOT"
+printf 'commit: %s\n' "$(git -C "$REPO_ROOT" -c safe.directory="$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+
 GLOBAL=()
 [ -n "$HOST" ] && GLOBAL=(--host "$HOST")
 
