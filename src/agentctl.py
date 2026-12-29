@@ -1202,7 +1202,13 @@ def start_dbus(s: Session) -> int:
         cmd.insert(1, f"--config-file={cfg}")
     else:
         cmd.insert(1, "--session")
-    p = _spawn(s.child_cmd(cmd), s.env(), s.logs_dir / "dbus.log", cwd=s.dir,
+    full_cmd = s.child_cmd(cmd)
+    logfile = s.logs_dir / "dbus.log"
+    try:
+        logfile.write_text(f"dbus command: {full_cmd!r}\n", encoding="utf-8")
+    except OSError:
+        pass
+    p = _spawn(full_cmd, s.env(), logfile, cwd=s.dir,
                cgroup=s.cgroup_path)
     if not wait_for(lambda: sock.exists(), timeout=10):
         detail = ""
