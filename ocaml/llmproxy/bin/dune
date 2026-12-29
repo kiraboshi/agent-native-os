@@ -1,0 +1,5 @@
+(executable
+ (name main)
+ (public_name llmproxy)
+ (package llmproxy)
+ (libraries llmproxy cmdliner eio_main yojson unix))

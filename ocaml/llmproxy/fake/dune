@@ -1,0 +1,3 @@
+(executable
+ (name fake_provider)
+ (libraries eio_main cohttp-eio yojson))

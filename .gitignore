@@ -25,3 +25,7 @@ current
 __pycache__/
 *.pyc
 cells/
+
+# OCaml build artifacts and local llmproxy state (contains provider API keys).
+ocaml/llmproxy/_build/
+.llmproxy-state/

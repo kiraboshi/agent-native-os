@@ -1,0 +1,4 @@
+(library
+ (name llmproxy)
+ (libraries eio eio_main cohttp-eio tls-eio ca-certs yojson digestif
+            mirage-crypto-rng mirage-crypto-rng.unix unix str domain-name))
