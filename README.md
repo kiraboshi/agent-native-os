@@ -316,6 +316,30 @@ only sees the read-only `/nix/store` — this keeps least privilege and
 controller-owned tools intact. `agentctl status` reports the toolchain in use.
 `revoke`/`destroy` drop the reference; GC reclaims the store path.
 
+## unkernel sandbox spike (wasm Linux)
+
+A lightweight third tier next to the display session and QEMU: a Linux 7.x
+kernel compiled to WebAssembly (`pithings/unkernel`) runs in the host's Node
+process. `sandbox/` holds the shared configuration document
+(`sandbox/config.py`: one JSON schema for `display`, `qemu` and `unkernel`
+backends) and the spike multiplexer (`sandbox/unkernel_mux.mjs`), which boots
+N kernels in one process and runs them inline on one thread or in workers.
+
+```sh
+nix build .#unkernel-js .#unkernel-alpine --out-link result-unkernel
+UNKERNEL_CACHE_DIR=$PWD/.cache ./result-unkernel/bin/unkernel-mux \
+    --distro ./result-unkernel-alpine --config sandbox.json --count 4 --json
+```
+
+`flake.nix` pins the npm package and the Alpine image by hash and exposes
+`sandbox-config` (defaults for the three backends). The config is backend
+neutral: `memory_mb`, `cpus`, `mounts` (`host`, `guest`, `ro`/`rw`), `network`
+(`none`/`host`/`egress`) and `ports` map to unkernel `memoryMiB`/`cpus`/9p
+mounts/`directBackend`/`vm.connect`, to qemu `-m`/`-smp`/`-virtfs`/`-netdev`
+(`sandbox/config.py qemu-argv`), and to the display session's netns/loopback
+bind plan (`sandbox/config.py display-plan`). The wasm tier is experimental:
+aarch64 guest only, no GPU/display, no host x86-64 binaries.
+
 ## Session processes
 
 | process | role |

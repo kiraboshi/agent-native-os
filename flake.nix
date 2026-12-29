@@ -58,6 +58,16 @@
         bubblewrap = pkgs.bubblewrap;
       };
 
+      # The shared sandbox configuration document. One schema (sandbox/config.py)
+      # describes display, qemu and unkernel backends; the runtime reads this
+      # JSON from the store so provisioning and runtime never disagree.
+      sandboxConfig = pkgs.runCommand "agent-sandbox-config" { } ''
+        mkdir -p $out
+        ${tools.python3}/bin/python3 ${./sandbox/config.py} defaults unkernel > $out/unkernel.json
+        ${tools.python3}/bin/python3 ${./sandbox/config.py} defaults qemu > $out/qemu.json
+        ${tools.python3}/bin/python3 ${./sandbox/config.py} defaults display > $out/display.json
+      '';
+
       # One immutable store path: bin/ is a symlink farm of every tool the
       # session is allowed to execute, plus env.json (static environment
       # materialised at provision time; the agent never runs nix).
@@ -89,10 +99,44 @@
         {"PATH_NOTE": "prepend $out/bin to PATH", "CUA_DRIVER_TELEMETRY": "0", "NO_AT_BRIDGE": "0"}
         EOF
       '';
+      # unkernel: Linux 7.x compiled to WebAssembly (the wasm sandbox backend).
+      # The npm package is fetched by Nix with a fixed hash; the Alpine distro
+      # image is a fixed-hash release asset. Kernel and busybox are GPL-2.0,
+      # the SDK is MIT.  The multiplexer is the spike entry point.
+      unkernel-js = pkgs.stdenv.mkDerivation {
+        pname = "unkernel";
+        version = "0.3.0-261211-8c60aa6";
+        src = pkgs.fetchurl {
+          url = "https://registry.npmjs.org/unkernel/-/unkernel-0.3.0-261211-8c60aa6.tgz";
+          hash = "sha256-gXGIllenSpUdgk8byauLA0ez8SSqMTo89Pas1k7HWnQ=";
+        };
+        dontConfigure = true;
+        dontBuild = true;
+        installPhase = ''
+          mkdir -p $out/node_modules/unkernel $out/bin $out/lib
+          cp -r . $out/node_modules/unkernel/
+          cp ${./sandbox/unkernel_mux.mjs} $out/lib/unkernel_mux.mjs
+          cat > $out/bin/unkernel-mux <<EOF
+          #!/bin/sh
+          exec ${pkgs.nodejs}/bin/node $out/lib/unkernel_mux.mjs "\$@"
+          EOF
+          chmod +x $out/bin/unkernel-mux
+          cp -r ${sandboxConfig} $out/sandbox-config
+        '';
+      };
+
+      unkernel-distro = pkgs.fetchurl {
+        url = "https://github.com/pithings/unkernel/releases/download/v0.3.0-261211-8c60aa6/alpine.erofs";
+        hash = "sha256-e74O3NmWgkbgRaEbg0VN91SFETDhB5BBuC3CDks8AFA=";
+      };
+
     in
     {
       packages.${system} = {
         agent-toolchain = toolchain;
+        sandbox-config = sandboxConfig;
+        unkernel-js = unkernel-js;
+        unkernel-alpine = unkernel-distro;
         # Default package is the toolchain so `nix build .` just works.
         default = toolchain;
       };

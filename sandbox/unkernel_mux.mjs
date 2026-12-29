@@ -1,0 +1,146 @@
+// unkernel multiplexer: N wasm Linux kernels in one process, configured by the
+// shared sandbox config (sandbox/config.py, same JSON the display/qemu
+// backends will consume).
+//
+// usage: node unkernel_mux.mjs [--config FILE] [--distro FILE] [--workers]
+//                              [--count N] [--json]
+//
+// The config document is deliberately backend-neutral; only the fields that
+// make sense for a wasm kernel are used here:
+//   memory_mb -> memoryMiB, cpus -> cpus, mounts[].guest -> 9p mount path,
+//   mounts[].host + mode -> nodeFs(dir) + 9p readOnly spec, network.mode ->
+//   offline (none) or directBackend (host), env -> guest command env.
+//
+// Exit codes: 0 ok, 2 usage/config error, 3 boot or exec failure.
+
+import { createKernel, nodeFs, directBackend, fetchDistro } from "unkernel";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const args = process.argv.slice(2);
+const opt = (name, dflt) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 && i + 1 < args.length ? args[i + 1] : dflt;
+};
+const flag = (name) => args.includes(`--${name}`);
+
+const count = Number(opt("count", "1"));
+const useWorkers = flag("workers");
+const asJson = flag("json");
+const configPath = opt("config", null);
+const distroPath = opt("distro", null);
+
+function fail(code, msg) {
+  if (asJson) console.log(JSON.stringify({ ok: false, error: msg }));
+  else console.error(`unkernel_mux: ${msg}`);
+  process.exit(code);
+}
+
+let cfg;
+try {
+  cfg = configPath
+    ? JSON.parse(readFileSync(configPath, "utf8"))
+    : { kind: "unkernel", tier: "wasm", memory_mb: 512, cpus: 1, mounts: [], network: { mode: "none" }, env: {} };
+} catch (e) {
+  fail(2, `cannot read config ${configPath}: ${e.message}`);
+}
+if (cfg.kind !== "unkernel") fail(2, `config kind is ${cfg.kind}, expected unkernel`);
+if (!Number.isInteger(count) || count < 1 || count > 16) fail(2, `--count must be 1..16`);
+
+const rss = () => Math.round(process.memoryUsage().rss / 1048576);
+const out = { ok: false, kernels: [], rssMiB: rss() };
+
+// Build the kernel options once; each kernel gets its own copy of the
+// per-kernel mutable pieces (mounts, network) so kernels never share state.
+function kernelOptions() {
+  const o = {
+    memoryMiB: cfg.memory_mb ?? 512,
+    cpus: cfg.cpus ?? 1,
+    worker: useWorkers,
+    log: () => {},
+  };
+  if (distroPath) o.distro = resolve(distroPath);
+  const mounts = {};
+  for (const m of cfg.mounts ?? []) {
+    // readOnly is a mount spec option (not a nodeFs option): the 9p server
+    // enforces it and the guest mount is `ro`.
+    mounts[m.guest] = {
+      fs: nodeFs(resolve(m.host)),
+      readOnly: m.mode !== "rw",
+    };
+  }
+  if (Object.keys(mounts).length) o.mounts = mounts;
+  const mode = cfg.network?.mode ?? "none";
+  if (mode === "host") o.net = directBackend();
+  return o;
+}
+
+async function main() {
+  const distro = distroPath
+    ? resolve(distroPath)
+    : await fetchDistro("alpine").catch((e) => fail(3, `distro: ${e.message}`));
+  if (!distro) return;
+
+  const t0 = performance.now();
+  const vms = await Promise.all(
+    Array.from({ length: count }, () => createKernel({ ...kernelOptions(), distro })),
+  );
+  const bootMs = Math.round(performance.now() - t0);
+
+  const probe = "uname -m; nproc; echo MUX_OK; ls /mnt 2>/dev/null | head -3";
+  const t1 = performance.now();
+  const results = await Promise.all(
+    vms.map((vm, i) => vm.exec("sh", ["-c", `echo k${i}; ${probe}`], { env: cfg.env ?? {} })),
+  );
+  const execMs = Math.round(performance.now() - t1);
+
+  out.kernels = results.map((r, i) => ({
+    index: i,
+    exitCode: r.exitCode,
+    stdout: r.stdout.trim().split("\n"),
+    stderr: r.stderr.trim(),
+  }));
+  out.bootMs = bootMs;
+  out.execMs = execMs;
+  out.transport = useWorkers ? vms[0]?.transport ?? null : "inline";
+  out.rssMiB = rss();
+
+  // Mount check: guest sees host files under the configured guest path.
+  if ((cfg.mounts ?? []).length) {
+    const m = cfg.mounts[0];
+    const r = await vms[0].exec("sh", ["-c", `ls -la ${m.guest} 2>&1 | head -5`]);
+    out.mount = { guest: m.guest, stdout: r.stdout.trim().split("\n"), exitCode: r.exitCode };
+  }
+
+  out.ok = results.every((r) => r.exitCode === 0 && r.stdout.includes("MUX_OK"));
+  for (const vm of vms) {
+    try {
+      await vm.exec("sh", ["-c", "poweroff"], { timeout: 5000 });
+    } catch {
+      /* the kernel exits while poweroff runs; the session reset is expected */
+    }
+    try {
+      await vm.stop?.();
+    } catch {
+      /* already stopped */
+    }
+  }
+  out.rssAfterStopMiB = rss();
+  console.log(asJson ? JSON.stringify(out, null, 2) : render(out));
+  process.exit(out.ok ? 0 : 3);
+}
+
+function render(o) {
+  const lines = [];
+  for (const k of o.kernels) {
+    lines.push(`kernel ${k.index}: exit=${k.exitCode} ${JSON.stringify(k.stdout)}`);
+  }
+  if (o.mount) lines.push(`mount ${o.mount.guest}: ${JSON.stringify(o.mount.stdout)}`);
+  lines.push(
+    `boot=${o.bootMs}ms exec=${o.execMs}ms transport=${o.transport} rss=${o.rssMiB}MiB` +
+      (o.rssAfterStopMiB !== undefined ? ` afterStop=${o.rssAfterStopMiB}MiB` : ""),
+  );
+  return lines.join("\n");
+}
+
+main().catch((e) => fail(3, e?.stack ?? String(e)));
