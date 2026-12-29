@@ -1,0 +1,21 @@
+# Inserts the XMPP event-source plugin. It is disabled by default and ships
+# with no identity, channels, DMs, or task creation, so installing the bundle
+# cannot start a listener or wake an Agent until the operator explicitly
+# configures it. Override this row's config in the profile patch, or edit it
+# from the Plugins page after installation.
+- insert:
+    - id: xmpp-wake
+      name: '@local/dsh-xmpp-wake'
+      config:
+        enabled: false
+        identity: ""
+        channels: []
+        includeDm: false
+        # With no taskId, the plugin finds an active task with this title or
+        # creates one (new_once target, 15-minute fallback) when createTask is
+        # true. To use an existing XMPP task instead, set taskId and leave
+        # createTask false; that task's prompt must mention source_input_json
+        # and xmpp_poll (unless pollTool is false; see README).
+        createTask: false
+        fallbackMinutes: 15
+        pollTool: true

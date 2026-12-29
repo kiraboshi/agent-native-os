@@ -1,0 +1,16 @@
+{
+  "name": "dsh-profile-cell",
+  "private": true,
+  "dependencies": {
+    "@local/dsh-xmpp-wake": "link:{{XMPP_WAKE_LINK}}"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@local/dsh-xmpp-wake"
+      ]
+    }
+  }
+}
