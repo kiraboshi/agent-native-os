@@ -379,6 +379,7 @@ case "$ACTION" in
     apply_stage
     apply_flake
     apply_acls
+    install -d -m 0750 "$DIR/runtime" "$DIR/runtime/sessions"
     chmod 0750 "$DIR/runtime" "$DIR/runtime/sessions"
     chown "root:${SERVICE_USER}" "$DIR/runtime" "$DIR/runtime/sessions" 2>/dev/null || true
     echo "APPLIED service account $SERVICE_USER and staging $STAGE_DIR"
@@ -426,6 +427,7 @@ case "$ACTION" in
     apply_stage
     apply_flake
     apply_acls
+    install -d -m 0750 "$DIR/runtime" "$DIR/runtime/sessions"
     chmod 0750 "$DIR/runtime" "$DIR/runtime/sessions"
     chown "root:${SERVICE_USER}" "$DIR/runtime" "$DIR/runtime/sessions" 2>/dev/null || true
     echo "APPLIED service account $SERVICE_USER and staging $STAGE_DIR"
