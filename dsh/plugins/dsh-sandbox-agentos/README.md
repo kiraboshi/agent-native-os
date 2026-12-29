@@ -25,8 +25,9 @@ broker agent id):
 1. `agentos session ensure` — creates and starts that agent's broker session
    lazily on first use (one session per agent id, broker-enforced).
 2. Returns the argv
-   `agentos exec --session <sid> --timeout <secs> -- <argv...>` with
-   `AGENTOS_AGENT_ID=<dsh session id>` in the child environment.
+   `agentos --agent-id <dsh session id> exec --session <sid> --timeout <secs> -- <argv...>`.
+   The agent id is a CLI flag rather than an environment variable because the
+   confined executor spawns the argv with its own environment snapshot.
 
 Every broker failure throws `SandboxUnavailableError` (`SANDBOX_UNAVAILABLE`):
 the bash tool reports the refusal and the command **never runs unconfined**.
