@@ -340,6 +340,30 @@ mounts/`directBackend`/`vm.connect`, to qemu `-m`/`-smp`/`-virtfs`/`-netdev`
 bind plan (`sandbox/config.py display-plan`). The wasm tier is experimental:
 aarch64 guest only, no GPU/display, no host x86-64 binaries.
 
+Workspace mounts (`mounts: [{host, guest, mode: ro|rw}]`) work on both
+isolation backends:
+
+- unkernel: `nodeFs(host)` mounted at `guest` over 9p; `ro` is enforced by
+  the 9p server (guest sees `ro`, writes get `EROFS`).
+- qemu: one `-virtfs local,path=host,mount_tag=ws-<hash>,security_model=none[,readonly=on]`
+  per mount; the guest mounts it with `mount -t 9p -o trans=virtio,version=9p2000.L[,ro] ws-<hash> guest`
+  (`sandbox/config.py qemu-mounts` prints the commands; 9p is the default
+  because every distro kernel carries it, including Debian's).
+
+End-to-end check (unkernel inline + worker, and QEMU 9p under TCG):
+
+```sh
+nix build .#mount-e2e .#unkernel-js .#unkernel-alpine --out-link result-mount
+UNKERNEL_CACHE_DIR=$PWD/.cache ./result-mount/bin/agent-sandbox-mount-e2e \
+    --unkernel-mux ./result-mount/bin/unkernel-mux \
+    --distro ./result-mount/unkernel-alpine --qemu-image alpine-virt.iso --count 2
+```
+
+It proves a read-only workspace is readable and refuses writes without changing
+the host file, and a read-write workspace delivers the guest's write to the
+host. QEMU needs no KVM (TCG is used); the guest is a minimal initramfs with
+the 9p modules from the Alpine ISO.
+
 ## Session processes
 
 | process | role |

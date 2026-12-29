@@ -130,6 +130,21 @@
         hash = "sha256-e74O3NmWgkbgRaEbg0VN91SFETDhB5BBuC3CDks8AFA=";
       };
 
+      # The two mount-test drivers (unkernel 9p + QEMU 9p), with their tools
+      # pinned: QEMU for the TCG boot, python3 + 7z for the image/initramfs.
+      mount-e2e = pkgs.writeShellScriptBin "agent-sandbox-mount-e2e" ''
+        export PATH=${pkgs.python3}/bin:${pkgs.p7zip}/bin:${pkgs.qemu}/bin:$PATH
+        export QEMU=${pkgs.qemu}/bin/qemu-system-x86_64
+        export SANDBOX_SCRIPT_DIR=${./sandbox}
+        exec ${pkgs.bash}/bin/bash ${./sandbox/mount_e2e.sh} "$@"
+      '';
+      qemu-mount-test = pkgs.writeShellScriptBin "agent-sandbox-qemu-mount-test" ''
+        export PATH=${pkgs.python3}/bin:${pkgs.p7zip}/bin:${pkgs.qemu}/bin:$PATH
+        export QEMU=${pkgs.qemu}/bin/qemu-system-x86_64
+        export SANDBOX_SCRIPT_DIR=${./sandbox}
+        exec ${pkgs.bash}/bin/bash ${./sandbox/qemu_mount_test.sh} "$@"
+      '';
+
     in
     {
       packages.${system} = {
@@ -137,6 +152,9 @@
         sandbox-config = sandboxConfig;
         unkernel-js = unkernel-js;
         unkernel-alpine = unkernel-distro;
+        virtiofsd = pkgs.virtiofsd;
+        mount-e2e = mount-e2e;
+        qemu-mount-test = qemu-mount-test;
         # Default package is the toolchain so `nix build .` just works.
         default = toolchain;
       };

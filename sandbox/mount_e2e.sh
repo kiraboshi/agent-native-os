@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# End-to-end workspace-mount test for both isolation backends.
+#
+#   unkernel: N wasm kernels (inline and worker mode) mount a read-only and a
+#             read-write workspace over 9p and prove read/read-only/write.
+#   qemu:     a minimal Linux under QEMU (TCG) mounts the same two workspaces
+#             with -virtfs (9p) and proves read/read-only/write.
+#
+# usage: mount_e2e.sh --unkernel-mux BIN --distro ALPINE_EROFS \
+#                     --qemu-image ALPINE_ISO [--count N] [--work DIR]
+#
+# Requires: node (in BIN's shebang), python3, 7z, qemu-system-x86_64 (QEMU env).
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+# When this script is copied into the Nix store on its own, the sibling
+# qemu_mount_test.sh is not next to it; the wrapper exports SANDBOX_SCRIPT_DIR.
+SANDBOX_SCRIPT_DIR=${SANDBOX_SCRIPT_DIR:-$HERE}
+MUX=""; DISTRO=""; ISO=""; COUNT=2; WORK=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --unkernel-mux) MUX=$2; shift 2 ;;
+    --distro) DISTRO=$2; shift 2 ;;
+    --qemu-image) ISO=$2; shift 2 ;;
+    --count) COUNT=$2; shift 2 ;;
+    --work) WORK=$2; shift 2 ;;
+    *) echo "unknown arg $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$MUX" ] && [ -n "$DISTRO" ] && [ -n "$ISO" ] || {
+  echo "usage: $0 --unkernel-mux BIN --distro EROFS --qemu-image ISO [--count N] [--work DIR]" >&2; exit 2; }
+WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/mount-e2e.XXXXXX")}
+mkdir -p "$WORK/ro" "$WORK/rw"
+STAMP=$(date +%s)
+echo "hello-ro $STAMP" > "$WORK/ro/marker.txt"
+echo "hello-rw $STAMP" > "$WORK/rw/marker.txt"
+
+python3 - "$WORK" "$COUNT" <<'PY'
+import json, sys, pathlib
+w = pathlib.Path(sys.argv[1])
+base = {"tier": "wasm", "memory_mb": 512, "cpus": 1, "network": {"mode": "none"},
+        "mounts": [
+            {"host": str(w / "ro"), "guest": "/mnt/ro", "mode": "ro"},
+            {"host": str(w / "rw"), "guest": "/mnt/rw", "mode": "rw"},
+        ]}
+(w / "unkernel.json").write_text(json.dumps({**base, "name": "e2e-unkernel", "kind": "unkernel"}, indent=2))
+(w / "qemu.json").write_text(json.dumps({**base, "name": "e2e-qemu", "kind": "qemu", "tier": "vm"}, indent=2))
+PY
+
+echo "=== unkernel (inline, $COUNT kernels) ==="
+"$MUX" --distro "$DISTRO" --config "$WORK/unkernel.json" --count "$COUNT" --json > "$WORK/unkernel-inline.json"
+python3 - "$WORK/unkernel-inline.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(f"ok={d['ok']} kernels={len(d['kernels'])} boot={d['bootMs']}ms exec={d['execMs']}ms rss={d['rssMiB']}MiB")
+for m in d.get("mounts", []):
+    print(f"  {m['guest']} ({m['mode']}): readable={m['readable']} writeAccepted={m['writeAccepted']}")
+sys.exit(0 if d["ok"] else 1)
+PY
+
+echo "=== unkernel (worker, 1 kernel) ==="
+"$MUX" --distro "$DISTRO" --config "$WORK/unkernel.json" --count 1 --workers --json > "$WORK/unkernel-worker.json"
+python3 - "$WORK/unkernel-worker.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(f"ok={d['ok']} transport={d['transport']} boot={d['bootMs']}ms exec={d['execMs']}ms rss={d['rssMiB']}MiB")
+for m in d.get("mounts", []):
+    print(f"  {m['guest']} ({m['mode']}): readable={m['readable']} writeAccepted={m['writeAccepted']}")
+sys.exit(0 if d["ok"] else 1)
+PY
+
+echo "=== qemu (9p, TCG) ==="
+"$SANDBOX_SCRIPT_DIR/qemu_mount_test.sh" --config "$WORK/qemu.json" --image "$ISO" --work "$WORK/qemu" \
+  | tee "$WORK/qemu-mounts.txt" | grep -E "^== |mount-rc|read-rc|write-rc|^hello-|Read-only|done" || true
+grep -q "write 0" "$WORK/qemu-mounts.txt" && grep -q "Read-only file system" "$WORK/qemu-mounts.txt"
+grep -q "write-rc=0" "$WORK/qemu-mounts.txt"
+
+echo "=== host filesystem after guests ==="
+RO_UNCHANGED=$([ "$(cat "$WORK/ro/marker.txt")" = "hello-ro $STAMP" ] && [ ! -e "$WORK/ro/from-guest.txt" ] && echo yes || echo no)
+RW_WRITTEN=$([ -f "$WORK/rw/from-guest.txt" ] && echo yes || echo no)
+echo "ro-workspace-unchanged=$RO_UNCHANGED rw-workspace-written-by-guest=$RW_WRITTEN"
+[ "$RO_UNCHANGED" = yes ] && [ "$RW_WRITTEN" = yes ]
+echo "MOUNT E2E OK ($WORK)"

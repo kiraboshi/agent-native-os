@@ -105,14 +105,29 @@ async function main() {
   out.transport = useWorkers ? vms[0]?.transport ?? null : "inline";
   out.rssMiB = rss();
 
-  // Mount check: guest sees host files under the configured guest path.
-  if ((cfg.mounts ?? []).length) {
-    const m = cfg.mounts[0];
-    const r = await vms[0].exec("sh", ["-c", `ls -la ${m.guest} 2>&1 | head -5`]);
-    out.mount = { guest: m.guest, stdout: r.stdout.trim().split("\n"), exitCode: r.exitCode };
+  // Mount checks: every configured workspace must be readable by the guest;
+  // a read-only mount must refuse writes and leave the host file untouched,
+  // a read-write mount must deliver the guest's write to the host.
+  const mounts = [];
+  for (const m of cfg.mounts ?? []) {
+    const q = `cat ${m.guest}/marker.txt 2>&1; echo __RC=$?`;
+    const r = await vms[0].exec("sh", ["-c", q]);
+    const readable = r.exitCode === 0 && r.stdout.includes("__RC=0") && !r.stdout.includes("No such file");
+    const w = await vms[0].exec("sh", ["-c",
+      `echo guest-wrote > ${m.guest}/from-guest.txt; echo __RC=$?`]);
+    const wrote = w.exitCode === 0 && w.stdout.includes("__RC=0");
+    mounts.push({
+      guest: m.guest, host: m.host, mode: m.mode,
+      readable, read: r.stdout.trim().split("\n")[0],
+      writeAccepted: wrote,
+      expected: m.mode === "rw" ? "writable" : "read-only",
+    });
   }
+  if (mounts.length) out.mounts = mounts;
 
-  out.ok = results.every((r) => r.exitCode === 0 && r.stdout.includes("MUX_OK"));
+  const mountsOk = mounts.every(
+    (m) => m.readable && (m.mode === "rw" ? m.writeAccepted : !m.writeAccepted));
+  out.ok = results.every((r) => r.exitCode === 0 && r.stdout.includes("MUX_OK")) && mountsOk;
   for (const vm of vms) {
     try {
       await vm.exec("sh", ["-c", "poweroff"], { timeout: 5000 });
@@ -135,7 +150,9 @@ function render(o) {
   for (const k of o.kernels) {
     lines.push(`kernel ${k.index}: exit=${k.exitCode} ${JSON.stringify(k.stdout)}`);
   }
-  if (o.mount) lines.push(`mount ${o.mount.guest}: ${JSON.stringify(o.mount.stdout)}`);
+  for (const m of o.mounts ?? []) {
+    lines.push(`mount ${m.guest} (${m.mode}): readable=${m.readable} writeAccepted=${m.writeAccepted} ${JSON.stringify(m.read)}`);
+  }
   lines.push(
     `boot=${o.bootMs}ms exec=${o.execMs}ms transport=${o.transport} rss=${o.rssMiB}MiB` +
       (o.rssAfterStopMiB !== undefined ? ` afterStop=${o.rssAfterStopMiB}MiB` : ""),

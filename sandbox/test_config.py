@@ -42,8 +42,21 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("4096M", argv)
         self.assertIn("file=/tmp/disk.qcow2,if=virtio,format=qcow2", argv)
         self.assertTrue(any("readonly=on" in a for a in argv))
+        tag = config.qemu_tag(cfg.mounts[0])
+        self.assertTrue(any(f"mount_tag={tag}" in a for a in argv))
         self.assertTrue(any("hostfwd=tcp:127.0.0.1:2222-:22" in a for a in argv))
         self.assertIn("-cpu", argv)
+
+    def test_qemu_mount_commands(self):
+        cfg = config.defaults_for("qemu")
+        cfg.mounts = [config.Mount("/src", "/mnt/src", "ro"),
+                      config.Mount("/out", "/mnt/out", "rw")]
+        cmds = config.qemu_mount_commands(cfg)
+        self.assertEqual(len(cmds), 2)
+        self.assertIn("version=9p2000.L,ro", cmds[0])
+        self.assertNotIn("ro", cmds[1].split("trans=virtio")[1].split(" ")[0])
+        self.assertIn(config.qemu_tag(cfg.mounts[0]), cmds[0])
+        self.assertIn("/mnt/src", cmds[0])
 
     def test_qemu_network_none(self):
         argv = config.qemu_argv(config.defaults_for("qemu"), "d.qcow2")

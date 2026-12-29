@@ -151,6 +151,8 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("path")
     q.add_argument("--disk", default="disk.qcow2")
     q.add_argument("--no-kvm", action="store_true")
+    qm = sub.add_parser("qemu-mounts", help="print guest mount commands (9p)")
+    qm.add_argument("path")
     d = sub.add_parser("display-plan", help="print the display-session plan")
     d.add_argument("path")
     a = ap.parse_args(argv)
@@ -166,6 +168,10 @@ def main(argv: list[str] | None = None) -> int:
         cfg = SandboxConfig.from_file(a.path)
         print(json.dumps(qemu_argv(cfg, a.disk, accel=not a.no_kvm), indent=2))
         return 0
+    if a.cmd == "qemu-mounts":
+        cfg = SandboxConfig.from_file(a.path)
+        print(json.dumps(qemu_mount_commands(cfg), indent=2))
+        return 0
     if a.cmd == "display-plan":
         cfg = SandboxConfig.from_file(a.path)
         print(json.dumps(display_plan(cfg), indent=2))
@@ -173,6 +179,22 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+
+
+def qemu_tag(m: Mount) -> str:
+    """Stable 9p mount tag for a mount (short, no path characters)."""
+    import hashlib
+
+    return "ws-" + hashlib.sha256(m.guest.encode()).hexdigest()[:8]
+
+
+def qemu_mount_commands(cfg: SandboxConfig) -> list[str]:
+    """Shell lines a guest runs to mount the configured workspaces (9p)."""
+    lines = []
+    for m in cfg.mounts:
+        opts = "trans=virtio,version=9p2000.L" + (",ro" if m.mode == "ro" else "")
+        lines.append(f"mkdir -p {m.guest} && mount -t 9p -o {opts} {qemu_tag(m)} {m.guest}")
+    return lines
 
 
 def qemu_argv(cfg: SandboxConfig, disk: str, *, accel: bool = True,
@@ -193,7 +215,10 @@ def qemu_argv(cfg: SandboxConfig, disk: str, *, accel: bool = True,
     args += ["-smp", str(cfg.cpus), "-m", f"{cfg.memory_mb}M"]
     args += ["-drive", f"file={disk},if=virtio,format=qcow2"]
     for i, m in enumerate(cfg.mounts):
-        args += ["-virtfs", f"local,path={m.host},mount_tag=mnt{i},security_model=none"
+        # 9p (virtfs) works with every distro kernel that has 9p; the guest
+        # mounts it with `mount -t 9p -o trans=virtio,version=9p2000.L,ro
+        # <tag> <guest>`.  readonly=on is enforced on the QEMU host side.
+        args += ["-virtfs", f"local,path={m.host},mount_tag={qemu_tag(m)},security_model=none"
                  + (",readonly=on" if m.mode == "ro" else "")]
     mode = cfg.network.mode
     if mode == "none":
