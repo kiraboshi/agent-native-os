@@ -74,14 +74,16 @@ import sys, pathlib
 sys.path.insert(0, sys.argv[2])
 import config as c
 cfg = c.SandboxConfig.from_file(sys.argv[1])
+from shlex import quote as q
 for i, cmd in enumerate(c.qemu_mount_commands(cfg)):
     tag = c.qemu_tag(cfg.mounts[i])
+    guest = q(cfg.mounts[i].guest)
     print(f'echo "== mount {i} {tag} =="')
     print(cmd + '; echo "mount-rc=$?"')
     print(f'cat /proc/mounts | grep {tag} || true')
-    print(f'echo "== ls {i} =="; ls -la {cfg.mounts[i].guest}; echo "ls-rc=$?"')
-    print(f'echo "== read {i} =="; cat {cfg.mounts[i].guest}/marker.txt; echo "read-rc=$?"')
-    print(f'echo "== write {i} =="; echo "guest-wrote-{i}" > {cfg.mounts[i].guest}/from-guest.txt; echo "write-rc=$?"')
+    print(f'echo "== ls {i} =="; ls -la {guest}; echo "ls-rc=$?"')
+    print(f'echo "== read {i} =="; cat {guest}/marker.txt; echo "read-rc=$?"')
+    print(f'echo "== write {i} =="; echo "guest-wrote-{i}" > {guest}/from-guest.txt; echo "write-rc=$?"')
 print('echo "== done =="')
 print('sleep 2; poweroff -f')
 PY

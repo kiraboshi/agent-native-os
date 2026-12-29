@@ -34,13 +34,21 @@ STAMP=$(date +%s)
 echo "hello-ro $STAMP" > "$WORK/ro/marker.txt"
 echo "hello-rw $STAMP" > "$WORK/rw/marker.txt"
 
+# A nested workspace path with spaces: both the host directory and the guest
+# mount point contain spaces and more than one level.
+mkdir -p "$WORK/host with space/nested workspace" "$WORK/rw/nested workspace"
+echo "hello-nested $STAMP" > "$WORK/host with space/nested workspace/marker.txt"
+echo "hello-nested-rw $STAMP" > "$WORK/rw/nested workspace/marker.txt"
+
 python3 - "$WORK" "$COUNT" <<'PY'
 import json, sys, pathlib
 w = pathlib.Path(sys.argv[1])
 base = {"tier": "wasm", "memory_mb": 512, "cpus": 1, "network": {"mode": "none"},
         "mounts": [
             {"host": str(w / "ro"), "guest": "/mnt/ro", "mode": "ro"},
-            {"host": str(w / "rw"), "guest": "/mnt/rw", "mode": "rw"},
+            {"host": str(w / "rw"), "guest": "/mnt/rw"},
+            {"host": str(w / "host with space" / "nested workspace"),
+             "guest": "/mnt/with space/nested workspace", "mode": "rw"},
         ]}
 (w / "unkernel.json").write_text(json.dumps({**base, "name": "e2e-unkernel", "kind": "unkernel"}, indent=2))
 (w / "qemu.json").write_text(json.dumps({**base, "name": "e2e-qemu", "kind": "qemu", "tier": "vm"}, indent=2))
@@ -73,10 +81,13 @@ echo "=== qemu (9p, TCG) ==="
   | tee "$WORK/qemu-mounts.txt" | grep -E "^== |mount-rc|read-rc|write-rc|^hello-|Read-only|done" || true
 grep -q "write 0" "$WORK/qemu-mounts.txt" && grep -q "Read-only file system" "$WORK/qemu-mounts.txt"
 grep -q "write-rc=0" "$WORK/qemu-mounts.txt"
+grep -q "== mount 2" "$WORK/qemu-mounts.txt"
+grep -q "hello-nested" "$WORK/qemu-mounts.txt"
 
 echo "=== host filesystem after guests ==="
 RO_UNCHANGED=$([ "$(cat "$WORK/ro/marker.txt")" = "hello-ro $STAMP" ] && [ ! -e "$WORK/ro/from-guest.txt" ] && echo yes || echo no)
 RW_WRITTEN=$([ -f "$WORK/rw/from-guest.txt" ] && echo yes || echo no)
-echo "ro-workspace-unchanged=$RO_UNCHANGED rw-workspace-written-by-guest=$RW_WRITTEN"
-[ "$RO_UNCHANGED" = yes ] && [ "$RW_WRITTEN" = yes ]
+NESTED_WRITTEN=$([ -f "$WORK/host with space/nested workspace/from-guest.txt" ] && echo yes || echo no)
+echo "ro-workspace-unchanged=$RO_UNCHANGED rw-workspace-written-by-guest=$RW_WRITTEN nested-workspace-written-by-guest=$NESTED_WRITTEN"
+[ "$RO_UNCHANGED" = yes ] && [ "$RW_WRITTEN" = yes ] && [ "$NESTED_WRITTEN" = yes ]
 echo "MOUNT E2E OK ($WORK)"

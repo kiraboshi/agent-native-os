@@ -1047,6 +1047,49 @@ def _resolve_toolchain() -> dict[str, Any] | None:
             "out_link": str(cur), "lock": lock}
 
 
+def _load_sandbox_policy(args: argparse.Namespace) -> dict[str, Any] | None:
+    """Load the normalised sandbox policy (sandbox/config.py) for a session.
+
+    One standard for every backend: the same document (kind, tier, mounts,
+    network, resources) is what `agentctl` records and what the qemu and
+    unkernel backends consume.  A display session gets the display defaults
+    with the CLI overrides applied on top.
+    """
+    import importlib.util
+
+    cfg_path = getattr(args, "sandbox_config", None)
+    # A nested host is a state root, not a checkout: the shared schema lives
+    # in the checkout that carries tools/ and www/ (same rule as those).
+    mod_path = ROOT / "sandbox" / "config.py"
+    if not mod_path.exists():
+        mod_path = _CHECKOUT / "sandbox" / "config.py"
+    if cfg_path and not mod_path.exists():
+        raise SystemExit("agentctl: --sandbox-config needs sandbox/config.py in the checkout")
+    if not mod_path.exists():
+        return None
+    spec = importlib.util.spec_from_file_location("agent_sandbox_config", mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    sys.modules[spec.name] = mod   # dataclasses resolves annotations via sys.modules
+    spec.loader.exec_module(mod)
+    try:
+        if cfg_path:
+            cfg = mod.SandboxConfig.from_file(cfg_path)
+        else:
+            cfg = mod.defaults_for("display")
+            cfg.network.mode = getattr(args, "network", None) or cfg.network.mode
+            if getattr(args, "fs_grant", None):
+                cfg.mounts = [
+                    mod.Mount(host=g["path"], guest=g["path"], mode=g["mode"])
+                    for g in ({"path": p.split(":", 1)[1], "mode": p.split(":", 1)[0]}
+                              for p in args.fs_grant)
+                ]
+            cfg.validate()
+    except Exception as e:  # noqa: BLE001
+        raise SystemExit(f"agentctl: invalid sandbox policy: {e}")
+    return cfg.to_dict()
+
+
 def cmd_create(args: argparse.Namespace) -> int:
     display = args.display
     sid = f"session-{display}"
@@ -1117,6 +1160,18 @@ def cmd_create(args: argparse.Namespace) -> int:
         "fs_grants": fs_grants,
         "device_grants": device_grants,
     }
+    policy = _load_sandbox_policy(args)
+    if policy is not None:
+        data["sandbox_policy"] = policy
+        # The policy's mounts are the sandbox-visible workspace paths: fold
+        # them into fs_grants (deduplicated) so the bwrap sandbox shows them
+        # without a second CLI flag.
+        have = {(g["mode"], g["path"]) for g in fs_grants}
+        for m in policy.get("mounts") or []:
+            key = (m["mode"], m["guest"])
+            if key not in have and m["guest"].startswith("/"):
+                fs_grants.append({"mode": m["mode"], "path": m["guest"]})
+                have.add(key)
     if service_account:
         data["service_account"] = service_account
     if HOST_ID:
@@ -1225,10 +1280,13 @@ def ensure_cgroup(s: Session) -> dict[str, Any]:
         s.save()
         s.audit.event("cgroup_unavailable", reason=rec["reason"])
         return rec
+    pol = s.data.get("sandbox_policy") or {}
+    res = pol.get("resources") or {}
+    quota = int(res.get("cpus", 2)) * 100000
     defaults = {
-        "pids.max": os.environ.get("AGENTCTL_CGROUP_PIDS_MAX", "1024"),
-        "memory.max": os.environ.get("AGENTCTL_CGROUP_MEMORY_MAX", "4G"),
-        "cpu.max": os.environ.get("AGENTCTL_CGROUP_CPU_MAX", "200000 100000"),
+        "pids.max": os.environ.get("AGENTCTL_CGROUP_PIDS_MAX", str(res.get("pids", 1024))),
+        "memory.max": os.environ.get("AGENTCTL_CGROUP_MEMORY_MAX", f"{res.get('memory_mb', 4096)}M"),
+        "cpu.max": os.environ.get("AGENTCTL_CGROUP_CPU_MAX", f"{quota} 100000"),
     }
     root = Path("/sys/fs/cgroup")
     parent = cur.parent
@@ -1823,6 +1881,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         },
         "cua_mode": s.data.get("cua_mode", "standard"),
         "network_mode": s.data.get("network_mode", "host"),
+        "sandbox_policy": s.data.get("sandbox_policy"),
         "fail_closed": bool(s.data.get("fail_closed", False)),
         "pids": {},
         "checks": {},
@@ -3128,6 +3187,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="run session children in a bubblewrap minimal filesystem")
     p.add_argument("--fs-grant", action="append", metavar="ro:/abs|rw:/abs",
                    help="extra filesystem path visible in the sandbox (repeatable)")
+    p.add_argument("--sandbox-config", metavar="FILE",
+                   help="normalised sandbox policy (sandbox/config.py schema); "
+                        "the same document qemu/unkernel backends consume")
     p.add_argument("--device-grant", action="append", metavar="/abs",
                    help="extra device node passed through in the sandbox (repeatable)")
     p.add_argument("--env", action="append", metavar="KEY=VALUE",

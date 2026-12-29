@@ -6,10 +6,11 @@ wasm Linux kernel (unkernel).  Each backend materialises the part it needs:
     tier      isolation class: same-uid | service-account | wasm | vm
     kind      backend: display | qemu | unkernel
     image     root image / disk (display: unused)
-    cpus      vCPUs (qemu -smp, unkernel cpus, display: 0)
-    memory_mb guest memory (qemu -m, unkernel memoryMiB)
-    mounts    [{host, guest, mode: ro|rw}]  (display: bind mounts, qemu: 9p/virtiofs)
-    network   {mode: none|host|egress, allow: [cidr|name]}   (display: netns, qemu: -netdev, unkernel: net backend)
+    resources {memory_mb, cpus, pids, disk_mb}  (canonical; top-level
+              cpus/memory_mb are aliases kept for older configs)
+    mounts    [{host, guest, mode: ro|rw}]  (mode defaults to rw)
+    network   {mode: isolated|none|host|egress, allow: [cidr|name]}
+              isolated/none = loopback only; loopback is an alias of isolated
     ports     [{host, guest, proto}]  (qemu hostfwd, unkernel forward, display: loopback)
     env       {NAME: VALUE}  passed into the guest (filtered to what the backend can set)
 
@@ -27,7 +28,7 @@ from typing import Any
 
 TIERS = ("same-uid", "service-account", "wasm", "vm")
 KINDS = ("display", "qemu", "unkernel")
-NETWORK_MODES = ("none", "host", "egress")
+NETWORK_MODES = ("none", "isolated", "host", "egress")
 MOUNT_MODES = ("ro", "rw")
 
 
@@ -35,7 +36,7 @@ MOUNT_MODES = ("ro", "rw")
 class Mount:
     host: str
     guest: str
-    mode: str = "ro"
+    mode: str = "rw"
 
     def __post_init__(self) -> None:
         if self.mode not in MOUNT_MODES:
@@ -51,8 +52,25 @@ class Port:
 
 @dataclass
 class Network:
+    # The canonical names are host | isolated | egress | none; `isolated` and
+    # `none` both mean "loopback only, no host egress" (agentctl's
+    # `--network isolated`, qemu `-nic none`, unkernel no net device).
     mode: str = "none"
     allow: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Resources:
+    """Resource policy, normalised across backends.
+
+    memory_mb / cpus / pids / disk_mb are the numbers; each backend applies
+    the ones it has (qemu -m/-smp, unkernel memoryMiB/cpus, cgroup v2
+    memory.max/cpu.max/pids.max, and a disk quota where the backend can).
+    """
+    memory_mb: int = 512
+    cpus: int = 1
+    pids: int = 1024
+    disk_mb: int | None = None
 
 
 @dataclass
@@ -62,6 +80,7 @@ class SandboxConfig:
     image: str | None = None
     cpus: int = 1
     memory_mb: int = 512
+    resources: Resources | None = None
     mounts: list[Mount] = field(default_factory=list)
     network: Network = field(default_factory=Network)
     ports: list[Port] = field(default_factory=list)
@@ -73,13 +92,26 @@ class SandboxConfig:
             raise ValueError(f"kind must be one of {KINDS}: {self.kind!r}")
         if self.tier not in TIERS:
             raise ValueError(f"tier must be one of {TIERS}: {self.tier!r}")
+        # canonical network mode: none|isolated (loopback only), host, egress
+        alias = {"loopback": "isolated"}
+        self.network.mode = alias.get(self.network.mode, self.network.mode)
         if self.network.mode not in NETWORK_MODES:
             raise ValueError(f"network.mode must be one of {NETWORK_MODES}")
-        if self.kind != "display":
-            if not (1 <= self.cpus <= 16):
-                raise ValueError("cpus must be 1..16")
-            if self.memory_mb < 64:
-                raise ValueError("memory_mb must be >= 64")
+        # resources: the canonical block; top-level memory_mb/cpus are aliases
+        # kept for older configs and for display configs.
+        if self.resources is None:
+            self.resources = Resources(memory_mb=self.memory_mb, cpus=self.cpus)
+        else:
+            self.memory_mb = self.resources.memory_mb
+            self.cpus = self.resources.cpus
+        if self.resources.memory_mb < 64:
+            raise ValueError("resources.memory_mb must be >= 64")
+        if not (1 <= self.resources.cpus <= 16):
+            raise ValueError("resources.cpus must be 1..16")
+        if self.resources.pids < 1:
+            raise ValueError("resources.pids must be >= 1")
+        if self.resources.disk_mb is not None and self.resources.disk_mb < 1:
+            raise ValueError("resources.disk_mb must be >= 1")
         for m in self.mounts:
             if m.mode not in MOUNT_MODES:
                 raise ValueError(f"mount mode must be one of {MOUNT_MODES}: {m.mode!r}")
@@ -95,7 +127,9 @@ class SandboxConfig:
         return json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n"
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["resources"] = asdict(self.resources) if self.resources else None
+        return d
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "SandboxConfig":
@@ -105,6 +139,7 @@ class SandboxConfig:
             image=d.get("image"),
             cpus=int(d.get("cpus", 1)),
             memory_mb=int(d.get("memory_mb", 512)),
+            resources=Resources(**d["resources"]) if d.get("resources") else None,
             mounts=[Mount(**m) for m in d.get("mounts", [])],
             network=Network(**d.get("network", {})),
             ports=[Port(**p) for p in d.get("ports", [])],
@@ -123,17 +158,20 @@ def defaults_for(kind: str) -> SandboxConfig:
     if kind == "unkernel":
         return SandboxConfig(
             kind="unkernel", tier="wasm", memory_mb=512, cpus=1,
-            network=Network(mode="none"),
+            resources=Resources(memory_mb=512, cpus=1),
+            network=Network(mode="isolated"),
         )
     if kind == "qemu":
         return SandboxConfig(
             kind="qemu", tier="vm", memory_mb=2048, cpus=2,
-            network=Network(mode="none"),
+            resources=Resources(memory_mb=2048, cpus=2),
+            network=Network(mode="isolated"),
         )
     if kind == "display":
         return SandboxConfig(
-            kind="display", tier="same-uid", memory_mb=0, cpus=0,
-            network=Network(mode="none"),
+            kind="display", tier="same-uid", memory_mb=4096, cpus=2,
+            resources=Resources(memory_mb=4096, cpus=2),
+            network=Network(mode="isolated"),
         )
     raise ValueError(f"unknown kind {kind!r}")
 
@@ -153,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--no-kvm", action="store_true")
     qm = sub.add_parser("qemu-mounts", help="print guest mount commands (9p)")
     qm.add_argument("path")
+    pol = sub.add_parser("policy", help="print the normalised policy for a config")
+    pol.add_argument("path")
     d = sub.add_parser("display-plan", help="print the display-session plan")
     d.add_argument("path")
     a = ap.parse_args(argv)
@@ -172,6 +212,19 @@ def main(argv: list[str] | None = None) -> int:
         cfg = SandboxConfig.from_file(a.path)
         print(json.dumps(qemu_mount_commands(cfg), indent=2))
         return 0
+    if a.cmd == "policy":
+        cfg = SandboxConfig.from_file(a.path)
+        out: dict[str, Any] = {
+            "kind": cfg.kind,
+            "tier": cfg.tier,
+            "resources": asdict(cfg.resources),
+            "network": network_plan(cfg),
+            "cgroup": cgroup_limits(cfg) if cfg.kind != "unkernel" else None,
+            "qemu": qemu_argv(cfg, "disk.qcow2", accel=False) if cfg.kind == "qemu" else None,
+            "unkernel": unkernel_options(cfg) if cfg.kind == "unkernel" else None,
+        }
+        print(json.dumps(out, indent=2))
+        return 0
     if a.cmd == "display-plan":
         cfg = SandboxConfig.from_file(a.path)
         print(json.dumps(display_plan(cfg), indent=2))
@@ -181,6 +234,52 @@ def main(argv: list[str] | None = None) -> int:
 
 
 
+def unkernel_options(cfg: SandboxConfig) -> dict[str, Any]:
+    """Materialise the config as unkernel createKernel() options."""
+    if cfg.kind != "unkernel":
+        raise ValueError(f"not an unkernel config: {cfg.kind}")
+    cfg.validate()
+    net = cfg.network.mode
+    return {
+        "memoryMiB": cfg.resources.memory_mb,
+        "cpus": cfg.resources.cpus,
+        "net": "none" if net in ("none", "isolated") else "host",
+        "mounts": [{"host": m.host, "guest": m.guest, "mode": m.mode} for m in cfg.mounts],
+    }
+
+
+def cgroup_limits(cfg: SandboxConfig) -> dict[str, str]:
+    """Materialise the config as cgroup v2 limits (the display backend's
+    resource policy: memory.max / cpu.max / pids.max).  cpu.max is the v2
+    `quota period` pair; cpus=2 -> "200000 100000"."""
+    cfg.validate()
+    quota = int(cfg.resources.cpus * 100000)
+    return {
+        "memory.max": f"{cfg.resources.memory_mb}M",
+        "cpu.max": f"{quota} 100000",
+        "pids.max": str(cfg.resources.pids),
+    }
+
+
+def network_plan(cfg: SandboxConfig) -> dict[str, Any]:
+    """Materialise the config as a backend-neutral network plan.
+
+    none/isolated -> loopback only (display: netns with lo only; qemu: -nic
+    none; unkernel: no net device).  host -> host network.  egress -> the
+    backend's filtered egress path (display: netns + proxy/nftables; qemu:
+    user-mode NIC + host-side filter; unkernel: policy backend).
+    """
+    cfg.validate()
+    mode = cfg.network.mode
+    return {
+        "mode": mode,
+        "loopback_only": mode in ("none", "isolated"),
+        "host_network": mode == "host",
+        "egress": mode == "egress",
+        "allow": list(cfg.network.allow),
+    }
+
+
 def qemu_tag(m: Mount) -> str:
     """Stable 9p mount tag for a mount (short, no path characters)."""
     import hashlib
@@ -188,12 +287,21 @@ def qemu_tag(m: Mount) -> str:
     return "ws-" + hashlib.sha256(m.guest.encode()).hexdigest()[:8]
 
 
+def _shq(s: str) -> str:
+    import shlex
+
+    return shlex.quote(s)
+
+
 def qemu_mount_commands(cfg: SandboxConfig) -> list[str]:
-    """Shell lines a guest runs to mount the configured workspaces (9p)."""
+    """Shell lines a guest runs to mount the configured workspaces (9p).
+
+    Paths are shell-quoted: a nested guest path with spaces stays one argument.
+    """
     lines = []
     for m in cfg.mounts:
         opts = "trans=virtio,version=9p2000.L" + (",ro" if m.mode == "ro" else "")
-        lines.append(f"mkdir -p {m.guest} && mount -t 9p -o {opts} {qemu_tag(m)} {m.guest}")
+        lines.append(f"mkdir -p {_shq(m.guest)} && mount -t 9p -o {opts} {qemu_tag(m)} {_shq(m.guest)}")
     return lines
 
 
@@ -221,7 +329,7 @@ def qemu_argv(cfg: SandboxConfig, disk: str, *, accel: bool = True,
         args += ["-virtfs", f"local,path={m.host},mount_tag={qemu_tag(m)},security_model=none"
                  + (",readonly=on" if m.mode == "ro" else "")]
     mode = cfg.network.mode
-    if mode == "none":
+    if mode in ("none", "isolated"):
         args += ["-nic", "none"]
     elif mode in ("host", "egress"):
         # egress is the same user-mode NIC; the launcher enforces allow[]

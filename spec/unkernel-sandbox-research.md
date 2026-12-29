@@ -26,3 +26,27 @@ Read-only workspace: readable, write refused (`Read-only file system`), host
 file unchanged. Read-write workspace: guest write appeared on the host
 (`from-guest.txt`, `guest-wrote-1`). `ro-workspace-unchanged=yes
 rw-workspace-written-by-guest=yes`, `MOUNT E2E OK`.
+
+## Policy normalisation + writable-by-default mounts (2026-12-29, later)
+
+- `mounts[].mode` now defaults to `rw` (both config and unkernel mux); `ro` is
+  opt-in and still host-enforced.
+- Nested workspace paths with spaces were tested end to end on both backends:
+  host `/…/host with space/nested workspace` ↔ guest
+  `/mnt/with space/nested workspace`. Guest mount paths are shell-quoted in
+  `qemu_mount_commands()` and in the unkernel mount checks.
+- Resource policy is normalised as `resources: {memory_mb, cpus, pids, disk_mb}`
+  (top-level `cpus`/`memory_mb` remain aliases) and network policy as
+  `network: {mode: isolated|none|host|egress, allow}` (`loopback` accepted as an
+  alias of `isolated`). One mapper materialises them for every backend:
+  `sandbox/config.py policy FILE` prints cgroup v2 limits
+  (`memory.max`/`cpu.max`/`pids.max`), the network plan, and qemu argv /
+  unkernel options. `agentctl create --sandbox-config FILE` records the policy
+  in `state.json` (`sandbox_policy`), derives cgroup defaults from `resources`,
+  and folds policy mounts into `fs_grants`.
+- Tests: 15 config/policy unit tests + 4 agentctl policy-loader tests pass;
+  Nix-built `agent-sandbox-mount-e2e` with 3 mounts (ro, rw, nested-space rw)
+  on 2 unkernel kernels inline (195 ms boot / 777 ms exec / 224 MiB) and 1
+  worker (172 ms / 450 ms / 221 MiB), plus QEMU 9p TCG: all mounts rc=0, ro
+  write refused, rw and nested writes appeared on the host (`guest-wrote-1`,
+  `guest-wrote-2`), `MOUNT E2E OK`.

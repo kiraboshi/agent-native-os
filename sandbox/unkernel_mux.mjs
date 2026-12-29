@@ -66,7 +66,7 @@ function kernelOptions() {
     // enforces it and the guest mount is `ro`.
     mounts[m.guest] = {
       fs: nodeFs(resolve(m.host)),
-      readOnly: m.mode !== "rw",
+      readOnly: (m.mode ?? "rw") === "ro",
     };
   }
   if (Object.keys(mounts).length) o.mounts = mounts;
@@ -109,15 +109,17 @@ async function main() {
   // a read-only mount must refuse writes and leave the host file untouched,
   // a read-write mount must deliver the guest's write to the host.
   const mounts = [];
+  const shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
   for (const m of cfg.mounts ?? []) {
-    const q = `cat ${m.guest}/marker.txt 2>&1; echo __RC=$?`;
+    const g = shq(m.guest);
+    const q = `cat ${g}/marker.txt 2>&1; echo __RC=$?`;
     const r = await vms[0].exec("sh", ["-c", q]);
     const readable = r.exitCode === 0 && r.stdout.includes("__RC=0") && !r.stdout.includes("No such file");
     const w = await vms[0].exec("sh", ["-c",
-      `echo guest-wrote > ${m.guest}/from-guest.txt; echo __RC=$?`]);
+      `echo guest-wrote > ${g}/from-guest.txt; echo __RC=$?`]);
     const wrote = w.exitCode === 0 && w.stdout.includes("__RC=0");
     mounts.push({
-      guest: m.guest, host: m.host, mode: m.mode,
+      guest: m.guest, host: m.host, mode: m.mode ?? "rw",
       readable, read: r.stdout.trim().split("\n")[0],
       writeAccepted: wrote,
       expected: m.mode === "rw" ? "writable" : "read-only",

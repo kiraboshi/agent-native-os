@@ -340,8 +340,8 @@ mounts/`directBackend`/`vm.connect`, to qemu `-m`/`-smp`/`-virtfs`/`-netdev`
 bind plan (`sandbox/config.py display-plan`). The wasm tier is experimental:
 aarch64 guest only, no GPU/display, no host x86-64 binaries.
 
-Workspace mounts (`mounts: [{host, guest, mode: ro|rw}]`) work on both
-isolation backends:
+Workspace mounts (`mounts: [{host, guest, mode: ro|rw}]`, `mode` defaults to
+`rw`; `ro` is opt-in) work on both isolation backends:
 
 - unkernel: `nodeFs(host)` mounted at `guest` over 9p; `ro` is enforced by
   the 9p server (guest sees `ro`, writes get `EROFS`).
@@ -360,9 +360,22 @@ UNKERNEL_CACHE_DIR=$PWD/.cache ./result-mount/bin/agent-sandbox-mount-e2e \
 ```
 
 It proves a read-only workspace is readable and refuses writes without changing
-the host file, and a read-write workspace delivers the guest's write to the
-host. QEMU needs no KVM (TCG is used); the guest is a minimal initramfs with
-the 9p modules from the Alpine ISO.
+the host file, and a read-write workspace (including a nested host/guest path
+with spaces) delivers the guest's write to the host. QEMU needs no KVM (TCG is
+used); the guest is a minimal initramfs with the 9p modules from the Alpine ISO.
+
+Resource and network policy are normalised in the same document:
+`resources: {memory_mb, cpus, pids, disk_mb}` and
+`network: {mode: isolated|none|host|egress, allow}` (`isolated`/`none` are the
+same loopback-only policy; `loopback` is accepted as an alias).  Each backend
+materialises them through one mapper: `sandbox/config.py policy FILE` prints the
+cgroup v2 limits (`memory.max`/`cpu.max`/`pids.max`), the network plan, and the
+backend argv/options; `unkernel_options()` / `cgroup_limits()` /
+`network_plan()` are the same functions `agentctl` uses.  `agentctl create
+--sandbox-config FILE` records the policy on the session (`state.json` and
+`status` show `sandbox_policy`), derives the session cgroup limits from
+`resources` unless the `AGENTCTL_CGROUP_*` env vars override them, and folds
+the policy's mounts into the session's sandbox fs grants.
 
 ## Session processes
 

@@ -31,8 +31,9 @@ class ConfigTests(unittest.TestCase):
 
     def test_qemu_argv_mapping(self):
         cfg = config.defaults_for("qemu")
-        cfg.cpus = 4
-        cfg.memory_mb = 4096
+        cfg.resources.cpus = 4
+        cfg.resources.memory_mb = 4096
+        cfg.cpus, cfg.memory_mb = 4, 4096
         cfg.mounts = [config.Mount("/src", "/mnt/src", "ro")]
         cfg.ports = [config.Port(2222, 22)]
         cfg.network = config.Network("host")
@@ -46,6 +47,32 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(any(f"mount_tag={tag}" in a for a in argv))
         self.assertTrue(any("hostfwd=tcp:127.0.0.1:2222-:22" in a for a in argv))
         self.assertIn("-cpu", argv)
+
+    def test_resources_normalised(self):
+        cfg = config.SandboxConfig(kind="unkernel", tier="wasm", memory_mb=1024, cpus=3)
+        cfg.validate()
+        self.assertEqual((cfg.resources.memory_mb, cfg.resources.cpus), (1024, 3))
+        self.assertEqual(config.cgroup_limits(cfg)["memory.max"], "1024M")
+        self.assertEqual(config.cgroup_limits(cfg)["cpu.max"], "300000 100000")
+        self.assertEqual(config.unkernel_options(cfg)["memoryMiB"], 1024)
+
+    def test_network_normalised(self):
+        for mode, loopback in (("none", True), ("isolated", True), ("loopback", True),
+                               ("host", False), ("egress", False)):
+            cfg = config.SandboxConfig(kind="unkernel", tier="wasm",
+                                       network=config.Network(mode))
+            cfg.validate()
+            plan = config.network_plan(cfg)
+            self.assertEqual(plan["loopback_only"], loopback, mode)
+            self.assertEqual(plan["host_network"], mode == "host")
+
+    def test_mounts_writable_by_default(self):
+        m = config.Mount("/src", "/mnt/src")
+        self.assertEqual(m.mode, "rw")
+        cfg = config.SandboxConfig(kind="qemu", tier="vm", mounts=[m])
+        cfg.validate()
+        argv = config.qemu_argv(cfg, "d.qcow2")
+        self.assertFalse(any("readonly=on" in a for a in argv))
 
     def test_qemu_mount_commands(self):
         cfg = config.defaults_for("qemu")
