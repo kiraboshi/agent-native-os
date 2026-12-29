@@ -399,6 +399,33 @@ let main () =
   let st, body = http_call ~port:pp ~method_:"POST" ~path:"/v1/chat/completions"
       ~headers:[("Authorization", "Bearer " ^ raw)] ~body:{|{"model":"acme/one"}|} in
   check "revoked key 401" (st = 401 && err_code body = "key_revoked");
+  (* usage extraction: top-level cached_tokens fallback (OpenAI-compatible
+     providers that report it outside prompt_tokens_details) *)
+  let m2_store = Store.create (tmpdir ()) in
+  let m2 = Meter.create m2_store in
+  let k2 : Store.key = { id = "k-x"; principal = "cell-x"; provider = Some "acme";
+                         key_hash = "h"; created_at = ""; expires_at = None;
+                         max_tokens_per_hour = None; max_cost_per_day = None;
+                         max_concurrent_requests = None; revoked_at = None } in
+  let price : Pricing.price = { Pricing.input = 1e-6; output = 2e-6;
+                                cached_input = 1e-7; source = "test" } in
+  let usage_top : Yojson.Basic.t =
+    `Assoc [("prompt_tokens", `Int 100); ("completion_tokens", `Int 10);
+            ("total_tokens", `Int 110); ("cached_tokens", `Int 40)] in
+  Meter.charge m2 ~key:k2 ~provider:"acme" ~model:"m" ~usage:(Some usage_top)
+    ~price:(Some price) ~request_id:"r1" ~status:200 ~streamed:false ~disconnected:false;
+  let last =
+    match List.find_opt (fun r -> Util.member_s "event" r = Some "usage")
+            (List.rev (Ledger.records (Store.ledger m2_store))) with
+    | Some r -> r
+    | None -> `Assoc []
+  in
+  check "top-level cached_tokens recorded"
+    (Util.member_i "cached_tokens" last = Some 40);
+  check "top-level cached_tokens split out of uncached"
+    (Util.member_i "uncached_input_tokens" last = Some 60);
+  check "principal attributed on usage record"
+    (Util.member_s "principal" last = Some "cell-x");
   (* ledger verify *)
   let ok, n, _, _, _ = Ledger.verify (Store.ledger store) in
   check (Printf.sprintf "ledger verifies (%d records)" n) (ok = `Ok);

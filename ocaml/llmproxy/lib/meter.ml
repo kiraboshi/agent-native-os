@@ -85,7 +85,10 @@ let charge (m : t) ~(key : Store.key) ~provider ~model ~(usage : Yojson.Basic.t 
   let cached =
     match member "prompt_tokens_details" usage with
     | Some d -> (match member_i "cached_tokens" d with Some c -> c | None -> 0)
-    | None -> (match member_i "prompt_cache_hit_tokens" usage with Some c -> c | None -> 0)
+    | None ->
+      (match member_i "prompt_cache_hit_tokens" usage with
+       | Some c -> c
+       | None -> (match member_i "cached_tokens" usage with Some c -> c | None -> 0))
   in
   let total = match member_i "total_tokens" usage with Some t -> t | None -> prompt + completion in
   let reported = member_f "cost" usage in
