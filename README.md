@@ -607,6 +607,64 @@ client CLI.
   XFCE on `:0`, Nix 2.36.1) provisioned with `scripts/provision-host.sh
   --apply`, not on this host's live desktop.
 
+## Test VM (QEMU)
+
+Use the host-local QEMU test VM for isolated tests instead of this machine's
+live desktop. The VM lives outside this repository, at:
+
+    /home/kirakira/vms/agent-native-os
+
+It is Debian 13 (trixie) + XFCE 4.20 under QEMU/KVM (4 vCPU, 8 GiB RAM,
+40 GiB qcow2 disk), with QEMU, OpenSSH and cloud-utils provided under `nix/`.
+See `/home/kirakira/vms/agent-native-os/README.md` for the VM's own notes.
+
+Access:
+
+- Root SSH: `/home/kirakira/vms/agent-native-os/ssh.sh` (key `ssh/id_ed25519`,
+  `127.0.0.1:2222`)
+- User SSH: `/home/kirakira/vms/agent-native-os/ssh.sh kirakira@127.0.0.1`
+  (`kirakira` has passwordless sudo)
+- VNC: `vnc://127.0.0.1:5901` (no password; bound to localhost only)
+- Guest display: Xorg `:0`, 1920x1080, XFCE autologin as `kirakira`
+- Guest checkout: `/opt/agent-native-os` (no `.git`; copy the working tree there)
+
+Lifecycle:
+
+    cd /home/kirakira/vms/agent-native-os
+    ./start.sh              # start QEMU in the background
+    ./status.sh             # QEMU + SSH + LightDM/Xorg summary
+    ./stop.sh               # graceful poweroff, kill fallback
+    ./reset.sh              # stop, restore clean-baseline snapshot, start
+    ./reset.sh nix-install  # restore Nix + agent-native-os snapshot, start
+    ./demo.sh               # rerun the hardened service-account demo as guest root
+
+Snapshots (qcow2 internal snapshots, managed with `qemu-img snapshot`; see
+`reset.sh`):
+
+- `clean-baseline` — pristine Debian + XFCE, before Nix and the repo (default
+  for `./reset.sh`).
+- `nix-install` — Nix 2.36.1, `agent-native-os`, and the pinned Playwright
+  Chromium closure, with no demo service account or evidence. The flake's
+  pinned Chromium store path is imported from the host store and is not
+  produced by the guest flake itself; after restoring `clean-baseline` it must
+  be imported again before the demo runs.
+
+Creating a fresh VM:
+
+1. Download Debian 13's `debian-13-genericcloud-amd64.qcow2` into `images/`;
+   `images/SHA512SUMS` lists its checksum.
+2. Copy it to `disk/agent-native-os.qcow2` and resize the disk to 40 GiB:
+   `qemu-img resize disk/agent-native-os.qcow2 40G`.
+3. Edit `seed/user-data` (cloud-init: SSH keys, users, XFCE/LightDM, test
+   packages) and rebuild the seed ISO:
+   `nix/cloud-utils/bin/cloud-localds seed/seed.iso seed/user-data seed/meta-data`.
+4. Run `./start.sh` (the QEMU command line is in `start.sh`). First boot runs
+   cloud-init and installs XFCE and the test tools.
+
+Notes: VNC and SSH are bound to localhost; do not expose them. The VM is not a
+system service. Guest networking is QEMU user-mode NAT: outbound internet works,
+inbound only through the `127.0.0.1:2222` SSH forward.
+
 ## Evidence
 
 The demo evidence directories are not committed (they contain large PNGs and
