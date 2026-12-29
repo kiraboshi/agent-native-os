@@ -13,14 +13,20 @@ Dependencies: OCaml ≥ 5.4, dune ≥ 3.16, eio, eio_main, cohttp-eio, tls-eio,
 ca-certs, mirage-crypto-rng.unix, yojson, digestif, cmdliner, unix, str,
 domain-name.
 
+On this host (no system OCaml, pinned Nix):
+
 ```sh
-dune build              # builds _build/default/bin/main.exe
+. scripts/ocaml-env.sh          # from the repo root; builds result-ocaml-env
+cd ocaml/llmproxy
+dune build                      # builds _build/default/bin/main.exe
 dune exec test/test_proxy.exe   # local fake-provider test suite
 ```
 
-With Nix, build from the pinned nixpkgs source in the repo's dev
-environment (`nixpkgs.ocamlPackages_latest.buildDunePackage`) or add it to
-the repo's Nix packaging.
+`scripts/ocaml-env.sh` exports `PATH` and `OCAMLPATH`; the env path is
+resolved from `result-ocaml-env` because every rebuild produces a new store
+path. See `docs/research/nix-ocaml-env-guidance.md` for the expression and
+the symptom -> fix table. With any other OCaml ≥ 5.4 + dune toolchain, plain
+`dune build` works.
 
 ## Usage
 

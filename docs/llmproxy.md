@@ -92,8 +92,11 @@ pattern (key by reference, never in client-visible state).
 
 `ocaml/llmproxy/` is an OCaml (Eio + cohttp-eio + tls-eio) implementation
 with the same CLI, state files, ledger format and HTTP surface as
-`src/llmproxy.py`. Build with `dune build` inside `ocaml/llmproxy` (or use
-the Nix dev environment described in the README there); run the local
-fake-provider tests with `dune exec test/test_proxy.exe`. See
+`src/llmproxy.py`. From the repo root: `. scripts/ocaml-env.sh` (builds the
+pinned Nix env and exports `PATH`/`OCAMLPATH`), then `cd ocaml/llmproxy`,
+`dune build`, `dune exec test/test_proxy.exe`. `scripts/ocaml-api TERM`
+looks up library signatures in the installed `.mli` files; the
+`ocaml-typesystem` skill in `.agents/skills/` covers the type-system/Eio
+workflow. Environment details: `docs/research/nix-ocaml-env-guidance.md`. See
 `ocaml/llmproxy/README.md` for the small behavioural differences (buffered
 SSE relay, `curl`-based discovery).
