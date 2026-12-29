@@ -252,8 +252,9 @@ let main () =
         let client = Proxy.make_client net in
         let meter = Meter.create store in
         meter_ref := Some meter;
-        let cfg = { Proxy.store; meter; client; debug = Sys.getenv_opt "TEST_DEBUG" <> None } in
         Eio.Switch.run @@ fun sw ->
+        let pool = Proxy.make_pool ~net ~sw in
+        let cfg = { Proxy.store; meter; client; pool; debug = Sys.getenv_opt "TEST_DEBUG" <> None } in
         let sock = Eio.Net.listen ~sw ~reuse_addr:true ~backlog:64 net
             (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
         (match Eio.Net.listening_addr sock with
@@ -456,6 +457,78 @@ let main () =
   let oc = open_out_bin lp in output_string oc (String.concat "\n" tampered); close_out oc;
   let ok2, _, _, _, _ = Ledger.verify (Store.ledger store) in
   check "tampered ledger fails verification" (ok2 = `Bad);
+
+  (* upstream connection reuse: two requests to the same provider should ride
+     one keep-alive connection *)
+  let ka_accepts = ref 0 in
+  let ka_port = ref 0 in
+  let ka_sock = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.setsockopt ka_sock Unix.SO_REUSEADDR true;
+  Unix.bind ka_sock (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen ka_sock 16;
+  (match Unix.getsockname ka_sock with Unix.ADDR_INET (_, p) -> ka_port := p | _ -> ());
+  let ka_payload = "{\"id\":\"cmpl-ka\",\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}" in
+  ignore (Thread.create (fun () ->
+      while true do
+        let c, _ = Unix.accept ka_sock in
+        incr ka_accepts;
+        ignore (Thread.create (fun () ->
+            let ic = Unix.in_channel_of_descr c in
+            let oc = Unix.out_channel_of_descr (Unix.dup c) in
+            (try
+               while true do
+                 let rec read_headers acc =
+                   let line = input_line ic in
+                   if String.trim line = "" then List.rev acc else read_headers (line :: acc)
+                 in
+                 let hdrs = read_headers [] in
+                 let clen =
+                   List.find_map (fun l ->
+                       let l = String.lowercase_ascii l in
+                       if Util.starts_with ~prefix:"content-length:" l then
+                         Some (int_of_string (String.trim (String.sub l 15 (String.length l - 15))))
+                       else None) hdrs
+                 in
+                 (match clen with
+                  | Some n -> ignore (really_input_string ic n)
+                  | None -> ());
+                 output_string oc
+                   (Printf.sprintf "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+                      (String.length ka_payload) ka_payload);
+                 flush oc
+               done
+             with _ -> ());
+            (try close_in_noerr ic with _ -> ());
+            (try close_out_noerr oc with _ -> ());
+            (try Unix.close c with _ -> ())) ())
+      done) ());
+  Store.save_providers store
+    ((List.filter (fun (n, _) -> n <> "ka") (Store.load_providers store))
+     @ [ ("ka", { Store.name = "ka"; base_url = Printf.sprintf "http://127.0.0.1:%d/v1" !ka_port;
+                  api_key = "ka-secret"; models_url = None; models = []; pricing = [];
+                  models_refreshed_at = Some (Util.now_iso ()) }) ]);
+  let key_ka_raw = "sk-cell-" ^ Util.url_safe_token 24 in
+  let key_ka_id = "k-" ^ Util.random_hex 4 in
+  Store.save_keys store
+    ((key_ka_id, { Store.id = key_ka_id; principal = "cell-ka"; provider = Some "ka";
+                   key_hash = Util.sha256_hex key_ka_raw; created_at = Util.now_iso ();
+                   expires_at = None; max_tokens_per_hour = Some 100000; max_cost_per_day = None;
+                   max_concurrent_requests = None; revoked_at = None })
+     :: Store.load_keys store);
+  let key_ka = key_ka_raw in
+  let req_ka path =
+    http_call ~port:pp ~method_:"POST" ~path
+      ~headers:[("Authorization", "Bearer " ^ key_ka); ("Content-Type", "application/json")]
+      ~body:{|{"model":"ka/m","messages":[{"role":"user","content":"x"}]}|}
+  in
+  ignore (req_ka "/p/ka/chat/completions");
+  ignore (req_ka "/p/ka/chat/completions");
+  let rec wait_accepts n =
+    if !ka_accepts >= 1 || n = 0 then () else (Unix.sleepf 0.02; wait_accepts (n - 1))
+  in
+  wait_accepts 50;
+  check (Printf.sprintf "two upstream requests reuse one connection (accepts=%d)" !ka_accepts) (!ka_accepts = 1);
+
   Printf.printf "\n%d failure(s)\n%!" !failures;
   if !failures > 0 then exit 1
 

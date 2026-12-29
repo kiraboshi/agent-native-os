@@ -2,13 +2,6 @@
    pass-through (request and response bytes unmodified) and usage metering. *)
 
 
-type config = {
-  store : Store.t;
-  meter : Meter.t;
-  client : Cohttp_eio.Client.t;
-  debug : bool;
-}
-
 let body_to_string (b : Cohttp_eio__.Body.t) : string =
   let (Eio.Resource.T (b, ops)) = b in
   let (module X) = Eio.Resource.get ops Eio.Flow.Pi.Source in
@@ -29,7 +22,192 @@ let hop_by_hop =
   [ "connection"; "keep-alive"; "proxy-authenticate"; "proxy-authorization";
     "te"; "trailers"; "transfer-encoding"; "upgrade"; "host"; "content-length" ]
 
-let make_client net =
+(* ---- upstream connection pool --------------------------------------- *)
+
+(* cohttp-eio's Client.call opens a fresh socket for every request and closes
+   it when the request's switch ends, so each completion pays a TCP (and TLS)
+   handshake. [Pool] keeps idle connections keyed by (scheme, host, port) and
+   hands them back to later requests in the same worker domain.
+
+   Connections are attached to the server's switch (they outlive individual
+   requests). A connection is returned to the pool only when its response was
+   read to completion and the peer did not ask to close it; otherwise it is
+   closed. Idle connections expire after [idle_ttl] seconds and each key keeps
+   at most [max_idle_per_key] of them. *)
+
+module Pool = struct
+  type conn = {
+    key : string * string * int;
+    flow : [ Eio.Flow.two_way_ty | Eio.Resource.close_ty ] Eio.Std.r;
+    mutable last_used : float;
+  }
+
+  type flow = [ Eio.Flow.two_way_ty | Eio.Resource.close_ty ] Eio.Std.r
+
+  type t = {
+    connect_raw : sw:Eio.Switch.t -> Uri.t -> flow;
+    sw : Eio.Switch.t;
+    idle : (string * string * int, conn list) Hashtbl.t;
+    max_idle_per_key : int;
+    idle_ttl : float;
+  }
+
+  let now () = Unix.gettimeofday ()
+
+  let key_of uri =
+    ( Option.value ~default:"http" (Uri.scheme uri),
+      Uri.host_with_default ~default:"localhost" uri,
+      match Uri.port uri with
+      | Some p -> p
+      | None -> if Uri.scheme uri = Some "https" then 443 else 80 )
+
+  let create ~connect_raw ~sw =
+    { connect_raw; sw; idle = Hashtbl.create 8;
+      max_idle_per_key = 16; idle_ttl = 30.0 }
+
+  let close_conn (c : conn) =
+    (try Eio.Flow.close c.flow with _ -> ())
+
+  (* Drop expired connections. Called on the pool's own domain (cooperative),
+     so no lock is needed. *)
+  let prune (p : t) (k : string * string * int) : conn list =
+    let t = now () in
+    let kept =
+      List.filter
+        (fun c ->
+           if t -. c.last_used > p.idle_ttl then begin
+             close_conn c; false
+           end else true)
+        (Option.value ~default:[] (Hashtbl.find_opt p.idle k))
+    in
+    Hashtbl.replace p.idle k kept;
+    kept
+
+  let connect (p : t) uri : conn =
+    let flow = p.connect_raw ~sw:p.sw uri in
+    { key = key_of uri; flow; last_used = now () }
+
+  (* Returns the connection and whether it came from the idle pool. *)
+  let acquire (p : t) uri : conn * bool =
+    let k = key_of uri in
+    match prune p k with
+    | c :: rest -> Hashtbl.replace p.idle k rest; (c, true)
+    | [] -> (connect p uri, false)
+
+  let release (p : t) (c : conn) ~reusable =
+    if reusable then begin
+      c.last_used <- now ();
+      let cs = c :: prune p c.key in
+      let cs =
+        if List.length cs > p.max_idle_per_key then begin
+          (match List.rev cs with
+           | last :: _ -> close_conn last
+           | [] -> ());
+          List.filteri (fun i _ -> i < p.max_idle_per_key) cs
+        end else cs
+      in
+      Hashtbl.replace p.idle c.key cs
+    end else
+      close_conn c
+
+  let discard (_p : t) (c : conn) = close_conn c
+
+  (* One HTTP request/response exchange over an existing connection. Mirrors
+     cohttp-eio's Client.call_on_socket (which is not exported): write the
+     request, read the response headers, return the response and its body
+     reader. The caller must drain the body before the connection is reused. *)
+  let exchange ~sw ?headers ?body ~meth uri (c : conn) =
+    let body_length =
+      match body with
+      | None -> Some 0L
+      | Some (Eio.Resource.T (body, ops)) ->
+        let module X = (val Eio.Resource.get ops Eio.Flow.Pi.Source) in
+        List.find_map
+          (function
+            | Cohttp_eio.Body.String m -> Some (String.length (m body) |> Int64.of_int)
+            | _ -> None)
+          X.read_methods
+    in
+    let request =
+      Cohttp.Request.make_for_client ?headers
+        ~chunked:(Option.is_none body_length)
+        ?body_length meth uri
+    in
+    Eio.Buf_write.with_flow c.flow @@ fun output ->
+    Eio.Fiber.fork ~sw (fun () ->
+        Cohttp_eio__.Io.Request.write ~flush:false
+          (fun writer ->
+             match body with
+             | None -> ()
+             | Some body -> Cohttp_eio__.Utils.flow_to_writer body writer Cohttp_eio__.Io.Request.write_body)
+          request output);
+    let input = Eio.Buf_read.of_flow ~max_size:max_int c.flow in
+    match Cohttp_eio__.Io.Response.read input with
+    | `Eof -> failwith "connection closed by peer"
+    | `Invalid reason -> failwith reason
+    | `Ok response ->
+      (match Cohttp.Response.has_body response with
+       | `No -> (response, `Body None)
+       | `Yes | `Unknown ->
+         let reader = Cohttp_eio__.Io.Response.make_body_reader response input in
+         (response, `Body (Some reader)))
+
+  let reusable (response : Cohttp.Response.t) =
+    match Http.Header.get (Cohttp.Response.headers response) "connection" with
+    | Some v -> String.lowercase_ascii (String.trim v) <> "close"
+    | None -> true
+
+  (* Read the rest of the body (if any) into a string. *)
+  let drain_body (body : [ `Body of _ option ]) =
+    match body with
+    | `Body None -> ""
+    | `Body (Some reader) ->
+      let buf = Buffer.create 4096 in
+      let rec loop () =
+        match Cohttp_eio__.Io.Response.read_body_chunk reader with
+        | Cohttp.Transfer.Done -> ()
+        | Chunk s | Final_chunk s -> Buffer.add_string buf s; loop ()
+      in
+      loop ();
+      Buffer.contents buf
+end
+
+type config = {
+  store : Store.t;
+  meter : Meter.t;
+  client : Cohttp_eio.Client.t;
+  pool : Pool.t;
+  debug : bool;
+}
+
+(* Perform one upstream request, reusing a pooled connection when possible.
+   A pooled connection may have been closed by the peer while idle; if the
+   first attempt fails on a reused connection we discard it and retry once on
+   a fresh connection. The response body is read fully before the connection
+   is returned to the pool. *)
+let pool_call (pool : Pool.t) ~sw ~headers ~meth ~target ~body =
+  let attempt c =
+    match Pool.exchange ~sw ~headers ?body ~meth target c with
+    | (resp, body) ->
+      let full = Pool.drain_body body in
+      Pool.release pool c ~reusable:(Pool.reusable resp);
+      (resp, full)
+    | exception e ->
+      Pool.discard pool c;
+      raise e
+  in
+  let c, reused = Pool.acquire pool target in
+  match attempt c with
+  | ok -> ok
+  | exception e ->
+    if not reused then raise e
+    else
+      (* A pooled connection may have been closed by the peer while idle;
+         retry once on a fresh connection. *)
+      attempt (Pool.connect pool target)
+
+(* TLS client wrapper shared by the cohttp client and the connection pool. *)
+let make_https () =
   Mirage_crypto_rng_unix.use_default ();
   let auth = match Ca_certs.authenticator () with
     | Ok a -> a
@@ -47,6 +225,33 @@ let make_client net =
     in
     Tls_eio.client_of_flow config ?host:dn flow
   in
+  https
+
+(* Build a pool whose connections are attached to [sw] and close with it. *)
+let make_pool ~net ~sw =
+  let https = make_https () in
+  let connect_raw ~sw uri =
+    let scheme = Uri.scheme uri in
+    let host = Uri.host_with_default ~default:"localhost" uri in
+    let service =
+      match Uri.port uri with
+      | Some port -> string_of_int port
+      | None -> Option.value ~default:"http" scheme
+    in
+    let addr =
+      match Eio.Net.getaddrinfo_stream ~service net host with
+      | ip :: _ -> ip
+      | [] -> failwith ("cannot resolve " ^ host)
+    in
+    let raw = Eio.Net.connect ~sw net addr in
+    match scheme with
+    | Some "https" -> (https uri raw :> Pool.flow)
+    | _ -> (raw :> Pool.flow)
+  in
+  Pool.create ~connect_raw ~sw
+
+let make_client net =
+  let https = make_https () in
   Cohttp_eio.Client.make ~https:(Some https) net
 
 (* ---- JSON responses --------------------------------------------------- *)
@@ -243,16 +448,8 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
                         in
                         match
                           Eio.Switch.run (fun sw ->
-                              let resp, resp_body =
-                                match out_body with
-                                | None ->
-                                  Cohttp_eio.Client.call cfg.client ~sw ~headers:out_headers meth
-                                    target
-                                | Some _ ->
-                                  Cohttp_eio.Client.call cfg.client ~sw ~headers:out_headers ~chunked:false meth
-                                    target ~body:(Eio.Flow.string_source body_str)
-                              in
-                              (resp, body_to_string resp_body))
+                              pool_call cfg.pool ~sw ~headers:out_headers ~meth ~target
+                                ~body:out_body)
                         with
                         | exception e ->
                           if cfg.debug then prerr_endline ("upstream error: " ^ Printexc.to_string e);
@@ -315,7 +512,8 @@ let run cfg ~env ~host ~port ?(workers = 1) () =
         (`Tcp (Eio.Net.Ipaddr.V4.loopback, port))
     in
     let client = make_client net in
-    let cfg = { cfg with client } in
+    let pool = make_pool ~net ~sw in
+    let cfg = { cfg with client; pool } in
     let server =
       Cohttp_eio.Server.make
         ~callback:(fun _conn req body writer -> handle cfg ~writer req body)

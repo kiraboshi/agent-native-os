@@ -284,7 +284,12 @@ let serve store host port workers =
     Eio_main.run @@ fun env ->
     let net = Eio.Stdenv.net env in
     let client = Proxy.make_client net in
-    let cfg : Proxy.config = { store = cfg_store; meter; client; debug = Sys.getenv_opt "LLMPROXY_DEBUG" <> None } in
+    Eio.Switch.run @@ fun sw ->
+    let pool = Proxy.make_pool ~net ~sw in
+    let cfg : Proxy.config =
+      { store = cfg_store; meter; client; pool;
+        debug = Sys.getenv_opt "LLMPROXY_DEBUG" <> None }
+    in
     Meter.log meter "proxy.started"
       [("host", `String host); ("port", `Int port); ("version", `String version)];
     Printf.printf "llmproxy listening on http://%s:%d (workers=%d)\n%!" host port workers;

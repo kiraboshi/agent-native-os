@@ -66,8 +66,14 @@ SO_REUSEPORT listener; the store, meter and ledger writer are shared and
 thread-safe. The ledger tail is cached in memory and records are written by
 a group-commit writer: request handlers enqueue a usage record and return
 immediately, and the writer fsyncs the batch (coalescing within ~2 ms). The
-on-disk format and hash chain are unchanged. One worker handles ~700 rps at
-400 concurrent sessions; 4 workers ~800 rps on this host.
+on-disk format and hash chain are unchanged.
+
+Each worker domain keeps a pool of idle upstream connections keyed by
+(scheme, host, port), so completions reuse a keep-alive connection instead of
+opening (and TLS-handshaking) a new one per request. A connection is returned
+to the pool only after its response body has been read and the peer did not
+send `Connection: close`; idle connections expire after 30 s and a stale one
+is discarded with a single retry on a fresh connection.
 
 ## CLI
 
