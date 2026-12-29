@@ -180,7 +180,10 @@ def _plan_for_index(idx: int) -> dict[str, Any]:
 # --- spec handling ----------------------------------------------------------
 
 def _load_spec(spec_path: str | None) -> dict[str, Any]:
-    text = Path(spec_path).read_text() if spec_path else DEFAULT_CELL_TOML
+    try:
+        text = Path(spec_path).read_text() if spec_path else DEFAULT_CELL_TOML
+    except OSError as e:
+        raise SystemExit(f"agentctl cell: cannot read spec: {e}")
     try:
         spec = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
