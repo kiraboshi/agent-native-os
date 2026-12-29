@@ -289,6 +289,13 @@ def preflight_service_account(name: str) -> tuple[int, int]:
         if not os.access(STAGE_BIN / b, os.X_OK):
             raise SystemExit(f"NEEDS_ROOT: missing service staging executable {STAGE_BIN / b}; "
                              "re-run the provisioning script")
+    tc = _resolve_toolchain()
+    if tc:
+        for b in ("dbus-daemon", "dbus-send", "at-spi-bus-launcher"):
+            if not os.access(Path(tc["bin"]) / b, os.X_OK):
+                raise SystemExit(
+                    f"NEEDS_ROOT: missing toolchain executable {Path(tc['bin']) / b}; "
+                    "rebuild the flake toolchain with dbus and at-spi2-core")
     return uid, gid
 
 
@@ -736,16 +743,23 @@ class Session:
                 "--no-new-privs", *cmd]
 
     def child_python(self) -> str:
-        return str(STAGE_BIN / "python3") if self.service_account else sys.executable
+        if self.service_account:
+            tc = self.toolchain()
+            if tc:
+                cand = Path(tc["bin"]) / "python3"
+                if cand.exists():
+                    return str(cand)
+            return str(STAGE_BIN / "python3")
+        return sys.executable
 
     def tool(self, name: str, fallback: Path) -> str:
-        if self.service_account:
-            return str(STAGE_BIN / name)
         tc = self.toolchain()
         if tc:
             cand = Path(tc["bin"]) / name
             if cand.exists():
                 return str(cand)
+        if self.service_account:
+            return str(STAGE_BIN / name)
         return str(fallback)
 
     def cua(self, *args: str, timeout: float = 60.0,
