@@ -15,9 +15,10 @@ primitives, and the evidence harness. What is still target work is listed in
 ## What it does today
 
 - **Per-session desktop**: Xvfb display, xfwm4 window manager, a Chromium
-  instance with a private profile, a loopback HTTP server, and a Cua Driver
-  daemon on a private socket. Nothing is shared with the human session: no
-  `:0`, no host `XAUTHORITY`, no host D-Bus, no host `$HOME`.
+  instance with a private profile, a loopback HTTP server, a private D-Bus /
+  optional AT-SPI bus, and two bounded Cua Driver runtimes (browser and
+  desktop) on separate private sockets. Nothing is shared with the human
+  session: no `:0`, no host `XAUTHORITY`, no host D-Bus, no host `$HOME`.
 - **Two isolation tiers**:
   - *Same-UID (default, no root)* — session children run as the human. The
     private display, profile, socket and ports are fault containment and
