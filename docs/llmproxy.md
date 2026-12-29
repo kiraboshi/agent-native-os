@@ -59,10 +59,20 @@ Clients (DSH cell profiles) point `baseURL` at `http://127.0.0.1:<port>` and
 use a proxy key as the API key. The real provider key stays in the state
 dir.
 
+## Concurrency
+
+`serve --workers N` runs N Eio domains, each accepting on its own
+SO_REUSEPORT listener; the store, meter and ledger writer are shared and
+thread-safe. The ledger tail is cached in memory and records are written by
+a group-commit writer: request handlers enqueue a usage record and return
+immediately, and the writer fsyncs the batch (coalescing within ~2 ms). The
+on-disk format and hash chain are unchanged. One worker handles ~700 rps at
+400 concurrent sessions; 4 workers ~800 rps on this host.
+
 ## CLI
 
 ```
-llmproxy [--state DIR] serve [--host 127.0.0.1] [--port 18080]
+llmproxy [--state DIR] serve [--host 127.0.0.1] [--port 18080] [--workers N]
 llmproxy [--state DIR] provider add NAME --base-url URL (--api-key-env E | --api-key-file F)
         [--models-url URL] [--discover] [--force]
 llmproxy [--state DIR] provider list|show|remove|refresh NAME
