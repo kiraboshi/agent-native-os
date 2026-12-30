@@ -35,7 +35,7 @@ let show ~root ~cell_id ~cell =
 
 let reset ~root ~cell_id = Quota_proxy_service.reset ~root ~cell_id
 
-let gateway_url () = Sys.getenv_opt "AGENTCTL_LLMPROXY_GATEWAY" |> Option.value ~default:""
+let gateway_url () = Cell_quota_gateway_service.gateway_url ()
 
 let profile_name ~cell = match Json_util.member "dsh" cell with Some (`Assoc f) -> Json_util.string_default "profile" (`Assoc f) "default" | _ -> "default"
 
@@ -43,7 +43,8 @@ let rewrite_profile ~root ~cell_id ~cell =
   let cdir = State_store.cell_dir root cell_id in
   let port = Quota_proxy_service.quota_port ~cell in
   let gw = gateway_url () in
-  let base = if gw <> "" then gw ^ "/p/trymorse" else Printf.sprintf "http://127.0.0.1:%d/v1" port in
+  let provider = match Json_util.member "quota" cell with Some q -> Json_util.string_default "provider" q "trymorse" | None -> "trymorse" in
+  let base = if gw <> "" then gw ^ "/p/" ^ provider else Printf.sprintf "http://127.0.0.1:%d/v1" port in
   ignore (Cell_quota_profile_service.rewrite ~cell_dir:cdir ~profile:(profile_name ~cell) ~base_url:base ~proxy_key:None)
 
 let proxy ~root ~cell_id ~cell =

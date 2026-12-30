@@ -10,7 +10,7 @@ let run_llmproxy ~state ~args =
 
 let setup ~root ~cell_id ~cell =
   let state = state_dir ~root ~cell_id in
-  let provider = "trymorse" in
+  let provider = match Json_util.member "quota" cell with Some q -> Json_util.string_default "provider" q "trymorse" | None -> "trymorse" in
   let provider_out = match Sys.getenv_opt "TRYMORSE_API_KEY" with
     | Some key when key <> "" ->
         let kp = Filename.concat state "provider.key" in
@@ -41,16 +41,15 @@ let setup ~root ~cell_id ~cell =
 
 let setup_gateway ~root ~cell_id ~cell ~gateway =
   let key_path = Quota_proxy_contract.gateway_key_path ~cell_dir:(State_store.cell_dir root cell_id) in
-  let state = Sys.getenv_opt "AGENTCTL_LLMPROXY_STATE" in
+  let state = Cell_quota_gateway_service.gateway_state () in
   let has_existing = Sys.file_exists key_path in
   let base = [ ("gateway", `String gateway); ("mode", `String "shared-gateway"); ("has_key", `Bool has_existing) ] in
   match state with
   | None -> `Assoc (base @ [ ("error", `String Quota_proxy_contract.gateway_key_error) ])
-  | Some st when not (Sys.file_exists st && Sys.is_directory st) -> `Assoc (base @ [ ("error", `String Quota_proxy_contract.gateway_key_error) ])
   | Some st ->
       if has_existing then `Assoc base
       else
-        let provider = "trymorse" in
+        let provider = match Json_util.member "quota" cell with Some q -> Json_util.string_default "provider" q "trymorse" | None -> "trymorse" in
         let args = Quota_proxy_contract.gateway_key_issue_argv ~binary:(Option.value ~default:"llmproxy" (Quota_proxy_service.find_binary ())) ~state:st ~cell_id ~provider ~max_tokens:(Quota_proxy_service.quota_tokens ~cell) in
         let rc, out, err = Cell_provision_service.run_command (Array.of_list args) in
         if rc <> 0 then `Assoc (base @ [ ("key_error", `String (if err <> "" then err else out)) ])
