@@ -10,3 +10,71 @@ let default_detail ~name ~found = if found then name else "not found"
 let gateway_checks_required = false
 let ok_result ~checks = required_ok checks
 let checks_list_response ~checks = response ~checks
+
+let gateway_config_check ~url ~url_ok ~state_ok ~state_raw ~source =
+  let detail =
+    let base = url ^ " (" ^ source ^ ")" in
+    let base = if url_ok then base else base ^ "; invalid url (want http://host:port)" in
+    if state_ok then base
+    else if state_raw <> "" then base ^ "; state dir missing"
+    else base ^ "; state dir not set"
+  in
+  check ~name:"llmproxy-gateway-config" ~ok:(url_ok && state_ok) ~detail ~required:false
+
+let gateway_health_check ~url ~code =
+  check ~name:"llmproxy-gateway-health" ~ok:(code >= 200 && code < 300)
+    ~detail:(Printf.sprintf "%s/health HTTP %d" url code) ~required:false
+
+let gateway_unreachable_check ~url ~error =
+  let err = String.sub error 0 (min 120 (String.length error)) in
+  check ~name:"llmproxy-gateway-health" ~ok:false
+    ~detail:(Printf.sprintf "%s/health unreachable: %s" url err) ~required:false
+
+let gateway_not_configured_check name detail =
+  check ~name ~ok:true ~detail ~required:false
+
+let gateway_bind_check ~host ~port ~reachable =
+  let base = Printf.sprintf "%s:%d" host port in
+  if reachable then
+    check ~name:"gateway-bind" ~ok:true ~detail:(base ^ " listening") ~required:false
+  else
+    let detail =
+      if String.length host >= 7 && String.sub host 0 7 = "10.200." then
+        base ^ " not listening; bridge address " ^ host
+        ^ " requires agentctl-cells0 (sudo scripts/provision-cell.sh --apply --cell <id>)"
+      else base ^ " not listening"
+    in
+    check ~name:"gateway-bind" ~ok:false ~detail ~required:false
+
+let cells_bridge_check ~ip_found ~present =
+  if not ip_found then
+    check ~name:"cells-bridge" ~ok:false
+      ~detail:"ip(8) not found; agentctl-cells0 not present" ~required:false
+  else if present then
+    check ~name:"cells-bridge" ~ok:true ~detail:"agentctl-cells0 present" ~required:false
+  else
+    check ~name:"cells-bridge" ~ok:false
+      ~detail:"agentctl-cells0 missing (run scripts/provision-cell.sh --apply --cell <id> as root)"
+      ~required:false
+
+let provisioning_check ~tier2 ~failing =
+  if tier2 = [] then
+    check ~name:"provisioning" ~ok:true ~detail:"no tier-2 cells" ~required:false
+  else if failing = [] then
+    check ~name:"provisioning" ~ok:true
+      ~detail:("tier-2 cells provisioned: " ^ String.concat ", " tier2) ~required:false
+  else
+    check ~name:"provisioning" ~ok:false
+      ~detail:
+        (Printf.sprintf "not provisioned: %s (sudo scripts/provision-cell.sh --apply --cell <id>)"
+           (String.concat ", " failing))
+      ~required:false
+
+let gateway_health_path = "/health"
+let gateway_config_name = "llmproxy-gateway-config"
+let gateway_health_name = "llmproxy-gateway-health"
+let gateway_bind_name = "gateway-bind"
+let cells_bridge_name = "cells-bridge"
+let provisioning_name = "provisioning"
+let gateway_not_configured_detail = "not configured"
+let bridge_prefix = "10.200."
