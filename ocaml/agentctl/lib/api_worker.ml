@@ -12,9 +12,9 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
       match r.action with
       | "list" -> Json_util.with_ok true (Cell_state.list_from_root root)
       | "show" -> (
-          match r.cell_id with Some cid -> (match State_store.read_cell root cid with Ok j -> Json_util.with_ok true j | Error e -> Json_util.error "cell_error" e) | None -> Api.validation_error r |> function Error e -> e | Ok () -> Json_util.error "cell_error" "missing cell id")
+          match r.cell_id with Some cid -> (match State_store.read_cell root cid with Ok j -> Json_util.with_ok true j | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e) | None -> Api.validation_error r |> function Error e -> e | Ok () -> Json_util.error "cell_error" "missing cell id")
       | "status" -> (
-          match r.cell_id with Some cid -> (match Cell_status.status_view ~root ~cell_id:cid () with Ok j -> Json_util.with_ok true j | Error e -> Json_util.error "cell_error" e) | None -> Json_util.error "cell_error" "missing cell id")
+          match r.cell_id with Some cid -> (match Cell_status.status_view ~root ~cell_id:cid () with Ok j -> Json_util.with_ok true j | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e) | None -> Json_util.error "cell_error" "missing cell id")
       | "create" -> (
           let spec_text = match r.spec with Some p -> (match State_store.read_file p with Some t -> t | None -> Spec.default_toml) | None -> Spec.default_toml in
           let spec = Spec.parse spec_text in
@@ -39,13 +39,13 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
                   let ledger = Filename.concat (Filename.concat (State_store.cell_dir root cid) "budget") "quota.json" in
                   let data, err = match State_store.read_json ledger with Ok j -> (Some j, None) | Error e -> (None, Some e) in
                   Json_util.with_ok true (Quota_evidence.quota_state ~cell_id:cid ~cell ~ledger_path:ledger ~ledger_data:data ~ledger_error:err)
-              | Error e -> Json_util.error "cell_error" e))
+              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e))
       | "start" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'start' needs cell_id"
           | Some cid -> (
               match State_store.read_cell root cid with
-              | Error e -> Json_util.error "cell_error" e
+              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
               | Ok cell ->
                   if Json_util.string_default "status" cell "" = "QUARANTINED" then
                     Cell_lifecycle_commands.quarantined
@@ -55,7 +55,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
           | None -> Json_util.error "cell_id_required" "cell action 'stop' needs cell_id"
           | Some cid -> (
               match State_store.read_cell root cid with
-              | Error e -> Json_util.error "cell_error" e
+              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
               | Ok _cell ->
                   Json_util.with_ok true (Cell_lifecycle_commands.stop_response ~cell_id:cid)))
       | "bootstrap" -> (
@@ -63,7 +63,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
           | None -> Json_util.error "cell_id_required" "cell action 'bootstrap' needs cell_id"
           | Some cid -> (
               match State_store.read_cell root cid with
-              | Error e -> Json_util.error "cell_error" e
+              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
               | Ok cell ->
                   if Json_util.string_default "status" cell "" = "QUARANTINED" then
                     Bootstrap_contract.quarantined_error
@@ -73,7 +73,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
           | None -> Json_util.error "cell_id_required" "cell action 'provision' needs cell_id"
           | Some cid -> (
               match State_store.read_cell root cid with
-              | Error e -> Json_util.error "cell_error" e
+              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
               | Ok _cell ->
                   let action = Cell_lifecycle.provision_action ~check:r.check ~apply:r.apply ~uninstall:r.uninstall in
                   Json_util.with_ok true (Cell_lifecycle.provision_result ~cell_id:cid ~action ~rc:0 ~stdout:"" ~stderr:"")))
@@ -82,7 +82,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
           | None -> Json_util.error "cell_id_required" "cell action 'prompt' needs cell_id"
           | Some cid -> (
               match State_store.read_cell root cid with
-              | Error e -> Json_util.error "cell_error" e
+              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
               | Ok cell -> (
                   match Dsh_session_contract.root_session_id ~cell with
                   | None -> Dsh_session_contract.prompt_failed "session/create returned no sessionId"
@@ -107,7 +107,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
           | None -> Json_util.error "cell_id_required" "cell action 'dsh_session' needs cell_id"
           | Some cid -> (
               match State_store.read_cell root cid with
-              | Error e -> Json_util.error "cell_error" e
+              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
               | Ok cell -> (
                   match Dsh_session_contract.root_session_id ~cell with
                   | Some sid -> Json_util.with_ok true (Dsh_session_contract.session_response ~cell_id:cid ~session_id:sid)
