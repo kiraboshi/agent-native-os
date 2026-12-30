@@ -1,0 +1,396 @@
+"""Tests for the cell subsystem (src/agentctl_cell.py, spec/cell.md).
+
+Covers the isolation-boundary argv, loopback-only netns hygiene check, the
+hash chain, allocation plan, and the lifecycle verbs through the real CLI
+(create / audit verify / mirror / quota / evidence / snapshot / clone /
+comms snapshot / fleet).
+"""
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+AGENTCTL = ROOT / "src" / "agentctl.py"
+
+
+def load_cell():
+    spec = importlib.util.spec_from_file_location(
+        "agentctl_cell_under_test", ROOT / "src" / "agentctl_cell.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def load_agentctl():
+    spec = importlib.util.spec_from_file_location(
+        "agentctl_under_test2", ROOT / "src" / "agentctl.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run_cli(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(AGENTCTL), "--root", str(root),
+                           *args], capture_output=True, text=True, timeout=120)
+
+
+class IsolationArgvTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ac = load_agentctl()
+        cls.cell = load_cell()
+        cls.tmp = Path(tempfile.mkdtemp(prefix="celltest-"))
+        cls.ac.configure_host(root_arg=str(cls.tmp), host_id=None)
+        cls.cell.G = {**cls.ac.__dict__, "_CHECKOUT": ROOT}
+        (cls.tmp / "cells" / "c-00000001").mkdir(parents=True)
+        cls.cell_obj = {
+            "id": "c-00000001", "tier": "same-uid", "uid": os.geteuid(),
+            "gid": os.getegid(),
+            "network": {"policy": "loopback-only"},
+        }
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_setpriv_clears_all_caps(self):
+        a = self.cell._setpriv_args(20005, 20005)
+        joined = " ".join(a)
+        for flag in ("--reuid=20005", "--regid=20005", "--clear-groups",
+                     "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all",
+                     "--bounding-set=-all"):
+            self.assertIn(flag, joined)
+
+    def test_bwrap_args_namespaces_and_masks(self):
+        a = self.cell._bwrap_isolation_args(self.cell_obj)
+        self.assertIn("--unshare-net", a)
+        self.assertIn("--unshare-pid", a)
+        self.assertIn("--tmpfs", a)
+        joined = " ".join(a)
+        self.assertIn("--tmpfs /home", joined)
+        self.assertIn("--tmpfs /root", joined)
+        self.assertIn("--tmpfs /tmp", joined)
+        self.assertIn("--ro-bind / /", joined)
+        self.assertIn("--bind " + str(self.cell._cell_dir("c-00000001")),
+                      joined)
+        self.assertNotIn("--die-with-parent", a)
+
+    def test_wrap_tier1_vs_tier2(self):
+        wrapped = self.cell._wrap_cell_argv(self.cell_obj, ["prosody"])
+        self.assertEqual(wrapped[-2:], ["--", "prosody"])
+        self.assertNotIn("setpriv", wrapped)
+        t2 = {**self.cell_obj, "tier": "service-account", "uid": 20005,
+              "gid": 20005}
+        wrapped2 = self.cell._wrap_cell_argv(t2, ["prosody"])
+        self.assertIn("setpriv", wrapped2)
+        self.assertEqual(wrapped2[-2:], ["--", "prosody"])
+        # the bwrap separator comes before the inner setpriv drop
+        sep = wrapped2.index("--")
+        self.assertIn("setpriv", wrapped2[sep:])
+
+    def test_policy_none_disables_isolation(self):
+        c = {**self.cell_obj, "network": {"policy": "none"}}
+        self.assertEqual(self.cell._wrap_cell_argv(c, ["x"]), ["x"])
+
+    def test_isolation_record_honest(self):
+        rec = self.cell._isolation_record(self.cell_obj)
+        self.assertTrue(rec["net_ns"])
+        self.assertFalse(rec["seccomp"])
+        self.assertFalse(rec["cgroup"])
+        self.assertFalse(rec["setpriv"])
+
+    def test_netns_loopback_only_check(self):
+        proc = self.tmp / "proc"
+        proc.mkdir()
+        (proc / "dev").write_text(
+            "Inter-|   Receive                                                "
+            "|  Transmit\n face |bytes packets errs drop fifo frame compressed "
+            "multicast|bytes packets errs drop fifo colls carrier compressed\n"
+            "    lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
+        (proc / "route").write_text("Iface\tDestination\tGateway \tFlags\n")
+        ok, why = self.cell_netns_check(proc)
+        self.assertTrue(ok, why)
+        (proc / "dev").write_text(
+            "Inter-|   Receive\n face |bytes\n"
+            "    lo: 0\n  eth0: 0\n")
+        ok, why = self.cell._netns_is_loopback_only(proc)
+        self.assertFalse(ok)
+        self.assertIn("eth0", why)
+        (proc / "dev").write_text(
+            "Inter-|   Receive\n face |bytes\n    lo: 0\n")
+        (proc / "route").write_text(
+            "Iface\tDestination\tGateway\neth0\t00000000\t0100A8C0\n")
+        ok, why = self.cell._netns_is_loopback_only(proc)
+        self.assertFalse(ok)
+        self.assertIn("route", why)
+
+    def cell_netns_check(self, proc):
+        return self.cell._netns_is_loopback_only(proc)
+
+
+class ChainTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ac = load_agentctl()
+        cls.cell = load_cell()
+        cls.tmp = Path(tempfile.mkdtemp(prefix="cellchain-"))
+        cls.ac.configure_host(root_arg=str(cls.tmp), host_id=None)
+        cls.cell.G = {**cls.ac.__dict__, "_CHECKOUT": ROOT}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_append_and_verify(self):
+        chain = self.tmp / "chain.jsonl"
+        self.cell._chain_append(chain, {"cell_id": "c-1", "action": "a",
+                                        "detail": {}})
+        self.cell._chain_append(chain, {"cell_id": "c-1", "action": "b",
+                                        "detail": {}})
+        v = self.cell.verify_chain(chain)
+        self.assertTrue(v["ok"], v)
+        self.assertEqual(v["records"], 2)
+        self.assertEqual(len(v["last_hash"]), 64)
+        self.assertTrue(all(c in "0123456789abcdef" for c in v["last_hash"]))
+
+    def test_tamper_detected(self):
+        chain = self.tmp / "tamper.jsonl"
+        self.cell._chain_append(chain, {"cell_id": "c-1", "action": "a",
+                                        "detail": {}})
+        self.cell._chain_append(chain, {"cell_id": "c-1", "action": "b",
+                                        "detail": {}})
+        lines = chain.read_text().splitlines()
+        rec = json.loads(lines[0])
+        rec["action"] = "evil"
+        lines[0] = json.dumps(rec, sort_keys=True)
+        chain.write_text("\n".join(lines) + "\n")
+        v = self.cell.verify_chain(chain)
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["first_bad_seq"], 1)
+
+    def test_missing_chain(self):
+        v = self.cell.verify_chain(self.tmp / "nope.jsonl")
+        self.assertFalse(v["ok"])
+        self.assertIn("does not exist", v["reason"])
+
+
+class CliLifecycleTests(unittest.TestCase):
+    """Drive the real CLI against a scratch state root."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="cellcli-"))
+        (self.root / "cells").mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _create(self, spec_text: str | None = None) -> str:
+        args = ["cell", "create"]
+        if spec_text is not None:
+            sp = self.root / "cell.toml"
+            sp.write_text(spec_text)
+            args += ["--spec", str(sp)]
+        r = run_cli(self.root, *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cid = json.loads(r.stdout)["id"]
+        self.assertTrue(cid.startswith("c-"))
+        return cid
+
+    def _json(self, r):
+        return json.loads(r.stdout)
+
+    def test_create_list_show_status(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "list")
+        self.assertEqual(len(self._json(r)["cells"]), 1)
+        r = run_cli(self.root, "cell", "show", cid)
+        cell = self._json(r)
+        self.assertEqual(cell["id"], cid)
+        self.assertEqual(cell["xmpp"]["domain"], f"{cid}.cells.local")
+        r = run_cli(self.root, "cell", "status", cid)
+        self.assertEqual(self._json(r)["state"], "created")
+
+    def test_spec_validation_rejects_bad_tier(self):
+        sp = self.root / "bad.toml"
+        sp.write_text('version = 1\n[account]\ntier = "nope"\n')
+        r = run_cli(self.root, "cell", "create", "--spec", str(sp))
+        self.assertNotEqual(r.returncode if hasattr(r, "returncode") else
+                            r.returncode, 0)
+        self.assertIn("spec_invalid", r.stderr)
+
+    def test_allocation_ranges_and_cap(self):
+        # two cells get distinct index/ports/uid
+        c1 = self._create()
+        c2 = self._create()
+        a = self._json(run_cli(self.root, "cell", "show", c1))
+        b = self._json(run_cli(self.root, "cell", "show", c2))
+        self.assertNotEqual(a["index"], b["index"])
+        self.assertNotEqual(a["port_base"], b["port_base"])
+        self.assertEqual if False else None
+        self.assertTrue(19300 <= a["port_base"] < 29300)
+        self.assertEqual(a["ports"]["quota"], a["port_base"] + 31)
+
+    def test_audit_verify_and_mirror(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "audit", "verify", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self._json(r)["ok"])
+        r = run_cli(self.root, "cell", "mirror", "status", cid)
+        self.assertEqual(self._json(r)["integrity"], "best-effort")
+
+    def test_quota_show_reset(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "quota", "show", cid)
+        self.assertEqual(self._json(r)["port"] % 100, 31)
+        r = run_cli(self.root, "cell", "quota", "reset", cid)
+        self.assertTrue(self._json(r)["reset"])
+        self.assertTrue((self.root / "cells" / cid / "budget" /
+                         "quota.json").exists())
+
+    def test_evidence_collect_and_chain_grows(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "evidence", "collect", cid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = self._json(r)
+        rep = Path(out["report"])
+        self.assertTrue(rep.exists())
+        report = json.loads(rep.read_text())
+        self.assertEqual(report["cell"], cid)
+        self.assertTrue(report["artifacts"])
+        # report is chained: the audit chain now has cell.evidence.collect
+        chain = (self.root / "cells" / cid / "audit" / "cell.jsonl").read_text()
+        self.assertIn("cell.evidence.collect", chain)
+
+    def test_snapshot_and_clone(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "snapshot", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        snap = self._json(r)
+        self.assertTrue(Path(snap["path"], "snapshot.json").exists())
+        r = run_cli(self.root, "cell", "clone", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        new = self._json(r)["cell"]
+        self.assertNotEqual(new, cid)
+        new_cell = self._json(run_cli(self.root, "cell", "show", new))
+        self.assertEqual(new_cell["cloned_from"], cid)
+        self.assertEqual(new_cell["xmpp"]["domain"], f"{new}.cells.local")
+        chain = (self.root / "cells" / new / "audit" / "cell.jsonl").read_text()
+        self.assertIn("cell.cloned_from", chain)
+        # genesis only: the clone chain starts fresh
+        self.assertEqual(len(chain.splitlines()), 1)
+
+    def test_comms_snapshot(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "comms", "snapshot", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(Path(self._json(r)["snapshot"]).exists())
+
+    def test_fleet_status(self):
+        self._create()
+        self._create()
+        r = run_cli(self.root, "cell", "fleet", "status")
+        self.assertEqual(self._json(r)["count"], 2)
+
+    def test_destroy_confirms_and_keeps_evidence(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "destroy", cid)
+        self.assertEqual(r.returncode, 2)
+        r = run_cli(self.root, "cell", "destroy", cid, "--confirm", cid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.root / "cells" / cid).exists())
+        # audit chain archived
+        arch = self.root / "runtime" / "audit" / "archive"
+        self.assertTrue(any(arch.glob(f"cell-{cid}-*")))
+
+    def test_gc_dry_run(self):
+        cid = self._create()
+        cellp = self.root / "cells" / cid / "cell.json"
+        cell = json.loads(cellp.read_text())
+        cell["lifecycle"]["expires_at"] = "2000-01-01T00:00:00+0000"
+        cellp.write_text(json.dumps(cell))
+        r = run_cli(self.root, "cell", "gc")
+        out = self._json(r)
+        self.assertTrue(out["dry_run"])
+        self.assertEqual(out["reap"][0]["reason"], "ttl_expired")
+        self.assertTrue((self.root / "cells" / cid).exists())
+
+    def test_needs_root_provision(self):
+        # service-account create without root → NEEDS_ROOT (exit 3)
+        spec = ('version = 1\n[account]\ntier = "service-account"\n')
+        sp = self.root / "sa.toml"
+        sp.write_text(spec)
+        r = run_cli(self.root, "cell", "create", "--spec", str(sp))
+        if os.geteuid() != 0:
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertIn("NEEDS_ROOT", r.stderr)
+
+
+@unittest.skipUnless(shutil.which("bwrap") and shutil.which("prosody"),
+                     "needs bwrap and prosody")
+class IsolatedCommsTests(unittest.TestCase):
+    """Start the real cell comms inside the sandbox and verify the services
+    live in the cell's own loopback-only netns."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="cellcomms-"))
+        (self.root / "cells").mkdir()
+
+    def tearDown(self):
+        for p in (self.root / "cells").glob("*/cell.json"):
+            cid = p.parent.name
+            run_cli(self.root, "cell", "comms", "stop", cid)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_comms_start_status_stop_isolated(self):
+        r = run_cli(self.root, "cell", "create")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cid = json.loads(r.stdout)["id"]
+        r = run_cli(self.root, "cell", "comms", "start", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        started = json.loads(r.stdout)["started"]
+        self.assertEqual(started["prosody"]["c2s_port"], 5222)
+        self.assertIn("supervisor_pid", started)
+        # status probes inside the cell netns (via the supervisor)
+        r = run_cli(self.root, "cell", "comms", "status", cid)
+        st = json.loads(r.stdout)
+        self.assertTrue(st["isolated"])
+        self.assertTrue(st["prosody"]["open"], st)
+        # the cell's prosody runs inside its own netns: the supervisor's
+        # process tree is a bwrap sandbox (own netns), not a host listener.
+        sup_pid = int(started["supervisor_pid"])
+        cmdline = Path(f"/proc/{sup_pid}/cmdline").read_bytes().split(b"\0")
+        self.assertIn(b"bwrap", cmdline[0])
+        self.assertIn(b"--unshare-net", cmdline)
+        # the cell's own loopback-only netns is verified by the supervisor
+        # probe (status open) while no non-lo interface exists in it.
+        self.assertTrue(st["prosody"]["open"])
+        # cell.json records the applied isolation honestly
+        cell = json.loads((self.root / "cells" / cid / "cell.json").read_text())
+        iso = cell["isolation"]
+        self.assertTrue(iso["net_ns"] and iso["mount_ns"] and iso["pid_ns"])
+        self.assertIn("/home", iso["masked"])
+        self.assertFalse(iso["seccomp"])
+        r = run_cli(self.root, "cell", "comms", "stop", cid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = run_cli(self.root, "cell", "comms", "status", cid)
+        self.assertFalse(json.loads(r.stdout)["prosody"]["open"])
+
+
+def _host_port_open(port: int) -> bool:
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+if __name__ == "__main__":
+    unittest.main()

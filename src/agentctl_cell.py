@@ -1067,19 +1067,51 @@ def _stop_pid(pid: int, sig: int = 15, secs: float = 5.0) -> bool:
     return False
 
 
+def _kill_group(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except OSError:
+        pass
+
+
 def _stop_supervisor(cdir: Path) -> list[int]:
-    """Stop the cell's service supervisor (which stops its children)."""
+    """Stop the cell's service supervisor and its whole sandbox.
+
+    The supervisor is started in its own session (`start_new_session=True`
+    → pgid == sid == pid), and bwrap may re-exec itself, so signals go to
+    the process group and to any surviving descendant supervisor.
+    """
     stopped: list[int] = []
     run = cdir / "run"
     sup = run / "supervisor.pid"
     if sup.exists():
         try:
             pid = int(sup.read_text().strip())
+            _kill_group(pid, 15)
             _stop_pid(pid, 15, 8.0)
+            _kill_group(pid, 9)
             stopped.append(pid)
         except Exception:
             pass
         sup.unlink(missing_ok=True)
+    # Any supervisor child that outlived the bwrap re-exec.
+    inner = run / "supervisor.inner.pid"
+    if inner.exists():
+        inner.unlink(missing_ok=True)
+    try:
+        for d in Path("/proc").iterdir():
+            if not d.name.isdigit():
+                continue
+            try:
+                cmd = (d / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if b"cell_supervisor.py" in cmd and str(cdir).encode() in cmd:
+                _kill_group(int(d.name), 15)
+                _stop_pid(int(d.name), 15, 3.0)
+                stopped.append(int(d.name))
+    except OSError:
+        pass
     # Legacy direct pidfiles (pre-supervisor cells / tier-1 no-netns).
     for pidfile in (
             cdir / "comms" / "prosody" / "prosody.pid",
