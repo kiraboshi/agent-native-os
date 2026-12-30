@@ -30,7 +30,9 @@ let test_validation () =
   let r = req "status" (`Assoc [ ("cell_id", `String "c-00000001"); ("force", `Int 1); ("yes", `String "x") ]) in
   check (r.force && r.yes) "truthy flags";
   let r = req "exec" (`Assoc [ ("command", `String "ab") ]) in
-  check (r.command = [ "a"; "b" ]) "string command"
+  check (r.command = [ "a"; "b" ]) "string command";
+  let r = req "show" (`Assoc [ ("cell_id", `Int 123) ]) in
+  check (r.cell_id = Some "123") "numeric id"
 
 let test_actions () =
   check (Api.dispatch_action (req "quota_show" (`Assoc [])) = Cli_dispatch.Quota) "quota";
