@@ -1089,3 +1089,9 @@
  (name test_session_demo_service)
  (modules test_session_demo_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_snapshot_service)
+ (modules test_cell_snapshot_service)
+ (libraries agentctl_core yojson unix str))
