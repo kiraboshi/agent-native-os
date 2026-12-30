@@ -1,5 +1,43 @@
 (** P2 supervisor control-channel operations. *)
 
+let cgroup_dir ~cell =
+  let rel = match Json_util.member "cgroup" cell with Some c -> Json_util.string_opt "path" c | None -> None in
+  match rel with
+  | None -> None
+  | Some rel ->
+      let name = Filename.basename rel in
+      let cands = [ Filename.concat "/sys/fs/cgroup/agentctl-cells" name; Filename.concat "/sys/fs/cgroup" rel ] in
+      List.find_opt (fun p -> Sys.file_exists p && Sys.is_directory p) cands
+
+let pid_tree root_pid =
+  let seen = Hashtbl.create 16 in
+  let out = ref [] in
+  let rec walk pid =
+    if pid > 0 && not (Hashtbl.mem seen pid) then (
+      Hashtbl.add seen pid ();
+      out := pid :: !out;
+      (try
+         let task_dir = Printf.sprintf "/proc/%d/task" pid in
+         Array.iter (fun tid ->
+           match State_store.read_file (Printf.sprintf "/proc/%d/task/%s/children" pid tid) with
+           | Some s -> String.split_on_char ' ' (String.trim s) |> List.iter (fun x -> match int_of_string_opt x with Some c -> walk c | None -> ())
+           | None -> ()) (Sys.readdir task_dir)
+       with _ -> ()))
+  in
+  walk root_pid;
+  !out
+
+let place_in_cgroup ~cell ~pid =
+  match cgroup_dir ~cell with
+  | None -> false
+  | Some cg ->
+      (try
+         let oc = open_out_gen [ Open_creat; Open_wronly; Open_append ] 0o600 (Filename.concat cg "cgroup.procs") in
+         output_string oc (string_of_int pid ^ "\n"); close_out oc; true
+       with _ -> false)
+
+let place_tree_in_cgroup ~cell ~pid = List.iter (fun p -> ignore (place_in_cgroup ~cell ~pid:p)) (pid_tree pid)
+
 let supervisor_alive ~root cell_id =
   let pidfile = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "supervisor.pid" in
   match State_store.read_file pidfile with
@@ -21,6 +59,10 @@ let control ~root ~cell_id ~action ~name ~cmd ~env ~timeout =
     if Sys.file_exists done_path then (
       let ok = match State_store.read_file done_path with Some s -> String.trim s = "ok" | None -> false in
       (try Unix.unlink done_path with _ -> ());
+      if ok && action = "add" then (
+        match State_store.read_cell root cell_id with
+        | Ok cell -> (match State_store.read_file (Filename.concat run "supervisor.pid") with Some s -> (match int_of_string_opt (String.trim s) with Some p -> place_tree_in_cgroup ~cell ~pid:p | None -> ()) | None -> ())
+        | Error _ -> ());
       ok)
     else if Unix.gettimeofday () >= deadline then false
     else (Unix.sleepf 0.05; wait ())
@@ -41,14 +83,16 @@ let spawn ~env ~root ~cell_id ~services =
   let checkout = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT") in
   let supervisor_bin = Filename.concat checkout "src/cell_supervisor.py" in
   let python = if Sys.file_exists "/usr/bin/python3" then "/usr/bin/python3" else Option.value ~default:"python3" (Sys.getenv_opt "AGENTCTL_PYTHON") in
-  let base = Supervisor_contract.supervisor_argv ~python ~supervisor_bin ~run_dir:cdir ~log:(Filename.concat run "supervisor.log") ~cgroup:None services in
   let cell = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> `Assoc [] in
+  let cgroup = cgroup_dir ~cell in
+  let base = Supervisor_contract.supervisor_argv ~python ~supervisor_bin ~run_dir:cdir ~log:(Filename.concat run "supervisor.log") ~cgroup services in
   let argv = Cell_isolation_service.wrap ~cell_id ~cell base in
   let pid =
     match env with
     | Some e -> Host_executor.spawn_detached_env ~argv ~env:e ~log_path:(Filename.concat run "supervisor.out.log") ~pidfile:(Supervisor_contract.supervisor_pid_path ~run_dir:run)
     | None -> Host_executor.spawn_detached ~argv ~log_path:(Filename.concat run "supervisor.out.log") ~pidfile:(Supervisor_contract.supervisor_pid_path ~run_dir:run)
   in
+  (match cgroup with Some _ -> place_tree_in_cgroup ~cell ~pid | None -> ());
   pid
 
 let stop_supervisor ~root ~cell_id =
