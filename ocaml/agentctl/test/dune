@@ -747,3 +747,8 @@
  (name test_cell_status_health)
  (modules test_cell_status_health)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_cell_status_shared_budget)
+ (modules test_cell_status_shared_budget)
+ (libraries agentctl_core yojson unix str))
