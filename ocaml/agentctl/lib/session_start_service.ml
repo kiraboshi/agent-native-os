@@ -76,6 +76,12 @@ let run ~root ~sid =
          let data = if pid_alive_name data "http" then data else update_pid runtime sid data "http" (spawn ~runtime ~sid ~name:"http" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ]) ~env ~wait_port:(Some http)) in
          let wm = Option.value ~default:"xfwm4" (find_binary "xfwm4") in
          let data = if pid_alive_name data "wm" then data else update_pid runtime sid data "wm" (spawn ~runtime ~sid ~name:"wm" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ]) ~env ~wait_port:None) in
+         let data =
+           if pid_alive_name data "atspi" then data
+           else
+             match Session_atspi_service.start ~root ~sid with
+             | _ -> (match State_store.read_session runtime sid with Ok (_, d) -> d | Error _ -> data)
+         in
          let chrome = Option.value ~default:"chromium" (find_binary "chromium") in
          let profile = Filename.concat sdir "chrome-profile" in
          State_store.rec_mkdir profile;
