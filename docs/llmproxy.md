@@ -60,6 +60,11 @@ side-effect broker or a secrets custodian later.
   totals per principal, the most recent requests, and the ledger state.
   The dashboard is a single self-contained HTML file (`src/llmproxy_ui.html`)
   served by the proxy — no build step, no external assets.
+  It also reports token throughput: usage records carry `duration_ms`
+  (request wall time), and the summary includes a `throughput` series of
+  fixed-width buckets (completion tokens per bucket) plus `avg_tok_s`
+  (completion tokens per second of request wall time) and `wall_tok_s`
+  (completion tokens per second over the window).
 
 Clients (DSH cell profiles) point `baseURL` at `http://127.0.0.1:<port>` and
 use a proxy key as the API key. The real provider key stays in the state

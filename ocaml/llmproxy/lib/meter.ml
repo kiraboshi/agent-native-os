@@ -165,7 +165,7 @@ let check (m : t) (k : Store.key) : string option =
    request remains auditable). *)
 let charge (m : t) ~(key : Store.key) ~provider ~model ~(usage : Yojson.Basic.t option)
     ~(price : Pricing.price option) ~request_id ~status ~streamed ~disconnected
-    : unit =
+    ?duration_ms () : unit =
   let open Util in
   let usage = match usage with Some u -> u | None -> `Assoc [] in
   let usage_present = usage <> `Assoc [] in
@@ -228,6 +228,7 @@ let charge (m : t) ~(key : Store.key) ~provider ~model ~(usage : Yojson.Basic.t 
       ("computed_cost_usd", `Float table_cost);
       ("priced", `Bool (price <> None || reported <> None));
       ("cost_source", `String cost_source);
+      ("duration_ms", (match duration_ms with Some d -> `Float d | None -> `Null));
       ("ts_epoch", `Float now) ]
     @ (if usage_present then [] else [("usage_missing", `Bool true)])
   in

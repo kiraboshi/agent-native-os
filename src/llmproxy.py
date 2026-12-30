@@ -411,7 +411,8 @@ class Meter:
     def charge(self, key: dict[str, Any], provider: str, model: str,
                usage: dict[str, Any], price: dict[str, Any] | None,
                request_id: str, status: int, streamed: bool,
-               disconnected: bool = False) -> dict[str, Any]:
+               disconnected: bool = False,
+               duration_ms: float | None = None) -> dict[str, Any]:
         principal = key["principal"]
         total = int(usage.get("total_tokens") or
                     (int(usage.get("prompt_tokens") or 0) +
@@ -458,6 +459,7 @@ class Meter:
             priced=bool(price) or isinstance(reported, (int, float)),
             cost_source=("reported" if isinstance(reported, (int, float))
                          else "table" if price else "none"),
+            duration_ms=(round(duration_ms, 1) if duration_ms is not None else None),
             ts_epoch=time.time())
         with self.lock:
             self._events.append(rec)
@@ -685,14 +687,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
         self.meter.enter(key["principal"])
         req_id = secrets.token_hex(8)
+        t_start = time.time()
         try:
             self._forward(key, provider, p, base, target, api_key, body, model,
-                          streamed, req_id)
+                          streamed, req_id, t_start)
         finally:
             self.meter.leave(key["principal"])
 
     def _forward(self, key, provider, p, base, target, api_key, body, model,
-                 streamed, req_id):
+                 streamed, req_id, t_start=None):
         headers = {}
         for k, v in self.headers.items():
             if k.lower() in HOP_BY_HOP or k.lower() == "authorization":
@@ -773,9 +776,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # price is resolved at completion so a table edited while a request
         # is in flight (pricing set/import/refresh) applies to it
         price = self._price(provider, model)
+        duration_ms = ((time.time() - t_start) * 1000.0) if t_start else None
         if usage is not None:
             self.meter.charge(key, provider, model, usage, price, req_id, status,
-                              is_sse, disconnected)
+                              is_sse, disconnected, duration_ms=duration_ms)
         else:
             # Unknown usage (e.g. upstream error or a non-metered endpoint):
             # still record the request so concurrency/denial accounting is
@@ -786,7 +790,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 status=status, streamed=is_sse, disconnected=disconnected,
                 prompt_tokens=0, completion_tokens=0, cached_tokens=0,
                 total_tokens=0, cost_usd=0.0, priced=bool(price),
-                usage_missing=True, ts_epoch=time.time())
+                usage_missing=True,
+                duration_ms=(round(duration_ms, 1) if duration_ms is not None else None),
+                ts_epoch=time.time())
 
     def _price(self, provider: str, model: str) -> dict[str, Any] | None:
         pr = self.store.load_pricing()["providers"].get(provider, {})
@@ -816,9 +822,77 @@ def _recent_usage(store: Store, limit: int = 50) -> list[dict[str, Any]]:
         if rec.get("event") == "usage":
             out.append({k: rec.get(k) for k in
                         ("ts", "principal", "provider", "model",
-                         "total_tokens", "cost_usd", "status", "streamed")})
+                         "total_tokens", "completion_tokens", "cost_usd",
+                         "status", "streamed", "duration_ms")})
     out.reverse()
     return out[:limit]
+
+
+
+def throughput_series(store: Store, window_s: float, buckets: int = 60) -> dict[str, Any]:
+    """Token throughput over the window, as fixed-width time buckets.
+
+    Returns {"bucket_s", "buckets": [{t, completion, prompt, total, requests,
+    tok_s}], "summary": {...}} where tok_s is completion tokens per second of
+    request wall time when durations are known, else tokens per bucket second.
+    """
+    now = time.time()
+    start = now - window_s
+    bucket_s = max(1.0, window_s / max(1, buckets))
+    series = [{"t": start + i * bucket_s, "completion": 0, "prompt": 0,
+               "total": 0, "requests": 0, "duration_s": 0.0}
+              for i in range(buckets)]
+    tot_comp = tot_prompt = tot_total = tot_req = 0
+    tot_dur = 0.0
+    dur_known = 0
+    for _, rec in (store.ledger.records() or []):
+        if rec.get("event") != "usage":
+            continue
+        ts = float(rec.get("ts_epoch") or 0)
+        if ts < start:
+            continue
+        i = int((ts - start) / bucket_s)
+        if i < 0:
+            i = 0
+        elif i >= buckets:
+            i = buckets - 1
+        b = series[i]
+        comp = int(rec.get("completion_tokens") or 0)
+        prompt = int(rec.get("prompt_tokens") or 0)
+        total = int(rec.get("total_tokens") or 0)
+        b["completion"] += comp
+        b["prompt"] += prompt
+        b["total"] += total
+        b["requests"] += 1
+        d = rec.get("duration_ms")
+        if isinstance(d, (int, float)) and d > 0:
+            b["duration_s"] += d / 1000.0
+            tot_dur += d / 1000.0
+            dur_known += 1
+        tot_comp += comp
+        tot_prompt += prompt
+        tot_total += total
+        tot_req += 1
+    for b in series:
+        b["tok_s"] = round(b["completion"] / b["duration_s"], 1) if b["duration_s"] > 0 else 0.0
+        b["duration_s"] = round(b["duration_s"], 2)
+    # overall: completion tokens per second of request wall time, and a
+    # wall-clock average over the window for comparison.
+    avg_tok_s = round(tot_comp / tot_dur, 1) if tot_dur > 0 else 0.0
+    return {
+        "bucket_s": bucket_s,
+        "buckets": series,
+        "summary": {
+            "requests": tot_req,
+            "completion_tokens": tot_comp,
+            "prompt_tokens": tot_prompt,
+            "total_tokens": tot_total,
+            "duration_s": round(tot_dur, 2),
+            "avg_tok_s": avg_tok_s,
+            "wall_tok_s": round(tot_comp / window_s, 2) if window_s else 0.0,
+            "requests_with_duration": dur_known,
+        },
+    }
 
 
 def _ui_summary(store: Store, window: str | None) -> dict[str, Any]:
@@ -848,6 +922,7 @@ def _ui_summary(store: Store, window: str | None) -> dict[str, Any]:
         "providers": providers,
         "keys": keys,
         "usage": usage_summary(store, since_s),
+        "throughput": throughput_series(store, since_s),
         "recent": _recent_usage(store),
         "ledger": {"ok": v["ok"], "records": v["records"],
                    "first_bad_seq": v["first_bad_seq"],

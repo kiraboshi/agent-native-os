@@ -180,6 +180,16 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(d["usage"]["cell-ui"]["requests"], 1)
         self.assertTrue(any(r.get("principal") == "cell-ui" for r in d["recent"]))
         self.assertEqual(d["recent"][0]["model"], "acme/one")
+        # throughput series + summary (duration_ms is recorded per request)
+        tp = d["throughput"]
+        self.assertGreater(tp["bucket_s"], 0)
+        self.assertEqual(len(tp["buckets"]), 60)
+        self.assertGreaterEqual(tp["summary"]["requests"], 1)
+        self.assertGreaterEqual(tp["summary"]["completion_tokens"], 500)
+        self.assertGreater(tp["summary"]["duration_s"], 0)
+        self.assertGreater(tp["summary"]["avg_tok_s"], 0)
+        self.assertGreaterEqual(tp["summary"]["requests_with_duration"], 1)
+        self.assertIsInstance(d["recent"][0].get("duration_ms"), (int, float))
 
     def test_discovery_and_pricing(self):
         rc, out = self.cli("provider", "show", "acme")

@@ -165,6 +165,15 @@
 
   <div class="grid" style="margin-top:16px">
     <section class="card" style="grid-column: span 2; min-width: 0;">
+      <h2>Throughput</h2>
+      <div class="stats" id="tp-stats" style="margin-bottom:10px"></div>
+      <canvas id="tp-graph" height="140" style="width:100%;height:140px;display:block"></canvas>
+      <div class="muted" id="tp-note" style="font-size:11px;margin-top:6px"></div>
+    </section>
+  </div>
+
+  <div class="grid" style="margin-top:16px">
+    <section class="card" style="grid-column: span 2; min-width: 0;">
       <h2>Providers &amp; models</h2>
       <div class="provider-list" id="providers"></div>
     </section>
@@ -328,6 +337,9 @@ function render(d) {
       '</tbody></table>';
   }
 
+  // throughput
+  renderThroughput(d.throughput);
+
   // usage
   const ue = document.getElementById('usage');
   const principals = Object.entries(u);
@@ -370,6 +382,64 @@ function render(d) {
       ).join('') +
       '</tbody></table>';
   }
+}
+
+function renderThroughput(tp) {
+  const statsEl = document.getElementById('tp-stats');
+  const noteEl = document.getElementById('tp-note');
+  const canvas = document.getElementById('tp-graph');
+  if (!tp || !tp.buckets) { statsEl.innerHTML = ''; noteEl.textContent = ''; return; }
+  const sm = tp.summary || {};
+  statsEl.innerHTML =
+    '<div class="stat"><div class="n">' + fmtNum(sm.completion_tokens) + '</div><div class="l">completion tokens</div></div>' +
+    '<div class="stat"><div class="n">' + (sm.avg_tok_s != null ? Number(sm.avg_tok_s).toFixed(1) : '–') + '</div><div class="l">avg tok/s (per request)</div></div>' +
+    '<div class="stat"><div class="n">' + (sm.wall_tok_s != null ? Number(sm.wall_tok_s).toFixed(2) : '–') + '</div><div class="l">tok/s (window avg)</div></div>' +
+    '<div class="stat"><div class="n">' + fmtNum(sm.requests) + '</div><div class="l">requests</div></div>';
+
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 600, h = canvas.clientHeight || 140;
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const cs = getComputedStyle(document.documentElement);
+  const line = cs.getPropertyValue('--line') || '#e5e7eb';
+  const accent = cs.getPropertyValue('--accent') || '#2563eb';
+  const muted = cs.getPropertyValue('--muted') || '#6b7280';
+  const buckets = tp.buckets;
+  const vals = buckets.map(b => b.completion || 0);
+  const maxV = Math.max(1, ...vals);
+  const padL = 34, padB = 18, padT = 6, padR = 6;
+  const gw = w - padL - padR, gh = h - padT - padB;
+  // gridlines + labels
+  ctx.strokeStyle = line; ctx.lineWidth = 1;
+  ctx.fillStyle = muted; ctx.font = '10px ui-monospace, monospace';
+  for (let g = 0; g <= 2; g++) {
+    const y = padT + gh * g / 2;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillText(fmtNum(Math.round(maxV * (1 - g / 2))), 2, y + 3);
+  }
+  // area + line of completion tokens per bucket
+  const n = buckets.length;
+  const xOf = i => padL + (n <= 1 ? gw / 2 : gw * i / (n - 1));
+  const yOf = v => padT + gh * (1 - v / maxV);
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), yOf(vals[0]));
+  for (let i = 1; i < n; i++) ctx.lineTo(xOf(i), yOf(vals[i]));
+  ctx.lineTo(xOf(n - 1), padT + gh); ctx.lineTo(xOf(0), padT + gh); ctx.closePath();
+  ctx.fillStyle = accent + '22'; ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), yOf(vals[0]));
+  for (let i = 1; i < n; i++) ctx.lineTo(xOf(i), yOf(vals[i]));
+  ctx.strokeStyle = accent; ctx.lineWidth = 1.5; ctx.stroke();
+  // time labels
+  ctx.fillStyle = muted;
+  ctx.fillText('now', w - padR - 22, h - 4);
+  const spanMin = Math.round((n * (tp.bucket_s || 1)) / 60);
+  ctx.fillText(spanMin >= 60 ? Math.round(spanMin / 60) + 'h ago' : spanMin + 'm ago', padL, h - 4);
+  noteEl.textContent = 'completion tokens per ' + Math.round(tp.bucket_s || 1) +
+    's bucket · avg tok/s uses request wall time where recorded (' +
+    fmtNum(sm.requests_with_duration) + '/' + fmtNum(sm.requests) + ' requests)';
 }
 
 load();

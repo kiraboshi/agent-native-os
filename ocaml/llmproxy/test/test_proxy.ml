@@ -418,7 +418,7 @@ let main () =
     `Assoc [("prompt_tokens", `Int 100); ("completion_tokens", `Int 10);
             ("total_tokens", `Int 110); ("cached_tokens", `Int 40)] in
   Meter.charge m2 ~key:k2 ~provider:"acme" ~model:"m" ~usage:(Some usage_top)
-    ~price:(Some price) ~request_id:"r1" ~status:200 ~streamed:false ~disconnected:false;
+    ~price:(Some price) ~request_id:"r1" ~status:200 ~streamed:false ~disconnected:false ();
   (* charge enqueues asynchronously; wait for the flusher *)
   let rec wait_records n =
     if List.exists (fun r -> Util.member_s "event" r = Some "usage")

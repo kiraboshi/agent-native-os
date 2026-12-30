@@ -436,6 +436,13 @@ let ui_summary cfg ~window =
     Hashtbl.create 8
   in
   let recent = ref [] in
+  let buckets_n = 60 in
+  let bucket_s = max 1.0 (since_s /. float_of_int buckets_n) in
+  let series : (float * int * int * int * float) array =
+    Array.init buckets_n (fun i -> (since_t +. float_of_int i *. bucket_s, 0, 0, 0, 0.0))
+  in
+  let tot_comp = ref 0 and tot_prompt = ref 0 and tot_total = ref 0 and tot_req = ref 0 in
+  let tot_dur = ref 0.0 and dur_known = ref 0 in
   List.iter
     (fun rec_ ->
        if Util.member_s "event" rec_ = Some "usage" then begin
@@ -459,6 +466,17 @@ let ui_summary cfg ~window =
            Hashtbl.replace tbl p
              (r + 1, a + pt, b + ct, c + tt, d +. cost,
               u + (if priced || tt = 0 then 0 else 1), ck + cached, cc +. cached_cost, nc +. new_cost, mc +. computed);
+           let bi = max 0 (min (buckets_n - 1) (int_of_float ((ts -. since_t) /. bucket_s))) in
+           let (bt, bc, bp, btot, bdur) = series.(bi) in
+           let d_ms = match Util.member_f "duration_ms" rec_ with Some d -> d | None -> 0. in
+           let d_s = if d_ms > 0. then d_ms /. 1000. else 0. in
+           series.(bi) <- (bt, bc + ct, bp + pt, btot + tt, bdur +. d_s);
+           tot_comp := !tot_comp + ct;
+           tot_prompt := !tot_prompt + pt;
+           tot_total := !tot_total + tt;
+           tot_req := !tot_req + 1;
+           tot_dur := !tot_dur +. d_s;
+           if d_ms > 0. then incr dur_known;
            recent :=
              `Assoc
                [ ("ts", (match Util.member_s "ts" rec_ with Some t -> `String t | None -> `Null));
@@ -467,8 +485,10 @@ let ui_summary cfg ~window =
                  ("model", (match Util.member_s "model" rec_ with Some x -> `String x | None -> `Null));
                  ("total_tokens", `Int tt);
                  ("cost_usd", `Float cost);
+                 ("completion_tokens", `Int ct);
                  ("status", (match Util.member_i "status" rec_ with Some i -> `Int i | None -> `Null));
-                 ("streamed", `Bool (Util.member_b "streamed" rec_ = Some true)) ]
+                 ("streamed", `Bool (Util.member_b "streamed" rec_ = Some true));
+                 ("duration_ms", (match Util.member_f "duration_ms" rec_ with Some d -> `Float d | None -> `Null)) ]
              :: !recent
          end
        end)
@@ -489,6 +509,35 @@ let ui_summary cfg ~window =
          tbl [])
   in
   let recent = match List.rev !recent with l -> List.filteri (fun i _ -> i < 50) l in
+  let tp_buckets =
+    Array.to_list
+      (Array.map
+         (fun (t, c, p, tot, dur) ->
+            `Assoc
+              [ ("t", `Float t);
+                ("completion", `Int c);
+                ("prompt", `Int p);
+                ("total", `Int tot);
+                ("requests", `Int (if c = 0 && p = 0 && tot = 0 then 0 else 1));
+                ("duration_s", `Float dur);
+                ("tok_s", `Float (if dur > 0. then float_of_int c /. dur else 0.0)) ])
+         series)
+  in
+  let tp_summary =
+    `Assoc
+      [ ("requests", `Int !tot_req);
+        ("completion_tokens", `Int !tot_comp);
+        ("prompt_tokens", `Int !tot_prompt);
+        ("total_tokens", `Int !tot_total);
+        ("duration_s", `Float !tot_dur);
+        ("avg_tok_s", `Float (if !tot_dur > 0. then float_of_int !tot_comp /. !tot_dur else 0.0));
+        ("wall_tok_s", `Float (if since_s > 0. then float_of_int !tot_comp /. since_s else 0.0));
+        ("requests_with_duration", `Int !dur_known) ]
+  in
+  let throughput_j =
+    `Assoc [ ("bucket_s", `Float bucket_s); ("buckets", `List tp_buckets);
+             ("summary", tp_summary) ]
+  in
   let s = health_summary cfg in
   `Assoc
     [ ("version", `String "0.2.0");
@@ -496,6 +545,7 @@ let ui_summary cfg ~window =
       ("providers", `List providers);
       ("keys", `List keys);
       ("usage", usage_j);
+      ("throughput", throughput_j);
       ("recent", `List recent);
       ("ledger", `Assoc
                    [ ("ok", `Bool (s.Ledger.verdict = `Ok));
@@ -606,6 +656,7 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
                    in
                    let target = join_url p.base_uri upstream_path query in
                    let req_id = Util.random_hex 8 in
+                   let t_start = Unix.gettimeofday () in
                    Meter.enter cfg.meter key.principal;
                    Fun.protect
                      ~finally:(fun () -> Meter.leave cfg.meter key.principal)
@@ -670,9 +721,11 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
                           let usage =
                             if is_sse then usage_from_sse full else usage_from_json full
                           in
+                          let duration_ms = (Unix.gettimeofday () -. t_start) *. 1000.0 in
                           Meter.charge cfg.meter ~key ~provider ~model ~usage ~price
                             ~request_id:req_id ~status:(Code.code_of_status status)
-                            ~streamed:is_sse ~disconnected:false)
+                            ~streamed:is_sse ~disconnected:false
+                            ~duration_ms ())
 
 (* Run the proxy server. Blocks forever (until the process is signalled).
    With [workers] > 1, N Eio domains each accept connections on their own
