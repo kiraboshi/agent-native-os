@@ -312,3 +312,8 @@
  (name test_identity_contract)
  (modules test_identity_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_evidence_collect)
+ (modules test_evidence_collect)
+ (libraries agentctl_core yojson unix))
