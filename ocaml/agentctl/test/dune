@@ -697,3 +697,8 @@
  (name test_comms_accounts_contract)
  (modules test_comms_accounts_contract)
  (libraries agentctl_core yojson unix digestif))
+
+(test
+ (name test_shared_vhost_cfg_contract)
+ (modules test_shared_vhost_cfg_contract)
+ (libraries agentctl_core yojson unix uri))
