@@ -1,0 +1,3 @@
+(library
+ (name rulings)
+ (libraries unix str digestif yojson))

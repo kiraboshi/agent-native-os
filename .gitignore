@@ -33,3 +33,6 @@ ocaml/llmproxy/_build/
 # OCaml build output and the local env link (scripts/ocaml-env.sh style).
 ocaml/agentkb/_build/
 result-ocaml-env
+
+# OCaml build output for the rulings library/CLI.
+ocaml/rulings/_build/

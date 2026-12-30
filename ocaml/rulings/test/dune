@@ -1,0 +1,5 @@
+(test
+ (name test_rulings)
+ (modules test_rulings)
+ (libraries rulings unix str yojson)
+ (deps ../bin/main.exe))
