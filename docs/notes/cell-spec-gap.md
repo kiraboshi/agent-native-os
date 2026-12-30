@@ -188,19 +188,23 @@ Closed since the original analysis:
 
 Still open (tracked here):
 
-- **Tier-2 root path** — `provision-cell.sh` + `setpriv` argv are in place
-  (`_setpriv_args`), but the root-created named netns (`ip netns exec`) and
-  cgroup v2 limit application (`memory.high` 85%, `memory.swap.max=0`,
-  `cpu.weight`, `io.max`, `budget_exceeded` session-sum) are not wired into
-  the spawn path yet; `cgroup` is recorded unapplied.
+- **Tier-2 root path** — `provision-cell.sh` now applies the cgroup v2
+  limits from cell.json (memory.max/high 85%, swap.max=0, pids.max, cpu.max;
+  io.max recorded unapplied) and `_session_budget_check` enforces
+  sessions-sum ≤ cell cap (`budget_exceeded`). Still open: the root-created
+  named netns (`ip netns exec`) and placing spawned pids into the cell
+  slice (`cgroup.procs`) — unprivileged runs record cgroup unapplied.
 - **seccomp** — no block on `unshare(CLONE_NEWUSER|CLONE_NEWNET)`, `mount`,
   `pivot_root`; `/proc` hidepid=2 not remounted.
 - **Parent mirror** — `mirror/spool/<seq>.json` appends, the parent mirror
   chain, `mirror.lag` throttling and `audit.broken` → QUARANTINED are absent
   (only `mirror status` reports spool count / integrity).
-- **Comms credentials at create** — accounts are still registered manually
-  (`comms register`); auto-register + password injection + `comms.jsonl`
-  chain + token-leak auditor remain.
+- **Comms credentials** — DONE: `comms start` auto-provisions `cell-lead`
+  and `cell-controller` via `prosodyctl` (0600 passwords in
+  `agent-xmpp/accounts.json`, `AGENT_XMPP_PASSWORD` injected into the DSH
+  env) and appends to `comms/audit/comms.jsonl`. Still open: token-leak
+  auditor (`comms.token_leak`), msgboard `/v1/join` bearer tokens, clone
+  credential regeneration (done), cell→parent bridge.
 - **Bootstrap ordering** — fixed-order fail-closed sequence with
   `cell.online` within 60 s and `fleet.json` registration.
 - **Egress allowlist** — nftables bridge `agentctl-cells0` / veth.
