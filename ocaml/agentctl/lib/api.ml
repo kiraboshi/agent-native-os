@@ -53,6 +53,9 @@ let request_of_json (j : Yojson.Safe.t) : request =
   }
 
 let validation_error (r : request) : (unit, Yojson.Safe.t) result =
+  if not (List.mem r.action Cell_api_actions.all_names) then
+    Error (Json_util.error "unknown_action" ("unknown cell action: " ^ r.action))
+  else
   let needs_id =
     List.mem r.action [ "status"; "show"; "start"; "stop"; "destroy"; "bootstrap"; "provision"; "quota_show"; "dsh_session"; "prompt"; "exec" ]
   in
