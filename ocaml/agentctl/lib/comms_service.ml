@@ -58,7 +58,7 @@ let render_config ~root ~cell_id ~cell =
   let xmpp = match Json_util.member "xmpp" cell with Some x -> x | None -> `Assoc [] in
   if Json_util.string_default "mode" xmpp "" = "shared-vhost" then (
     let dom = domain_of_cell cell in
-    let shared = Filename.concat (Filename.concat root "runtime") "xmpp-shared" in
+    let shared = Filename.concat (Paths.runtime_of_root root) "xmpp-shared" in
     let acc_max = Shared_vhost_accounting_contract.accounts_max ~xmpp in
     let bytes_max = Shared_vhost_accounting_contract.bytes_max ~xmpp in
     let data = Filename.concat (Filename.concat (Filename.concat shared "data") (Msgboard_argv_contract.prosody_path_encode dom)) "" in
@@ -147,7 +147,7 @@ let start ~root ~cell_id ~cell =
     let shared_vhost = Json_util.string_default "mode" xmpp "" = "shared-vhost" in
     let budget =
       if shared_vhost then (
-        let shared = Filename.concat (Filename.concat root "runtime") "xmpp-shared" in
+        let shared = Filename.concat (Paths.runtime_of_root root) "xmpp-shared" in
         let domain = domain_of_cell cell in
         let data_dir = Msgboard_argv_contract.shared_vhost_data_dir ~shared_xmpp_dir:shared ~domain in
         let rec dir_bytes p = if not (Sys.file_exists p) then 0 else if Sys.is_directory p then Sys.readdir p |> Array.to_list |> List.fold_left (fun a n -> a + dir_bytes (Filename.concat p n)) 0 else (try (Unix.stat p).st_size with _ -> 0) in

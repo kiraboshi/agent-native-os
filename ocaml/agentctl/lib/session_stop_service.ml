@@ -23,7 +23,7 @@ let cleanup_paths sid =
   List.iter (fun p -> try if Sys.file_exists p then if Sys.is_directory p then Unix.rmdir p else Unix.unlink p with _ -> ()) files
 
 let run ~root ~sid =
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   match State_store.read_session runtime sid with
   | Error e -> Json_util.error "no_such_session" e
   | Ok (_, data) ->

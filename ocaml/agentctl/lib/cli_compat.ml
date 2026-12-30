@@ -14,6 +14,9 @@ let take_globals argv =
   let rec go acc = function
     | [] -> (List.rev acc, [])
     | "--json" :: rest -> go acc rest
+    | "--stage-dir" :: v :: rest -> Unix.putenv "AGENTCTL_STAGE_DIR" v; go acc rest
+    | a :: rest when String.starts_with ~prefix:"--stage-dir=" a ->
+        Unix.putenv "AGENTCTL_STAGE_DIR" (String.sub a 12 (String.length a - 12)); go acc rest
     | opt :: v :: rest when List.mem opt global_opts -> go ((opt, v) :: acc) rest
     | opt :: rest when List.mem opt global_opts -> go ((opt, "") :: acc) rest
     | rest -> (List.rev acc, rest)

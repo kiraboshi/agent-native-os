@@ -1,7 +1,7 @@
 (** P2 session destroy with audit archival. *)
 
 let archive_audit ~root ~sid =
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   let path = State_store.session_audit_path runtime sid in
   let ts = int_of_float (Unix.gettimeofday () *. 1000.0) in
   let dest = Host_audit.archive_path ~runtime ~sid ~timestamp_ms:ts in
@@ -11,7 +11,7 @@ let archive_audit ~root ~sid =
   | Some p -> Some p
 
 let append_host_audit ~root ~sid ~archived =
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   let path = Host_audit.audit_path runtime in
   State_store.rec_mkdir (Filename.dirname path);
   let oc = open_out_gen [ Open_creat; Open_append; Open_wronly; Open_text ] 0o600 path in
@@ -20,7 +20,7 @@ let append_host_audit ~root ~sid ~archived =
   close_out oc
 
 let run ~root ~sid =
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   match State_store.read_session runtime sid with
   | Error e -> Json_util.error "no_such_session" e
   | Ok _ ->

@@ -120,7 +120,7 @@ let run ?(online_timeout = 60.0) ?(skip_online_wait = false) ~root ~cell_id ~onl
                           else fail "seed" (Bootstrap_tail_contract.online_timeout_error ~timeout:online_timeout))
               | "register" -> (
                   let c = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> cell in
-                  let runtime = Filename.concat root "runtime" in
+                  let runtime = Paths.runtime_of_root root in
                   let fleet_path = Fleet_register_contract.fleet_path ~runtime in
                   let fleet = match State_store.read_json fleet_path with Ok j -> j | Error _ -> Fleet_register_contract.fleet_default in
                   let rec_ = Fleet_register_contract.register_record ~cell_id ~tier:(Json_util.string_default "tier" c "same-uid") ~domain:(Comms_service.domain_of_cell c) ~port_base:(Json_util.int_default "port_base" c 0) ~display_base:(Json_util.int_default "display_base" c 0) ~registered_at:(Json_util.now_iso ()) in

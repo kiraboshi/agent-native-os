@@ -422,7 +422,10 @@ let host_list root = print_json (Host_commands.host_list ~root); 0
 let host_show root hid =
   match Host_commands.host_show ~root ~host_id:hid with Ok j -> print_json j; 0 | Error e -> fail "no_such_host" e
 let host_create root hid force display_base port_base network_policy service_account stage_dir =
-  let stage_dir = if stage_dir = "" then "/var/lib/agentctl-service" else stage_dir in
+  let stage_dir =
+    if stage_dir <> "" then stage_dir
+    else match Sys.getenv_opt "AGENTCTL_STAGE_DIR" with Some v when String.trim v <> "" -> String.trim v | _ -> "/var/lib/agentctl-service"
+  in
   match Host_commands.host_create ~root ~host_id:hid ~force ~display_base ~port_base ~network_policy ~service_account ~stage_dir with
   | Ok j -> print_json j; 0 | Error e -> fail "host_error" e
 
@@ -870,6 +873,23 @@ let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentct
 let () =
   let argv = Sys.argv in
   let rest = Array.to_list argv |> List.tl in
+  (* Global --runtime-dir (Python CLI parity): applies to all commands. *)
+  let rec scan = function
+    | [] -> ()
+    | "--runtime-dir" :: v :: r -> Unix.putenv "AGENTCTL_RUNTIME" v; scan r
+    | a :: r when String.starts_with ~prefix:"--runtime-dir=" a ->
+        Unix.putenv "AGENTCTL_RUNTIME" (String.sub a 14 (String.length a - 14)); scan r
+    | _ :: r -> scan r
+  in
+  scan rest;
+  (* drop --runtime-dir and its value before cmdliner parsing *)
+  let rec drop_vals acc = function
+    | [] -> List.rev acc
+    | a :: _ :: r when a = "--runtime-dir" -> drop_vals acc r
+    | a :: r when String.starts_with ~prefix:"--runtime-dir=" a -> drop_vals acc r
+    | a :: r -> drop_vals (a :: acc) r
+  in
+  let rest = drop_vals [] rest in
   let normalized = Cli_compat.normalize rest in
   let argv' = Array.of_list (List.hd (Array.to_list argv) :: normalized) in
   exit (Cmd.eval' ~argv:argv' main_cmd)

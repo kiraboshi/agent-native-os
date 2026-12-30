@@ -1,6 +1,6 @@
 (** P2 cell fleet status aggregation. *)
 
-let runtime root = Filename.concat root "runtime"
+let runtime root = Paths.runtime_of_root root
 let cells_root root = Filename.concat root "cells"
 
 let tcp_probe ~host ~port = Net_probe.tcp_open ~host ~port ~timeout:0.5

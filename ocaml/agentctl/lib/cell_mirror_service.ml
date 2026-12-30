@@ -13,7 +13,7 @@ let status ~root ~cell_id =
             let seqs = List.filter_map (fun n -> match int_of_string_opt (Filename.chop_suffix n ".json") with Some i -> Some i | None -> None) records |> List.sort compare in
             (match seqs with [] -> 0 | xs -> if List.hd xs > 1 then List.nth xs (List.length xs - 1) - List.length xs + 1 else 0)
       in
-      let runtime = Filename.concat root "runtime" in
+      let runtime = Paths.runtime_of_root root in
       let parent = Cell_audit.mirror_verify (Mirror_store.mirror_chain_path runtime cell_id) in
       let integrity = match Json_util.member "mirror" cell with Some m -> Json_util.string_default "integrity" m "" | None -> "" in
       let quarantined = Json_util.string_default "status" cell "" = "QUARANTINED" in
@@ -23,12 +23,12 @@ let append ~root ~cell_id ~cell_rec =
   match State_store.read_cell root cell_id with
   | Error _ -> false
   | Ok _ ->
-      let runtime = Filename.concat root "runtime" in
+      let runtime = Paths.runtime_of_root root in
       ignore (Mirror_store.append_mirror_record ~runtime ~cid:cell_id ~cell_rec);
       true
 
 let listen ~root ~socket ~timeout =
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   let path = Option.value ~default:(Mirror_store.mirror_socket_path runtime) socket in
   State_store.rec_mkdir (Filename.dirname path);
   if Sys.file_exists path then (try Unix.unlink path with _ -> ());

@@ -1,6 +1,6 @@
 (** P2 session exec: run one command in a session's identity, sandbox and netns. *)
 
-let runtime root = Filename.concat root "runtime"
+let runtime root = Paths.runtime_of_root root
 
 let read_all fd =
   let buf = Buffer.create 1024 in

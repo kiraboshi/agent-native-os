@@ -7,7 +7,7 @@ let find_binary name =
 let check ~ok fields = `Assoc (("ok", `Bool ok) :: fields)
 
 let run ~root =
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   let stage = Option.value ~default:"/var/lib/agentctl-service" (Sys.getenv_opt "AGENTCTL_STAGE_DIR") in
   let manifest = Filename.concat stage "manifest.sha256" in
   let current = Filename.concat stage "current" in

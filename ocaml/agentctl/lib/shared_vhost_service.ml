@@ -1,6 +1,6 @@
 (** P2 shared-vhost Prosody lifecycle. *)
 
-let root_dir root = Filename.concat (Filename.concat root "runtime") "xmpp-shared"
+let root_dir root = Filename.concat (Paths.runtime_of_root root) "xmpp-shared"
 let pidfile root = Filename.concat (root_dir root) "prosody.pid"
 
 let data_dir_of_cell root _cell_id cell =

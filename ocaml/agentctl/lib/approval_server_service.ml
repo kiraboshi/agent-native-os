@@ -1,7 +1,7 @@
 (** P2 approval broker state persistence and Unix-socket protocol server. *)
 
-let state_dir root = Approval_store.state_dir (Filename.concat root "runtime")
-let socket_path root = Approval_store.socket_path (Filename.concat root "runtime")
+let state_dir root = Approval_store.state_dir (Paths.runtime_of_root root)
+let socket_path root = Approval_store.socket_path (Paths.runtime_of_root root)
 
 let list_pending ~root ~now =
   let d = state_dir root in
@@ -12,7 +12,7 @@ let list_pending ~root ~now =
            if not (Filename.check_suffix n ".json") then None
            else
              let id = Filename.chop_suffix n ".json" in
-             match Approval_store.read_state (Filename.concat root "runtime") id with
+             match Approval_store.read_state (Paths.runtime_of_root root) id with
              | Ok r when r.status = Approval.Pending && r.expires_at > now -> Some r
              | _ -> None)
 
@@ -22,9 +22,9 @@ let expire_stale ~root ~now =
     Sys.readdir d |> Array.to_list |> List.iter (fun n ->
         if Filename.check_suffix n ".json" then
           let id = Filename.chop_suffix n ".json" in
-          match Approval_store.read_state (Filename.concat root "runtime") id with
+          match Approval_store.read_state (Paths.runtime_of_root root) id with
           | Ok r when r.status = Approval.Pending && r.expires_at <= now ->
-              Approval_store.write_state (Filename.concat root "runtime") (Approval.expire r ~now:(string_of_float now))
+              Approval_store.write_state (Paths.runtime_of_root root) (Approval.expire r ~now:(string_of_float now))
           | _ -> ())
 
 let handle ~root ~now ~op msg =
@@ -43,7 +43,7 @@ let handle ~root ~now ~op msg =
         let expires_at = now +. float_of_int ttl in
         (match Approval.make ~id ~nonce ~action ~detail ~agent ~session ~created_at:(Json_util.now_iso ()) ~expires_at ~expires_at_iso:(string_of_float expires_at) with
         | Error e -> Approval.protocol_error e
-        | Ok r -> Approval_store.write_state (Filename.concat root "runtime") r; Approval.request_response ~id:r.id ~status:r.status ~action:r.action ~detail:r.detail)
+        | Ok r -> Approval_store.write_state (Paths.runtime_of_root root) r; Approval.request_response ~id:r.id ~status:r.status ~action:r.action ~detail:r.detail)
   | "answer" ->
       let nonce = Json_util.string_default "nonce" msg "" in
       let yes = Json_util.bool_default "yes" msg false in
@@ -53,7 +53,7 @@ let handle ~root ~now ~op msg =
             if r.status = Approval.Pending && r.nonce = Some nonce then
               (match Approval.resolve r ~nonce ~decision:(if yes then "approved" else "denied") ~answerer:"uid" ~now ~now_iso:(Json_util.now_iso ()) with
               | Error e -> Approval.protocol_error e
-              | Ok r' -> Approval_store.write_state (Filename.concat root "runtime") r'; Approval.resolve_response ~id:r'.id ~status:(Approval.status_to_string r'.status))
+              | Ok r' -> Approval_store.write_state (Paths.runtime_of_root root) r'; Approval.resolve_response ~id:r'.id ~status:(Approval.status_to_string r'.status))
             else find rs
       in
       find (list_pending ~root ~now)

@@ -1,7 +1,7 @@
 (** P2 approve ui command: display safety, server loop and GUI loop. *)
 
 let agent_displays ~root =
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   match State_store.all_sessions runtime with
   | [] -> []
   | xs -> List.filter_map (fun (_, d) -> match Json_util.member "display" d with Some (`Int i) -> Some (":" ^ string_of_int i) | _ -> None) xs

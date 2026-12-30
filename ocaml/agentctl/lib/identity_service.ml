@@ -1,7 +1,7 @@
 (** P2 top-level identity resolution. *)
 
 let run ~root ~session =
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   let base = [ ("host_id", `Null); ("root", `String root); ("runtime", `String runtime); ("uid", `Int (Unix.geteuid ())) ] in
   match session with
   | None -> `Assoc (base @ [ ("session", `Null) ])

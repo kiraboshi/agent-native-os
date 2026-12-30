@@ -110,7 +110,7 @@ let host_record ~host_id ~root ~created_at ~service_account ~display_base ~port_
       ("id", `String host_id);
       ("created_at", `String created_at);
       ("root", `String root);
-      ("runtime", `String (Filename.concat root "runtime"));
+      ("runtime", `String (Paths.runtime_of_root root));
       ("service_account", match service_account with Some s -> `String s | None -> `Null);
       ("display_base", `Int display_base);
       ("port_base", `Int port_base);

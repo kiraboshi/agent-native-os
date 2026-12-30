@@ -1,6 +1,6 @@
 (** P2 top-level CUA tool call service. *)
 
-let runtime root = Filename.concat root "runtime"
+let runtime root = Paths.runtime_of_root root
 
 let find_binary name =
   let path = Option.value ~default:"/usr/bin:/bin" (Sys.getenv_opt "PATH") in

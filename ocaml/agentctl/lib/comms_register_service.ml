@@ -1,6 +1,6 @@
 (** P2 real comms account registration and shared-vhost helpers. *)
 
-let shared_root ~root = Filename.concat (Filename.concat root "runtime") "xmpp-shared"
+let shared_root ~root = Filename.concat (Paths.runtime_of_root root) "xmpp-shared"
 
 let shared_cfg ~root ~cell_id = Filename.concat (Filename.concat (shared_root ~root) "vhosts") (cell_id ^ ".cfg.lua")
 

@@ -32,7 +32,7 @@ let update_pid runtime sid data name pid =
   | _ -> data
 
 let run ~root ~sid =
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   match State_store.read_session runtime sid with
   | Error e -> Json_util.error "no_such_session" e
   | Ok (_, data) ->

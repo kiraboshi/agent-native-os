@@ -1,6 +1,6 @@
 (** P2 cell bridge status, paths and envelope verification. *)
 
-let runtime root = Filename.concat root "runtime"
+let runtime root = Paths.runtime_of_root root
 let socket_path root = Filename.concat (Filename.concat (runtime root) "controller") "bridge.sock"
 let health_path root = Filename.concat (Filename.concat (runtime root) "controller") "bridge-health.json"
 

@@ -1,6 +1,6 @@
 (** P2 top-level audit verify/tail CLI service. *)
 
-let runtime root = Filename.concat root "runtime"
+let runtime root = Paths.runtime_of_root root
 let host_audit_path root = Host_audit.audit_path (runtime root)
 
 let session_audit_path root sid = State_store.session_audit_path (runtime root) sid

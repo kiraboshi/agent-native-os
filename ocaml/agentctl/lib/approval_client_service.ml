@@ -1,6 +1,6 @@
 (** P2 approval broker socket client and CLI request/list/answer helpers. *)
 
-let runtime_dir root = Filename.concat root "runtime"
+let runtime_dir root = Paths.runtime_of_root root
 let socket_path root =
   let digest = Digest.to_hex (Digest.string (runtime_dir root)) in
   Filename.concat "/tmp" ("agentctl-approval-" ^ String.sub digest 0 16 ^ ".sock")

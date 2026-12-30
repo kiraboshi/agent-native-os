@@ -35,3 +35,9 @@ let assert_sun_len path =
   if n >= 108 then
     Error (Printf.sprintf "agentctl: socket path is %d bytes, over the SUN_LEN limit of 107: %s" n path)
   else Ok ()
+
+(** Runtime dir for a state root, honoring AGENTCTL_RUNTIME like Python. *)
+let runtime_of_root root =
+  match env_path "AGENTCTL_RUNTIME" with
+  | Some p -> expand_home p
+  | None -> Filename.concat root "runtime"

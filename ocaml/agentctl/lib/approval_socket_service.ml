@@ -28,7 +28,7 @@ let serve_one ~root ~now fd =
 
 let serve ~root ~timeout =
   let sock = Approval_server_service.socket_path root in
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   State_store.rec_mkdir (Approval_store.state_dir runtime);
   if Sys.file_exists sock then (try Unix.unlink sock with _ -> ());
   let srv = Unix.socket Unix.PF_UNIX Unix.SOCK_STREAM 0 in

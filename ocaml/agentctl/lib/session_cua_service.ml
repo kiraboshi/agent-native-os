@@ -57,7 +57,7 @@ let base_env runtime sid data =
   [ ("HOME", home); ("XDG_CONFIG_HOME", Filename.concat home ".config"); ("XDG_CACHE_HOME", Filename.concat home ".cache"); ("XDG_DATA_HOME", Filename.concat home ".local/share"); ("XDG_STATE_HOME", Filename.concat home ".local/state"); ("XDG_RUNTIME_DIR", Filename.concat home ".runtime"); ("DISPLAY", display) ]
 
 let run ~root ~sid =
-  let runtime = Filename.concat root "runtime" in
+  let runtime = Paths.runtime_of_root root in
   match State_store.read_session runtime sid with
   | Error e -> Json_util.error "no_such_session" e
   | Ok (_, data) ->

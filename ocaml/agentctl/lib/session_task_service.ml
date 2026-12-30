@@ -1,6 +1,6 @@
 (** P2 session task lifecycle service. *)
 
-let runtime root = Filename.concat root "runtime"
+let runtime root = Paths.runtime_of_root root
 
 let run ~root ~sid =
   match State_store.read_session (runtime root) sid with

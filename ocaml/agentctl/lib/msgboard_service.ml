@@ -46,8 +46,8 @@ let stage_msgboard ~root =
   let src_base = Msgboard_paths.source_base home in
   let src_dir = Msgboard_paths.source_src home in
   let sp_dir = Filename.concat (Filename.concat (Filename.concat (Filename.concat src_base "venv") "lib") "python3.14") "site-packages" in
-  let stage = Msgboard_paths.stage_dir (Filename.concat root "runtime") in
-  let marker = Msgboard_paths.staged_marker (Filename.concat root "runtime") in
+  let stage = Msgboard_paths.stage_dir (Paths.runtime_of_root root) in
+  let marker = Msgboard_paths.staged_marker (Paths.runtime_of_root root) in
   if Sys.file_exists marker && Sys.file_exists (Filename.concat (Filename.concat stage "src") "msgboard") then Some stage
   else if not (Sys.file_exists src_dir && Sys.file_exists sp_dir) then None
   else (

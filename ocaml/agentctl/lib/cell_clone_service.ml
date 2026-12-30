@@ -37,7 +37,7 @@ let clone ~root ~source_id ~target_spec ~_force =
           (try cp sdir ndir with exn -> rm_rf ndir; raise exn);
           let cell = match State_store.read_cell root new_id with Ok c -> c | Error _ -> source in
           let spec = match target_spec with Some p -> Spec.parse (Option.value ~default:Spec.default_toml (State_store.read_file p)) | None -> Spec.parse Spec.default_toml in
-          let alloc_path = Filename.concat (Filename.concat root "runtime") "controller/alloc.json" in
+          let alloc_path = Filename.concat (Paths.runtime_of_root root) "controller/alloc.json" in
           let plan = Alloc_store.with_locked_registry alloc_path (fun r -> let taken = Alloc_store.registry_uids ~root r in let p = Alloc_store.allocate_plan r ~taken_uids:taken in (p, Alloc_store.record_cell r ~cell_id:new_id ~index:p.index ~created_at:(Json_util.now_iso ()))) in
           let updated = Cell_record.apply_spec ~cell_id:new_id ~euid:1000 ~egid:1000 cell spec plan in
           let updated = match updated with

@@ -1,6 +1,6 @@
 (** P2 session demo evidence orchestration. *)
 
-let runtime root = Filename.concat root "runtime"
+let runtime root = Paths.runtime_of_root root
 
 let run ~root ~session ~out =
   match State_store.read_session (runtime root) session with

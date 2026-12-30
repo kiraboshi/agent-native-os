@@ -1,6 +1,6 @@
 (** P2 full session creation parity: validation, force replacement, and state. *)
 
-let runtime root = Filename.concat root "runtime"
+let runtime root = Paths.runtime_of_root root
 
 let parse_fs_grants items =
   let parse item =
