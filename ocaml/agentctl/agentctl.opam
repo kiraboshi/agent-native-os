@@ -11,6 +11,7 @@ depends: [
   "unix"
   "str"
   "uri"
+  "yaml"
 ]
 build: [
   ["dune" "build" "-p" name "-j" jobs]

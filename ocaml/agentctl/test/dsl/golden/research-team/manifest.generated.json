@@ -1,0 +1,105 @@
+{
+  "category": "research",
+  "dsl": "agent-system/v1",
+  "name": "research-team",
+  "profiles": {
+    "base": {
+      "allow": [
+        "glob",
+        "grep",
+        "read",
+        "subagent"
+      ],
+      "description": "Shared read and delegation tools",
+      "extend": []
+    },
+    "researcher": {
+      "allow": [
+        "glob",
+        "grep",
+        "read",
+        "subagent",
+        "web_search"
+      ],
+      "description": "Researcher tools",
+      "extend": [
+        "base"
+      ]
+    },
+    "reviewer": {
+      "allow": [
+        "glob",
+        "grep",
+        "read",
+        "subagent"
+      ],
+      "description": "Reviewer tools",
+      "extend": [
+        "base"
+      ]
+    }
+  },
+  "roles": {
+    "lead": {
+      "allow": [
+        "glob",
+        "grep",
+        "read",
+        "subagent"
+      ],
+      "delegatesTo": [
+        "researcher",
+        "reviewer"
+      ],
+      "description": "Orchestrates research and review",
+      "maxDepth": 1,
+      "name": "Lead",
+      "preset": "research-lead",
+      "profile": "base",
+      "purpose": "Plan work, delegate to researcher and reviewer, integrate findings.",
+      "skills": [
+        "planning"
+      ]
+    },
+    "researcher": {
+      "allow": [
+        "glob",
+        "grep",
+        "read",
+        "subagent",
+        "web_search"
+      ],
+      "delegatesTo": [],
+      "description": "Finds and verifies sources",
+      "maxDepth": 0,
+      "name": "Researcher",
+      "preset": "research-researcher",
+      "profile": "researcher",
+      "purpose": "Search, verify and summarize evidence with citations.",
+      "skills": [
+        "web-research"
+      ]
+    },
+    "reviewer": {
+      "allow": [
+        "glob",
+        "grep",
+        "read",
+        "subagent"
+      ],
+      "delegatesTo": [],
+      "description": "Checks quality and risks",
+      "maxDepth": 0,
+      "name": "Reviewer",
+      "preset": "research-reviewer",
+      "profile": "reviewer",
+      "purpose": "Review outputs for correctness, gaps and unsupported claims.",
+      "skills": []
+    }
+  },
+  "tags": [
+    "research",
+    "review"
+  ],
+  "version": "0.1.0"
+}

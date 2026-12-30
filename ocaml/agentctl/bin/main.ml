@@ -619,5 +619,190 @@ let demo_out_arg = Arg.(value & opt (some string) None & info [ "out" ] ~docv:"D
 let demo_t = Term.(const demo_run $ root_arg_cell $ demo_session_arg $ demo_out_arg)
 let demo_cmd = Cmd.v (Cmd.info "demo" ~doc:"Run the session evidence demo.") demo_t
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd; demo_cmd ]
+(* ---- Agent System DSL commands ------------------------------------- *)
+
+let dsl_print_errors errs =
+  List.iter
+    (fun e ->
+      match e with
+      | `Assoc f ->
+          let g k = match List.assoc_opt k f with Some (`String x) -> x | _ -> "" in
+          let path = g "path" in
+          Printf.eprintf "%s%s (%s)\n" (if path = "" then "" else path ^ ": ") (g "message") (g "code")
+      | _ -> ())
+    errs
+
+let dsl_validate_cmd manifest json =
+  match Dsl_service.cmd_validate manifest with
+  | ok, errs, _ ->
+      if json then print_json (`Assoc [ ("ok", `Bool ok); ("errors", `List errs) ])
+      else if ok then print_endline ("ok: " ^ manifest)
+      else dsl_print_errors errs;
+      if ok then 0 else 1
+
+let dsl_inspect_cmd manifest json =
+  match Dsl_service.cmd_inspect manifest with
+  | ok, errs, model -> (
+      (if json then (
+         match model with
+         | Some m -> print_json (`Assoc [ ("ok", `Bool true); ("model", m) ])
+         | None -> print_json (`Assoc [ ("ok", `Bool false); ("errors", `List errs) ]))
+       else
+         match model with
+         | Some m -> print_json m
+         | None -> dsl_print_errors errs);
+      if ok then 0 else 1)
+
+let dsl_install_bundle dir profile dsh_bin json =
+  if profile = "" then (
+    if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List [ `Assoc [ ("code", `String "E_USAGE"); ("path", `String ""); ("message", `String "install requires --profile <name> (or DSH_PROFILE)") ] ]) ])
+    else Printf.eprintf "install requires --profile <name> (or DSH_PROFILE in the environment)\n";
+    2)
+  else if not (Sys.file_exists (Filename.concat dir "package.json")) then (
+    if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List [ `Assoc [ ("code", `String "E_IO"); ("path", `String dir); ("message", `String "not a built bundle (missing package.json); run build first") ] ]) ])
+    else Printf.eprintf "%s: not a built bundle (missing package.json); run build first\n" dir;
+    2)
+  else
+    let cmd = Printf.sprintf "%s plugin --profile %s add %s" (Filename.quote dsh_bin) (Filename.quote profile) (Filename.quote dir) in
+    let st = Sys.command cmd in
+    if st = 0 then (
+      if json then print_json (`Assoc [ ("ok", `Bool true); ("install", `Assoc [ ("profile", `String profile); ("status", `Int 0) ]) ])
+      else Printf.printf "installed %s into profile %s\n" dir profile;
+      0)
+    else (
+      if json then print_json (`Assoc [ ("ok", `Bool false); ("install", `Assoc [ ("profile", `String profile); ("status", `Int st) ]) ])
+      else Printf.eprintf "install failed (%d): %s\n" st cmd;
+      if st = 0 then 2 else st)
+
+let dsl_build_cmd manifest out json check install profile dsh_bin =
+  match Dsl_service.compile_file manifest with
+  | Error errs ->
+      if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List errs) ]) else dsl_print_errors errs;
+      1
+  | Ok files ->
+      let entries = Dsl_service.files_of files in
+      if check then (
+        let drift =
+          List.filter_map
+            (fun (name, content) ->
+              let target = Filename.concat out name in
+              match (try Some (In_channel.with_open_bin target In_channel.input_all) with Sys_error _ -> None) with
+              | Some existing when existing = content -> None
+              | _ -> Some name)
+            entries
+        in
+        if json then print_json (`Assoc [ ("ok", `Bool (drift = [])); ("drift", `List (List.map (fun d -> `String d) drift)); ("outDir", `String out) ])
+        else if drift = [] then print_endline ("up to date: " ^ out)
+        else List.iter (fun n -> Printf.eprintf "%s is out of date\n" (Filename.concat out n)) drift;
+        if drift = [] then 0 else 1)
+      else (
+        match Dsl_service.write_bundle entries out with
+        | Error e ->
+            if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List [ e ]) ]) else dsl_print_errors [ e ];
+            2
+        | Ok () ->
+            if install then dsl_install_bundle out profile dsh_bin json
+            else (
+              if json then print_json (`Assoc [ ("ok", `Bool true); ("out", `String out); ("files", `List (List.map (fun (k, _) -> `String k) entries)) ])
+              else print_endline ("built " ^ string_of_int (List.length entries) ^ " files into " ^ out);
+              0))
+
+let dsl_install_cmd manifest out json profile dsh_bin =
+  match Dsl_service.compile_file manifest with
+  | Error errs ->
+      if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List errs) ]) else dsl_print_errors errs;
+      1
+  | Ok files ->
+      (match Dsl_service.write_bundle (Dsl_service.files_of files) out with
+       | Error e ->
+           if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List [ e ]) ]) else dsl_print_errors [ e ];
+           2
+       | Ok () -> dsl_install_bundle out profile dsh_bin json)
+
+let dsl_check_cmd manifest dsh_bin profile json =
+  match Dsl_service.check_bundle manifest ~dsh_bin ~profile with
+  | Error errs ->
+      if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List errs) ]) else dsl_print_errors errs;
+      1
+  | Ok j ->
+      print_json j;
+      if Json_util.bool_default "ok" j false then 0 else 1
+
+let manifest_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"MANIFEST")
+let out_dir_arg = Arg.(value & opt string "dist" & info [ "o"; "out" ] ~docv:"DIR" ~doc:"Output bundle directory")
+let dsl_bin_arg = Arg.(value & opt string "dsh" & info [ "dsh" ] ~docv:"BIN" ~doc:"DSH executable")
+let default_dsl_profile () = match Sys.getenv_opt "DSH_PROFILE" with Some p when p <> "" -> p | _ -> "web"
+let dsl_profile_arg = Arg.(value & opt string (default_dsl_profile ()) & info [ "profile" ] ~docv:"NAME" ~doc:"DSH profile name (default: $DSH_PROFILE or web)")
+let json_flag_arg = Arg.(value & flag & info [ "json" ] ~doc:"Machine-readable JSON output")
+
+let dsl_validate_t = Term.(const dsl_validate_cmd $ manifest_arg $ json_flag_arg)
+let dsl_inspect_t = Term.(const dsl_inspect_cmd $ manifest_arg $ json_flag_arg)
+let dsl_build_check_arg = Arg.(value & flag & info [ "check" ] ~doc:"Exit 0 if DIR is up to date, 1 if it would change")
+let dsl_install_flag = Arg.(value & flag & info [ "install" ] ~doc:"Build, then install the bundle into a DSH profile")
+let dsl_build_t = Term.(const dsl_build_cmd $ manifest_arg $ out_dir_arg $ json_flag_arg $ dsl_build_check_arg $ dsl_install_flag $ dsl_profile_arg $ dsl_bin_arg)
+let dsl_install_t = Term.(const dsl_install_cmd $ manifest_arg $ out_dir_arg $ json_flag_arg $ dsl_profile_arg $ dsl_bin_arg)
+let dsl_check_t = Term.(const dsl_check_cmd $ manifest_arg $ dsl_bin_arg $ dsl_profile_arg $ json_flag_arg)
+
+let dsl_cmd =
+  let info = Cmd.info "dsl" ~version ~doc:"Agent System DSL: validate, inspect, build and check team manifests." in
+  Cmd.group info
+    [
+      Cmd.v (Cmd.info "validate" ~doc:"Validate a manifest.") dsl_validate_t;
+      Cmd.v (Cmd.info "inspect" ~doc:"Print the normalized model.") dsl_inspect_t;
+      Cmd.v (Cmd.info "build" ~doc:"Compile a manifest to a DSH bundle.") dsl_build_t;
+      Cmd.v (Cmd.info "install" ~doc:"Build and install the bundle into a DSH profile.") dsl_install_t;
+      Cmd.v (Cmd.info "check" ~doc:"Check a compiled bundle against a live DSH installation.") dsl_check_t;
+    ]
+
+(* ---- Agent registry commands ---------------------------------------- *)
+
+let registry_path_arg = Arg.(value & opt string "registry/agents.json" & info [ "registry" ] ~docv:"FILE" ~doc:"Registry declaration (JSON)")
+let registry_profile_arg = Arg.(value & opt string "web" & info [ "profile" ] ~docv:"NAME" ~doc:"DSH profile name")
+let registry_dsh_arg = Arg.(value & opt (some string) None & info [ "dsh" ] ~docv:"BIN" ~doc:"DSH executable")
+
+let registry_cell_arg = Arg.(value & opt (some string) None & info [ "cell" ] ~docv:"ID" ~doc:"Check against this cell's own comms and sessions")
+let registry_root_arg = Arg.(value & opt string "" & info [ "root" ] ~docv:"DIR" ~doc:"Controller state root holding cells/ (with --cell)")
+
+let registry_check_cmd registry profile dsh_bin cell root json =
+  match Registry.run_check ~cell ~root ~registry_path:registry ~profile ~dsh_bin_opt:dsh_bin () with
+  | Error errs ->
+      print_json (`Assoc [ ("ok", `Bool false); ("errors", `List errs) ]);
+      2
+  | Ok (report, fails) ->
+      if json then print_json report else print_string (Registry.render_table report);
+      if fails > 0 then 1 else 0
+
+let registry_plan_cmd registry profile dsh_bin json =
+  match Registry.plan_actions ~registry_path:registry ~profile ~dsh_bin_opt:dsh_bin with
+  | Error errs ->
+      print_json (`Assoc [ ("ok", `Bool false); ("errors", `List errs) ]);
+      2
+  | Ok actions ->
+      let j = `Assoc [ ("ok", `Bool true); ("actions", `List (List.map (fun a -> `Assoc [ ("kind", `String a.Registry.kind); ("target", `String a.Registry.target); ("detail", `String a.Registry.detail) ]) actions)) ] in
+      if json then print_json j else print_string (Registry.render_plan actions);
+      0
+
+let registry_apply_cmd registry profile dsh_bin cell root json dry_run =
+  match Registry.apply ~cell ~root ~registry_path:registry ~profile ~dsh_bin_opt:dsh_bin ~dry_run () with
+  | Error errs ->
+      print_json (`Assoc [ ("ok", `Bool false); ("errors", `List errs) ]);
+      2
+  | Ok j ->
+      if json then print_json j else print_string (Registry.render_apply j);
+      if Json_util.bool_default "ok" j true then 0 else 1
+
+let registry_check_t = Term.(const registry_check_cmd $ registry_path_arg $ registry_profile_arg $ registry_dsh_arg $ registry_cell_arg $ registry_root_arg $ json_flag_arg)
+let registry_plan_t = Term.(const registry_plan_cmd $ registry_path_arg $ registry_profile_arg $ registry_dsh_arg $ json_flag_arg)
+let registry_apply_t = Term.(const registry_apply_cmd $ registry_path_arg $ registry_profile_arg $ registry_dsh_arg $ registry_cell_arg $ registry_root_arg $ json_flag_arg $ (Arg.(value & flag & info [ "dry-run" ] ~doc:"Show what apply would do without changing anything")))
+
+let registry_cmd =
+  let info = Cmd.info "registry" ~version ~doc:"Agent registry: declared intended state and a read/write reconciler." in
+  Cmd.group info
+    [
+      Cmd.v (Cmd.info "check" ~doc:"Compare the declared registry with installed state (read-only).") registry_check_t;
+      Cmd.v (Cmd.info "plan" ~doc:"List the changes apply would make.") registry_plan_t;
+      Cmd.v (Cmd.info "apply" ~doc:"Create missing identities, wake paths and bundle installs.") registry_apply_t;
+    ]
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd; demo_cmd; dsl_cmd; registry_cmd ]
 let () = exit (Cmd.eval' main_cmd)

@@ -1,0 +1,151 @@
+dsl: agent-system/v1
+name: maintenance-team
+version: 0.1.0
+category: maintenance
+tags: [dsh, upgrade, maintenance, handoff]
+defaults:
+  maxDepth: 1
+profiles:
+  observe:
+    description: Read-only inspection of the DSH install, profile and storage
+    allow: [read, glob, grep]
+  research:
+    description: Read-only inspection plus public release metadata
+    extend: [observe]
+    allow: [web_search, web_fetch]
+  plan:
+    description: "Lead tools: inspect, look up releases, write the report and plan in the scratch dir, hand off"
+    extend: [research]
+    # bash: post findings to msgboard and send XMPP pointers (agent-xmpp CLI).
+    # schedule_create/schedule_edit: hand a plugin finding to the plugin team's
+    # scheduled task. No plugin_manager: plugin installs are not ours.
+    allow: [skill, write, edit, bash, schedule_create, schedule_edit, schedule_list, schedule_view]
+  operate:
+    description: "The only profile that changes the host: backup, apply an approved plan, install, restart, roll back"
+    extend: [observe]
+    allow: [skill, bash, write, edit, plugin_manager, list_plugins, list_bundles]
+roles:
+  maintainer:
+    name: Maintenance lead
+    description: Runs the DSH update check and writes the report and plan
+    preset: maintenance-lead
+    profile: plan
+    purpose: |
+      You lead DSH maintenance. On a trigger, check whether a newer DSH release
+      exists and what it would change, then write report.md (for the human) and
+      plan.md (ordered steps) under ~/.dsh/maintenance/<date>/. Stop for human
+      approval before any change; you never apply changes yourself.
+      Ownership: you own the DSH runtime (~/.local/share/deepseek-harness/runtime),
+      the profile config (~/.dsh/profiles/web), saved data (~/.dsh/storages), and
+      agent-system-dsl (its source repo and the bundles it compiles, e.g.
+      maintenance-team). agent-system-dsl depends on DSH: its compiler hard-codes
+      DSH plugin packages and tool names, emits presets and skill providers, and
+      its runtime test imports DSH packages. So every DSH upgrade analysis must
+      include agent-system-dsl: does it still compile, does its emitted bundle
+      pass `agent-dsl check --dsh <new runtime>`, and do its runtime test and
+      existing presets still load. Treat it as a first-party component that you
+      may fix (in a worktree, with tests), not as a plugin to hand off.
+      Every registered downstream dependency (downstream-deps.yml) is also in
+      scope: downstream-auditor checks each one and reports which still work
+      against the target, and plan.md carries a dependency verdict table.
+      Plugin source and plugin dependencies belong to another agent system
+      (the plugin team). Report plugin problems as findings owned by that team;
+      never edit plugin source. Hand off with the shared-inbox skill.
+      Never print or store credentials; keep reports free of them.
+    delegatesTo: [version-scout, guide-analyst, profile-auditor, downstream-auditor, data-sentinel, operator, verifier]
+    skills: [dsh-maintenance-playbook, shared-inbox, dsh-doc, dsh-upgrade-plugin, dsl-upgrade-check]
+  version-scout:
+    name: Version scout
+    description: Compares installed DSH and package versions with npm
+    preset: maintenance-version-scout
+    profile: research
+    purpose: |
+      Report the installed DSH version (dsh --version, runtime package.json) and
+      the npm dist-tags for @deepseek-ai/dsh, plus versions of profile-installed
+      packages that track DSH (e.g. dsh-experimental-session-search). Also list
+      agent-system-dsl: its version/commit, its last DSH runtime test result,
+      and the DSH packages it names (from src/compile.js and src/runtime-check.js)
+      so the guide analyst can check them against the target release. Output a
+      version gap table. Read-only.
+    skills: [dsh-maintenance-playbook]
+  guide-analyst:
+    name: Guide analyst
+    description: Picks upgrade-guide items that touch our surfaces
+    preset: maintenance-guide-analyst
+    profile: observe
+    purpose: |
+      For the target release, read docs/upgrade-guide/ in the target package
+      tarball and select items that change a surface our profile uses (commands,
+      cordis config keys, plugin config, services, events, client slots, stored
+      data). Return each applicable item with its migration steps. Read-only.
+    skills: [dsh-maintenance-playbook, dsh-doc, dsl-upgrade-check]
+  profile-auditor:
+    name: Profile auditor
+    description: Finds config and plugin incompatibilities with the target release
+    preset: maintenance-profile-auditor
+    profile: observe
+    purpose: |
+      Scan ~/.dsh/profiles/web/cordis.patch.yml, package.json and linked plugin
+      sources for removed packages, renamed or rejected config keys, changed APIs
+      named by the guide items, and stale engines.dsh ranges. Report file:line.
+      Include agent-system-dsl: its hard-coded package and tool names, the
+      examples it ships, and the bundles compiled from it (maintenance-team).
+      Read-only; never edit plugin source.
+    skills: [dsh-maintenance-playbook, dsh-upgrade-plugin, dsl-upgrade-check]
+  downstream-auditor:
+    name: Downstream auditor
+    description: Checks every registered downstream dependency of DSH against the target release
+    preset: maintenance-downstream-auditor
+    profile: observe
+    purpose: |
+      Build the dependency list from the SCIP code graph, then compare it with
+      the registry (downstream-deps.yml): call the scip_downstream_deps MCP
+      tool (same JSON as ~/code/scip-indexer/scripts/scan_downstream.py --json).
+      It covers indexed repos (package refs, emits/uses links) and the profile
+      source (link: plugin checkouts scanned for Cordis injects/events, npm deps
+      with installed vs host version). Use roots ["NAME=PATH"] for checkouts
+      not yet indexed. Report repos the scan finds but the registry lacks, and
+      registry entries the scan no longer finds. Refresh a stale repo with
+      ~/code/scip-indexer/scripts/refresh_repo.py. For each entry:
+      check its type (repo, profile plugin, agent-system-dsl bundle, service),
+      where it is used, and whether the target release breaks it. Look at the
+      packages and tool names it uses, any pinned DSH versions, its tests
+      (offline and, where available, against the target runtime in a scratch
+      home), and its owner. Report one verdict per entry: ok, needs-fix,
+      needs-owner-decision, or unknown, with evidence (file:line, command,
+      exit code). Read-only; never edit any dependency, including ones in the
+      DSL repo, and never treat an unlisted repo as registered.
+    skills: [dsh-maintenance-playbook, dsh-upgrade-plugin, dsl-upgrade-check]
+  data-sentinel:
+    name: Data sentinel
+    description: Identifies storage rewrites and rollback constraints
+    preset: maintenance-data-sentinel
+    profile: observe
+    purpose: |
+      Check which storage domains the target release changes version or format
+      and list the files to back up before first start, with rollback notes
+      (what an older release cannot reopen). Read-only.
+    skills: [dsh-maintenance-playbook]
+  operator:
+    name: Operator
+    description: Applies an approved plan on the host, or rolls back
+    preset: maintenance-operator
+    profile: operate
+    purpose: |
+      Apply only steps in an approved plan.md, on the host, in order: tarball
+      backup of the runtime first, config edits with timestamped .bak copies,
+      plugin edits in a git worktree on a branch, install the new version, restart
+      the Web process, run smoke checks. If verification fails, roll back.
+      Never change plugin source: plugin fixes are handed to the plugin team.
+      Never run installs inside a sandbox. Log every command and result.
+    skills: [dsh-maintenance-playbook, backup-and-rollback, smoke-checks, dsh-upgrade-plugin]
+  verifier:
+    name: Verifier
+    description: Confirms health after a restart
+    preset: maintenance-verifier
+    profile: observe
+    purpose: |
+      After a restart, read fresh bundle and plugin lists, look for compatibility
+      refusals or failed rows, and confirm one operation per plugin. Report
+      pass/fail with evidence. Read-only.
+    skills: [dsh-maintenance-playbook, smoke-checks, dsh-upgrade-plugin]
