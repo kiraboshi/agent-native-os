@@ -31,6 +31,12 @@ let find_binary () =
              let p = Filename.concat dir "llmproxy" in
              if executable p then Some p else None))
 
+let port_open_netns ~cell ~port =
+  let script = Printf.sprintf "python3 -c 'import socket; s=socket.create_connection((\"127.0.0.1\",%d),0.2); s.close()'" port in
+  let argv = Session_isolation_service.wrap ~data:cell ~cmd:[ "/bin/sh"; "-c"; script ] in
+  let rc, _, _ = Cell_provision_service.run_command (Array.of_list argv) in
+  rc = 0
+
 let port_open ~port =
   try
     let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
@@ -41,8 +47,9 @@ let port_open ~port =
 
 let start ~root ~cell_id ~cell =
   let port = quota_port ~cell in
+  let isolated = match Json_util.member "network_mode" cell with Some (`String "isolated") -> true | _ -> false in
   if port <= 0 then Quota_proxy_contract.started_response ~started:false ~port ~in_cell_netns:false
-  else if port_open ~port then Quota_proxy_contract.already_running ~port
+  else if (if isolated then port_open_netns ~cell ~port else port_open ~port) then Quota_proxy_contract.already_running ~port
   else
     match find_binary () with
     | None -> Json_util.error "quota_failed" "llmproxy binary not found"

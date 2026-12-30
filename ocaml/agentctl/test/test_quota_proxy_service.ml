@@ -17,6 +17,7 @@ let write_fake_llmproxy dir port =
 
 let () =
   ignore (Quota_proxy_service.port_open ~port:1);
+  ignore (Quota_proxy_service.port_open_netns ~cell:(`Assoc []) ~port:1);
   ignore (Quota_proxy_contract.supervisor_missing ~port:9);
   ignore (Quota_proxy_service.stop ~root:"/tmp/no" ~cell_id:"c");
   with_root (fun root ->
