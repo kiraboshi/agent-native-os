@@ -57,4 +57,7 @@ let create ~root ~display ~cdp_port ~http_port ~network_mode ~fail_closed ~sandb
                   | _ -> data
                 in
                 State_store.write_session rt sid data;
+                (match service_account with
+                | Some _ -> (match Session_ownership_service.setup ~runtime:rt ~sid with Ok _ -> () | Error _ -> ())
+                | None -> ());
                 Ok data)
