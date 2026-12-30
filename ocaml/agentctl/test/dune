@@ -352,3 +352,8 @@
  (name test_session_stop_processes)
  (modules test_session_stop_processes)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_audit_tail_contract)
+ (modules test_audit_tail_contract)
+ (libraries agentctl_core yojson unix))
