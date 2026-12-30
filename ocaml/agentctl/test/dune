@@ -362,3 +362,8 @@
  (name test_host_create_contract)
  (modules test_host_create_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_approval_ui_contract)
+ (modules test_approval_ui_contract)
+ (libraries agentctl_core yojson unix))
