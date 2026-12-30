@@ -55,8 +55,9 @@ let run ~root ~mode =
   let cs = cells root in
   let cfg = Filename.concat shared "prosody.cfg.lua" in
   let vhost_cfgs = List.map (fun (id, c) -> Comms_register_service.render_shared_vhost ~root ~cell_id:id ~cell:c) cs in
-  let includes = String.concat "\n" (List.map (fun p -> Printf.sprintf "Include %S\n" p) vhost_cfgs) in
-  let cfg_text = Printf.sprintf "prosodyctl = true\n\nvirtualhosts = {}\n\n%s\n" includes in
+  let checkout = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT") in
+  let plugin_paths = Filename.concat (Filename.concat checkout "spec") "prosody-modules" in
+  let cfg_text = Shared_prosody_contract.shared_cfg ~plugin_paths ~shared_dir:shared ~includes:vhost_cfgs in
   let oc = open_out_gen [ Open_creat; Open_trunc; Open_wronly; Open_binary ] 0o600 cfg in output_string oc cfg_text; close_out oc;
   match mode with
   | "status" | "render" ->

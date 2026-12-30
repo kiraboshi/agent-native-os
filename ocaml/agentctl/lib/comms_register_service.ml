@@ -7,13 +7,14 @@ let shared_cfg ~root ~cell_id = Filename.concat (Filename.concat (shared_root ~r
 let render_shared_vhost ~root ~cell_id ~cell =
   let dom = Comms_service.domain_of_cell cell in
   let shared = shared_root ~root in
+  let xmpp = match Json_util.member "xmpp" cell with Some x -> x | None -> `Assoc [] in
+  let acc_max = Shared_vhost_accounting_contract.accounts_max ~xmpp in
+  let bytes_max = Shared_vhost_accounting_contract.bytes_max ~xmpp in
   let data = Filename.concat (Filename.concat (Filename.concat shared "data") (Msgboard_argv_contract.prosody_path_encode dom)) "" in
   State_store.rec_mkdir data;
   let inc = shared_cfg ~root ~cell_id in
   State_store.rec_mkdir (Filename.dirname inc);
-  let cfg =
-    Printf.sprintf "VirtualHost %S\n  data_path = %S\n  modules_enabled = { \"roster\", \"saslauth\", \"mam\", \"offline\", \"cell_quota\" }\n  modules_disabled = { \"s2s\" }\n  cell_quota_accounts_max = 50\n  cell_quota_bytes_max = %d\n  cell_quota_data_dir = %S\nComponent \"conference.%s\" \"muc\"\n  name = \"Cell %s conferences\"\n" dom data (100 * 1024 * 1024) data dom cell_id
-  in
+  let cfg = Shared_vhost_cfg_contract.render_vhost_cfg ~domain:dom ~cell_id ~data_dir:data ~accounts_max:acc_max ~bytes_max in
   let oc = open_out_gen [ Open_creat; Open_trunc; Open_wronly; Open_binary ] 0o600 inc in
   output_string oc cfg;
   close_out oc;
