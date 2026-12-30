@@ -47,21 +47,24 @@ let port_open ~port =
 
 let start ~root ~cell_id ~cell =
   let port = quota_port ~cell in
-  let isolated = match Json_util.member "network_mode" cell with Some (`String "isolated") -> true | _ -> false in
+  let isolated = Cell_isolation_service.active ~cell in
+  let port_probe () = if isolated then Cell_probe_service.port_open ~root ~cell_id ~port ~host:"127.0.0.1" ~timeout:0.5 else port_open ~port in
   if port <= 0 then Quota_proxy_contract.started_response ~started:false ~port ~in_cell_netns:false
-  else if (if isolated then port_open_netns ~cell ~port else port_open ~port) then Quota_proxy_contract.already_running ~port
+  else if port_probe () then Quota_proxy_contract.already_running ~port
   else
     match find_binary () with
     | None -> Json_util.error "quota_failed" "llmproxy binary not found"
     | Some binary ->
         let state = state_dir ~root ~cell_id in
-        let isolated = match Json_util.member "network_mode" cell with Some (`String "isolated") -> true | _ -> false in
         if isolated then (
           if not (Supervisor_service.supervisor_alive ~root cell_id) then Quota_proxy_contract.supervisor_missing ~port
           else
             let ok = Supervisor_service.add ~root ~cell_id ~name:"quota" ~cmd:(Quota_proxy_contract.serve_argv ~binary ~port ~state) ~env:None in
             if not ok then Quota_proxy_contract.supervisor_refused ~port
-            else Quota_proxy_contract.started_response ~started:(Host_executor.wait_port ~port ~secs:15.0 ()) ~port ~in_cell_netns:true)
+            else
+              let deadline = Unix.gettimeofday () +. 15.0 in
+              let rec wait () = if port_probe () then true else if Unix.gettimeofday () >= deadline then false else (Unix.sleepf 0.25; wait ()) in
+              Quota_proxy_contract.started_response ~started:(wait ()) ~port ~in_cell_netns:true)
         else
         let pidfile = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "quota.pid" in
         let log = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "quota.log" in
@@ -71,7 +74,7 @@ let start ~root ~cell_id ~cell =
 
 let stop ~root ~cell_id =
   match State_store.read_cell root cell_id with
-  | Ok cell when (match Json_util.member "network_mode" cell with Some (`String "isolated") -> true | _ -> false) && Supervisor_service.supervisor_alive ~root cell_id ->
+  | Ok cell when Cell_isolation_service.active ~cell && Supervisor_service.supervisor_alive ~root cell_id ->
       ignore (Supervisor_service.stop ~root ~cell_id ~name:"quota"); true
   | _ ->
       let pidfile = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "quota.pid" in
