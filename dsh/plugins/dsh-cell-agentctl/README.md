@@ -6,11 +6,11 @@ A DSH bundle that adds:
   returns its JSON, and
 - the **`agentctl-cell` runtime skill** describing when and how to use it.
 
-It calls the controller's Python cell API directly (`agentctl_cell.cell_api`)
-through one long-lived JSON-lines worker (`src/agentctl_cell_api.py`) — no
-`agentctl` CLI subprocess per call. DSH agents and the operator share one state
-root and one audit chain; the tool never invents its own store or widens a
-cell's isolation.
+It calls the controller's cell API directly through one long-lived JSON-lines
+worker — either the OCaml `agentctl api-worker` binary (`binary` config) or the
+Python `src/agentctl_cell_api.py` worker — no `agentctl` CLI subprocess per
+call. DSH agents and the operator share one state root and one audit chain;
+the tool never invents its own store or widens a cell's isolation.
 
 ## Install
 
@@ -25,6 +25,7 @@ disabled. Config (optional):
 | --- | --- | --- |
 | `python` | `python3` | interpreter for the API worker |
 | `apiScript` | this repo's `src/agentctl_cell_api.py` | API worker script |
+| `binary` | `$AGENTCTL_BIN` (optional) | OCaml `agentctl` binary; when set, uses `agentctl api-worker` |
 | `root` | — | controller state root |
 
 ## Tool actions

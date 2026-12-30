@@ -1263,3 +1263,9 @@
  (name test_comms_config_service)
  (modules test_comms_config_service)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_cli_compat)
+ (modules test_cli_compat)
+ (libraries agentctl_core))
+

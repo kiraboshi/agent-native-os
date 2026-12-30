@@ -63,23 +63,27 @@ let run ~root ~mode =
   | "status" | "render" ->
       let accs = List.map (fun (id, c) -> let a, _ = record ~root ~cell_id:id ~cell:c in a) cs in
       let buds = List.map (fun (id, c) -> let _, b = record ~root ~cell_id:id ~cell:c in b) cs in
-      Json_util.with_ok true (`Assoc [ ("config", `String cfg); ("cells", `List (List.map (fun (id, _) -> `String id) cs)); ("count", `Int (List.length cs)); ("accounting", `List accs); ("budgets", `List buds) ])
+      `Assoc [ ("config", `String cfg); ("cells", `List (List.map (fun (id, _) -> `String id) cs)); ("count", `Int (List.length cs)); ("accounting", `List accs); ("budgets", `List buds) ]
   | "check" ->
       let missing = ref [] in
       if Comms_service.find_binary "prosody" = None then missing := "prosody binary not found on PATH" :: !missing;
       let probe = Filename.concat (Filename.concat shared "data") ".write-test" in
       (try let f = open_out probe in output_string f "ok"; close_out f; Unix.unlink probe with _ -> missing := "shared data dir not writable" :: !missing);
       let ok = !missing = [] in
-      Json_util.with_ok ok (`Assoc [ ("prosody", `String (Option.value ~default:"" (Comms_service.find_binary "prosody"))); ("config", `String cfg); ("shared_dir", `String shared); ("cells", `List (List.map (fun (id, _) -> `String id) cs)); ("missing", `List (List.map (fun s -> `String s) !missing)) ])
+      `Assoc [ ("ok", `Bool ok); ("prosody", `String (Option.value ~default:"" (Comms_service.find_binary "prosody"))); ("config", `String cfg); ("shared_dir", `String shared); ("cells", `List (List.map (fun (id, _) -> `String id) cs)); ("missing", `List (List.map (fun s -> `String s) !missing)) ]
   | "start" ->
       let pf = pidfile root in
-      (match State_store.read_file pf with
-      | Some s -> (try if Host_executor.pid_alive (int_of_string (String.trim s)) then () else raise Exit with _ -> ())
-      | None -> ());
-      let bin = Option.value ~default:"prosody" (Comms_service.find_binary "prosody") in
-      let pid = Host_executor.spawn_detached ~argv:[ bin; "--config"; cfg; "-F" ] ~log_path:(Filename.concat shared "prosody.out.log") ~pidfile:pf in
-      Json_util.with_ok true (`Assoc [ ("pid", `Int pid); ("config", `String cfg) ])
+      let already =
+        match State_store.read_file pf with
+        | Some s -> (try Host_executor.pid_alive (int_of_string (String.trim s)) with _ -> false)
+        | None -> false
+      in
+      if already then `Assoc [ ("ok", `Bool true); ("already_running", `Bool true) ]
+      else
+        let bin = Option.value ~default:"prosody" (Comms_service.find_binary "prosody") in
+        let pid = Host_executor.spawn_detached ~argv:[ bin; "--config"; cfg; "-F" ] ~log_path:(Filename.concat shared "prosody.out.log") ~pidfile:pf in
+        `Assoc [ ("ok", `Bool true); ("pid", `Int pid); ("config", `String cfg) ]
   | "stop" ->
       ignore (Host_executor.stop_pidfile (pidfile root));
-      Json_util.with_ok true (`Assoc [ ("stopped", `Bool true) ])
+      `Assoc [ ("ok", `Bool true); ("stopped", `Bool true) ]
   | _ -> Json_util.error "usage" "shared-vhost: status|render|check|start|stop"

@@ -31,9 +31,19 @@ let cell_audit root cid =
       print_json out;
       if ok then 0 else 1
 
-let cell_mirror root cid sub socket timeout =
+let cell_mirror root args socket timeout =
+  let sub, cid =
+    match args with
+    | [] -> (None, None)
+    | [ a ] when String.starts_with ~prefix:"c-" a -> (None, Some a)
+    | [ a ] -> (Some a, None)
+    | a :: b :: _ when String.starts_with ~prefix:"c-" a -> (Some b, Some a)
+    | a :: b :: _ -> (Some a, Some b)
+  in
+  let sub = Option.value ~default:"status" sub in
   if sub = "listen" then (print_json (Cell_mirror_service.listen ~root ~socket ~timeout); 0)
   else
+  let cid = match cid with Some c -> c | None -> fail "no_such_cell" "cell id required" in
   let cell = load_cell root cid in
   let cdir = State_store.cell_dir root cid in
   let spool = Filename.concat (Filename.concat cdir "mirror") "spool" in
@@ -54,12 +64,22 @@ let cell_mirror root cid sub socket timeout =
 
 
 
-let cell_quota_show root cid sub =
+let cell_quota_show root args =
+  let non_cid = List.filter (fun a -> not (String.starts_with ~prefix:"c-" a)) args in
+  let cid = List.find_opt (fun a -> String.starts_with ~prefix:"c-" a) args in
+  let sub =
+    match non_cid with
+    | "proxy" :: "stop" :: _ -> Some "proxy-stop"
+    | s :: _ -> Some s
+    | [] -> None
+  in
+  let sub = Option.value ~default:"show" sub in
+  let cid = match cid with Some c -> c | None -> fail "no_such_cell" "cell id required" in
   match State_store.read_cell root cid with
   | Error e -> fail "no_such_cell" e
   | Ok cell -> (
       match sub with
-      | "show" | "" -> print_json (Cell_quota_service.show ~root ~cell_id:cid ~cell); 0
+      | "show" -> print_json (Cell_quota_service.show ~root ~cell_id:cid ~cell); 0
       | "reset" -> print_json (Cell_quota_service.reset ~root ~cell_id:cid); 0
       | "proxy" -> let j = Cell_quota_service.proxy ~root ~cell_id:cid ~cell in print_json j; if Json_util.bool_default "ok" j false then 0 else 1
       | "proxy-stop" | "stop" -> print_json (`Assoc [ ("ok", `Bool true); ("cell", `String cid); ("stopped", `Bool (Cell_quota_service.stop ~root ~cell_id:cid)) ]); 0
@@ -262,18 +282,16 @@ let shared_vhost root mode = print_json (Shared_vhost_service.run ~root ~mode); 
 let shared_vhost_mode_arg = Arg.(value & opt string "status" & info [ "mode" ] ~docv:"MODE")
 let shared_vhost_t = Term.(const shared_vhost $ root_arg_cell $ shared_vhost_mode_arg)
 
-let comms_shared_vhost root cid mode =
-  match State_store.read_cell root cid with
-  | Error e -> fail "no_such_cell" e
-  | Ok cell ->
-      if mode = "render" then print_json (Json_util.with_ok true (`Assoc [ ("config", `String (Comms_shared_vhost_service.render ~root ~cell_id:cid ~cell)) ]))
-      else print_json (Comms_shared_vhost_service.status ~root ~cell_id:cid);
-      0
+let comms_shared_vhost root mode _cid =
+  let j = Shared_vhost_service.run ~root ~mode in
+  print_json j;
+  if Json_util.bool_default "ok" j false then 0 else 1
 let comms_name_arg = Arg.(value & opt string "" & info [ "name" ] ~docv:"NAME")
-let comms_shared_mode_arg = Arg.(value & opt string "status" & info [ "mode" ] ~docv:"MODE")
+let comms_shared_mode_arg = Arg.(value & pos 0 string "status" & info [] ~docv:"MODE")
+let comms_shared_cell_arg = Arg.(value & pos 1 (some string) None & info [] ~docv:"CELL_ID")
 let comms_register_t = Term.(const comms_register $ root_arg_cell $ cell_id_arg $ comms_name_arg)
 let comms_audit_t = Term.(const comms_audit $ root_arg_cell $ cell_id_arg)
-let comms_shared_vhost_t = Term.(const comms_shared_vhost $ root_arg_cell $ cell_id_arg $ comms_shared_mode_arg)
+let comms_shared_vhost_t = Term.(const comms_shared_vhost $ root_arg_cell $ comms_shared_mode_arg $ comms_shared_cell_arg)
 
 let comms_msgboard_start root cid =
   match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_json (Msgboard_service.start ~root ~cell_id:cid ~cell); 0
@@ -308,12 +326,12 @@ let cell_dsh_cmd =
 let cell_list_t = Term.(const cell_list $ root_arg_cell)
 let cell_show_t = Term.(const cell_show $ root_arg_cell $ cell_id_arg)
 let cell_audit_t = Term.(const cell_audit $ root_arg_cell $ cell_id_arg)
-let cell_mirror_sub_arg = Arg.(value & pos 0 string "status" & info [] ~docv:"ACTION")
+let cell_mirror_args_arg = Arg.(value & pos_all string [] & info [] ~docv:"CELL_ID_OR_SUB")
 let cell_mirror_socket_arg = Arg.(value & opt (some string) None & info [ "mirror-socket" ] ~docv:"PATH")
 let cell_mirror_timeout_arg = Arg.(value & opt float 0.0 & info [ "timeout" ] ~docv:"SECONDS")
-let cell_mirror_t = Term.(const cell_mirror $ root_arg_cell $ cell_id_arg $ cell_mirror_sub_arg $ cell_mirror_socket_arg $ cell_mirror_timeout_arg)
-let cell_quota_sub_arg = Arg.(value & pos 0 string "show" & info [] ~docv:"ACTION")
-let cell_quota_t = Term.(const cell_quota_show $ root_arg_cell $ cell_id_arg $ cell_quota_sub_arg)
+let cell_mirror_t = Term.(const cell_mirror $ root_arg_cell $ cell_mirror_args_arg $ cell_mirror_socket_arg $ cell_mirror_timeout_arg)
+let cell_quota_args_arg = Arg.(value & pos_all string [] & info [] ~docv:"CELL_ID_OR_SUB")
+let cell_quota_t = Term.(const cell_quota_show $ root_arg_cell $ cell_quota_args_arg)
 let cell_quota_proxy_t = Term.(const cell_quota_proxy $ root_arg_cell $ cell_id_arg)
 let cell_quota_stop_t = Term.(const cell_quota_stop $ root_arg_cell $ cell_id_arg)
 let cell_quota_reset_t = Term.(const cell_quota_reset $ root_arg_cell $ cell_id_arg)
@@ -434,6 +452,18 @@ let session_stop root sid = print_json (Session_stop_service.run ~root ~sid); 0
 let session_destroy root sid = print_json (Session_destroy_service.run ~root ~sid); 0
 
 let session_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"SESSION_ID")
+let session_id_opt_arg = Arg.(value & pos 0 (some string) None & info [] ~docv:"SESSION_ID")
+let resolve_session root sid =
+  match sid with
+  | Some s -> s
+  | None -> (
+      match Session_store.newest_session_id (session_runtime root) with
+      | Some s -> s
+      | None -> fail "no_such_session" "agentctl: no session exists; run `agentctl create` first")
+let session_start_opt root sid = session_start root (resolve_session root sid)
+let session_status_opt root sid = session_status root (resolve_session root sid)
+let session_stop_opt root sid = session_stop root (resolve_session root sid)
+let session_destroy_opt root sid = session_destroy root (resolve_session root sid)
 let display_arg = Arg.(value & opt int 98 & info [ "display" ] ~docv:"N")
 let cdp_arg = Arg.(value & opt int 9225 & info [ "cdp-port" ] ~docv:"N")
 let http_arg = Arg.(value & opt int 18765 & info [ "http-port" ] ~docv:"N")
@@ -445,13 +475,13 @@ let fs_grant_arg = Arg.(value & opt_all string [] & info [ "fs-grant" ] ~docv:"M
 let device_grant_arg = Arg.(value & opt_all string [] & info [ "device-grant" ] ~docv:"/ABS")
 let env_arg = Arg.(value & opt_all string [] & info [ "env" ] ~docv:"KEY=VALUE")
 let force_arg = Arg.(value & flag & info [ "force" ] ~doc:"Replace an existing session")
-let session_start_t = Term.(const session_start $ root_arg_cell $ session_id_arg)
+let session_start_t = Term.(const session_start_opt $ root_arg_cell $ session_id_opt_arg)
 let session_cua_t = Term.(const session_cua $ root_arg_cell $ session_id_arg)
 let session_list_t = Term.(const session_list $ root_arg_cell)
 let session_create_t = Term.(const session_create $ root_arg_cell $ display_arg $ cdp_arg $ http_arg $ network_arg $ service_account_arg $ fail_closed_arg $ sandbox_arg $ fs_grant_arg $ device_grant_arg $ env_arg $ force_arg)
-let session_status_t = Term.(const session_status $ root_arg_cell $ session_id_arg)
-let session_stop_t = Term.(const session_stop $ root_arg_cell $ session_id_arg)
-let session_destroy_t = Term.(const session_destroy $ root_arg_cell $ session_id_arg)
+let session_status_t = Term.(const session_status_opt $ root_arg_cell $ session_id_opt_arg)
+let session_stop_t = Term.(const session_stop_opt $ root_arg_cell $ session_id_opt_arg)
+let session_destroy_t = Term.(const session_destroy_opt $ root_arg_cell $ session_id_opt_arg)
 
 let session_cmd =
   let doc = "Manage desktop sessions using the pure OCaml state layer." in
@@ -482,7 +512,10 @@ let session_evidence root sid out =
   print_json j;
   if Json_util.bool_default "ok" j false then 0 else 1
 let session_out_arg = Arg.(value & opt (some string) None & info [ "out" ] ~docv:"DIR")
-let session_evidence_t = Term.(const session_evidence $ root_arg_cell $ session_id_arg $ session_out_arg)
+let session_evidence_opt root sid out =
+  let sid = resolve_session root sid in
+  session_evidence root sid out
+let session_evidence_t = Term.(const session_evidence_opt $ root_arg_cell $ session_id_opt_arg $ session_out_arg)
 let session_evidence_cmd_v = Cmd.v (Cmd.info "evidence" ~doc:"Collect session evidence.") session_evidence_t
 
 let doctor_cmd root =
@@ -818,5 +851,20 @@ let api_worker_root_arg = Arg.(value & opt string "" & info [ "root" ] ~docv:"DI
 let api_worker_t = Term.(const api_worker $ api_worker_root_arg)
 let api_worker_cmd = Cmd.v (Cmd.info "api-worker" ~doc:"Run the JSON-lines cell API worker.") api_worker_t
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd; demo_cmd; dsl_cmd; registry_cmd; api_worker_cmd ]
-let () = exit (Cmd.eval' main_cmd)
+let session_alias_cmds =
+  [
+    Cmd.v (Cmd.info "create" ~doc:"Create a session directory.") session_create_t;
+    Cmd.v (Cmd.info "start" ~doc:"Start session processes.") session_start_t;
+    Cmd.v (Cmd.info "stop" ~doc:"Stop session processes.") session_stop_t;
+    Cmd.v (Cmd.info "destroy" ~doc:"Destroy a session.") session_destroy_t;
+    Cmd.v (Cmd.info "status" ~doc:"Show session status.") session_status_t;
+    Cmd.v (Cmd.info "list" ~doc:"List sessions.") session_list_t;
+  ]
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") ([ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd; demo_cmd; dsl_cmd; registry_cmd; api_worker_cmd ] @ session_alias_cmds)
+let () =
+  let argv = Sys.argv in
+  let rest = Array.to_list argv |> List.tl in
+  let normalized = Cli_compat.normalize rest in
+  let argv' = Array.of_list (List.hd (Array.to_list argv) :: normalized) in
+  exit (Cmd.eval' ~argv:argv' main_cmd)

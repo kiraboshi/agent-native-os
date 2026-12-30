@@ -57,3 +57,17 @@ let destroy ~runtime ~sid =
       Ok (Json_util.with_ok true (`Assoc [ ("destroyed", `String sid) ]))
 
 let list runtime = `Assoc [ ("sessions", `List (List.map snd (State_store.all_sessions runtime))) ]
+
+let newest_session_id runtime =
+  let dir = Filename.concat runtime "sessions" in
+  if not (Sys.file_exists dir && Sys.is_directory dir) then None
+  else
+    let cands =
+      Sys.readdir dir |> Array.to_list
+      |> List.filter_map (fun sid ->
+             let p = State_store.session_state_path runtime sid in
+             if Sys.file_exists p then Some (p, sid) else None)
+    in
+    match List.sort (fun (a, _) (b, _) -> compare (Unix.stat b).st_mtime (Unix.stat a).st_mtime) cands with
+    | (_, sid) :: _ -> Some sid
+    | [] -> None
