@@ -522,3 +522,8 @@
  (name test_token_revoke_contract)
  (modules test_token_revoke_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_mirror_lag_state)
+ (modules test_mirror_lag_state)
+ (libraries agentctl_core yojson unix))
