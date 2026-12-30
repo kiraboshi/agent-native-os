@@ -55,6 +55,19 @@ let template_path () =
   Filename.concat (Filename.concat checkout "spec") "templates/prosody.cell.cfg.lua"
 
 let render_config ~root ~cell_id ~cell =
+  let xmpp = match Json_util.member "xmpp" cell with Some x -> x | None -> `Assoc [] in
+  if Json_util.string_default "mode" xmpp "" = "shared-vhost" then (
+    let dom = domain_of_cell cell in
+    let shared = Filename.concat (Filename.concat root "runtime") "xmpp-shared" in
+    let acc_max = Shared_vhost_accounting_contract.accounts_max ~xmpp in
+    let bytes_max = Shared_vhost_accounting_contract.bytes_max ~xmpp in
+    let data = Filename.concat (Filename.concat (Filename.concat shared "data") (Msgboard_argv_contract.prosody_path_encode dom)) "" in
+    State_store.rec_mkdir data;
+    let inc = Filename.concat (Filename.concat shared "vhosts") (cell_id ^ ".cfg.lua") in
+    State_store.rec_mkdir (Filename.dirname inc);
+    let cfg = Shared_vhost_cfg_contract.render_vhost_cfg ~domain:dom ~cell_id ~data_dir:data ~accounts_max:acc_max ~bytes_max in
+    let oc = open_out_gen [ Open_creat; Open_trunc; Open_wronly; Open_binary ] 0o600 inc in output_string oc cfg; close_out oc; inc)
+  else
   let out = config_path ~root cell_id in
   State_store.rec_mkdir (Filename.dirname out);
   let data = Filename.concat (State_store.cell_dir root cell_id) "comms/prosody/data" in
@@ -129,17 +142,42 @@ let start ~root ~cell_id ~cell =
     let c2s = port_of_cell cell "xmpp_c2s" 5222 in
     let mport = port_of_cell cell "msgboard" 8080 in
     let iso = Cell_isolation_service.active ~cell in
-    let already_open = if iso then Cell_probe_service.port_open ~root ~cell_id ~port:c2s ~host:"127.0.0.1" ~timeout:0.5 else port_open ~port:c2s in
+    let xmpp = match Json_util.member "xmpp" cell with Some x -> x | None -> `Assoc [] in
+    let shared_vhost = Json_util.string_default "mode" xmpp "" = "shared-vhost" in
+    let budget =
+      if shared_vhost then (
+        let shared = Filename.concat (Filename.concat root "runtime") "xmpp-shared" in
+        let domain = domain_of_cell cell in
+        let data_dir = Msgboard_argv_contract.shared_vhost_data_dir ~shared_xmpp_dir:shared ~domain in
+        let rec dir_bytes p = if not (Sys.file_exists p) then 0 else if Sys.is_directory p then Sys.readdir p |> Array.to_list |> List.fold_left (fun a n -> a + dir_bytes (Filename.concat p n)) 0 else (try (Unix.stat p).st_size with _ -> 0) in
+        let count_dat p = if not (Sys.file_exists p && Sys.is_directory p) then 0 else Sys.readdir p |> Array.to_list |> List.filter (fun n -> Filename.check_suffix n ".dat") |> List.length in
+        let accounts = count_dat (Filename.concat data_dir "accounts") in
+        let bytes = dir_bytes data_dir in
+        Some (Shared_vhost_accounting_contract.budget ~accounts ~bytes ~accounts_max:(Shared_vhost_accounting_contract.accounts_max ~xmpp) ~bytes_max:(Shared_vhost_accounting_contract.bytes_max ~xmpp)))
+      else None in
+    let budget_fail =
+      match budget with
+      | Some b when not (Json_util.bool_default "ok" b false) ->
+          let over = Json_util.list_default "over" b |> List.filter_map (function `String s -> Some s | _ -> None) in
+          Some (Comms_commands_contract.budget_exceeded ~cell_id ~over ~accounts:(Json_util.int_default "accounts" b 0) ~accounts_max:(Json_util.int_default "accounts_max" b 0) ~bytes:(Json_util.int_default "bytes" b 0) ~bytes_max:(Json_util.int_default "bytes_max" b 0))
+      | _ -> None
+    in
+    match budget_fail with
+    | Some err ->
+        ignore (Audit_store.append_cell root cell_id ~action:"budget_exceeded" ~detail:(`Assoc [ ("scope", `String "shared-vhost"); ("budget", match budget with Some b -> b | None -> `Assoc []) ]));
+        err
+    | None ->
+    let already_open = if shared_vhost then false else if iso then Cell_probe_service.port_open ~root ~cell_id ~port:c2s ~host:"127.0.0.1" ~timeout:0.5 else port_open ~port:c2s in
     if already_open then
       Comms_commands_contract.port_in_use_error ~port:c2s
     else
-      let cfg = render_config ~root ~cell_id ~cell in
+      let cfg = if shared_vhost then render_config ~root ~cell_id ~cell else render_config ~root ~cell_id ~cell in
       let prosody = match find_binary "prosody" with Some p -> p | None -> "prosody" in
       let env = base_env ~root ~cell_id ~cell in
       State_store.rec_mkdir (run_dir ~root cell_id);
       let supervisor_pid =
         if iso then (
-          let services = [ ("prosody", [ prosody; "--config"; cfg; "-F" ]) ] in
+          let services = if shared_vhost then [] else [ ("prosody", [ prosody; "--config"; cfg; "-F" ]) ] in
           let services =
             match Msgboard_service.find_binary () with
             | None -> services
@@ -160,7 +198,7 @@ let start ~root ~cell_id ~cell =
           in pid)
       in
       let wait_port p = if iso then let deadline = Unix.gettimeofday () +. 20.0 in let rec loop () = if Cell_probe_service.port_open ~root ~cell_id ~port:p ~host:"127.0.0.1" ~timeout:0.5 then true else if Unix.gettimeofday () >= deadline then false else (Unix.sleepf 0.25; loop ()) in loop () else Host_executor.wait_port ~port:p ~secs:20.0 () in
-      let ok = wait_port c2s in
+      let ok = if shared_vhost then true else wait_port c2s in
       if not ok then Json_util.error "comms_failed" (Printf.sprintf "prosody did not open %d in 20s" c2s)
       else (
         ignore (Msgboard_service.start ~root ~cell_id ~cell);

@@ -15,3 +15,7 @@ let comms_failed_error message = `Assoc [ ("ok", `Bool false); ("error", `Assoc 
 let start_ok ~cell_id ~c2s ~msgboard = `Assoc [ ("ok", `Bool true); ("cell", `String cell_id); ("c2s_port", `Int c2s); ("msgboard_port", `Int msgboard) ]
 let stopped_status_update ~(cell : Yojson.Safe.t) = match cell with `Assoc f -> `Assoc (("status", `String "stopped") :: List.remove_assoc "status" f) | _ -> cell
 let active_status_update ~(cell : Yojson.Safe.t) ~last_activity = match cell with `Assoc f -> let life = match List.assoc_opt "lifecycle" f with Some (`Assoc x) -> x | _ -> [] in `Assoc (("status", `String "active") :: ("lifecycle", `Assoc (("last_activity", `String last_activity) :: List.remove_assoc "last_activity" life)) :: List.remove_assoc "status" (List.remove_assoc "lifecycle" f)) | _ -> cell
+
+let budget_exceeded ~cell_id:_ ~over ~accounts ~accounts_max ~bytes ~bytes_max =
+  let msg = Printf.sprintf "shared-vhost budget exceeded (%s): accounts %d/%d, bytes %d/%d" (String.concat ", " over) accounts accounts_max bytes bytes_max in
+  `Assoc [ ("ok", `Bool false); ("error", `Assoc [ ("code", `String "budget_exceeded"); ("message", `String msg) ]) ]
