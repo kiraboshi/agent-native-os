@@ -231,13 +231,22 @@ let comms_snapshot root cid =
 
 let comms_snapshot_t = Term.(const comms_snapshot $ root_arg_cell $ cell_id_arg)
 
+let comms_msgboard_start root cid =
+  match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_json (Msgboard_service.start ~root ~cell_id:cid ~cell); 0
+let comms_msgboard_stop root cid =
+  print_json (`Assoc [ ("ok", `Bool true); ("cell", `String cid); ("stopped", `Bool (Msgboard_service.stop ~root ~cell_id:cid)) ]); 0
+let comms_msgboard_start_t = Term.(const comms_msgboard_start $ root_arg_cell $ cell_id_arg)
+let comms_msgboard_stop_t = Term.(const comms_msgboard_stop $ root_arg_cell $ cell_id_arg)
+
 let cell_comms_cmd =
   let info = Cmd.info "comms" ~doc:"Manage cell comms services." in
   Cmd.group info
     [ Cmd.v (Cmd.info "start" ~doc:"Start cell comms services.") comms_start_t;
       Cmd.v (Cmd.info "stop" ~doc:"Stop cell comms services.") comms_stop_t;
       Cmd.v (Cmd.info "status" ~doc:"Show cell comms status.") comms_status_t;
-      Cmd.v (Cmd.info "snapshot" ~doc:"Capture a comms snapshot.") comms_snapshot_t ]
+      Cmd.v (Cmd.info "snapshot" ~doc:"Capture a comms snapshot.") comms_snapshot_t;
+      Cmd.v (Cmd.info "msgboard-start" ~doc:"Start the cell messageboard.") comms_msgboard_start_t;
+      Cmd.v (Cmd.info "msgboard-stop" ~doc:"Stop the cell messageboard.") comms_msgboard_stop_t ]
 
 let cell_dsh_cmd =
   let info = Cmd.info "dsh" ~doc:"Run cell DSH operations." in

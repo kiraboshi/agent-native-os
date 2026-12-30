@@ -832,3 +832,9 @@
  (name test_evidence_collect_service)
  (modules test_evidence_collect_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_msgboard_service)
+ (modules test_msgboard_service)
+ (libraries agentctl_core yojson unix str))

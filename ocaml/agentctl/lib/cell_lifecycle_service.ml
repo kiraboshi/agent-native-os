@@ -160,6 +160,7 @@ let start ~root ~cell_id =
           let comms = Comms_service.start ~root ~cell_id ~cell in
           if not (Json_util.bool_default "ok" comms false) then comms
           else
+            let _mb = Msgboard_service.start ~root ~cell_id ~cell in
             let _quota = Quota_proxy_service.start ~root ~cell_id ~cell in
             let _dsh_pid, dsh_ok = start_dsh ~root ~cell_id ~cell in
             if not dsh_ok then Json_util.error "dsh_boot_failed" "dsh did not open port"
@@ -176,6 +177,7 @@ let stop ~root ~cell_id =
   | Ok cell ->
       ignore (stop_pidfile ~root cell_id "dsh");
       ignore (Quota_proxy_service.stop ~root ~cell_id);
+      ignore (Msgboard_service.stop ~root ~cell_id);
       ignore (Comms_service.stop ~root ~cell_id ~cell);
       let updated = Cell_lifecycle_commands.stopped_update ~cell in
       State_store.write_cell root cell_id updated;
