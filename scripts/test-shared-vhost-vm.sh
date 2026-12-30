@@ -6,8 +6,9 @@
 #
 # The QEMU test VM is a shared host resource; this script starts it (restoring
 # the `nix-install` snapshot, which includes prosody/bubblewrap/nftables) if it
-# is not already running, runs the `SharedVhostVmTests` class, and stops the VM
-# again unless it was already running or --keep-running is given.
+# is not already running, runs the VM-backed test classes
+# (SharedVhostVmTests, Tier2VmTests, SharedVhostQuotaVmTests), and stops the
+# VM again unless it was already running or --keep-running is given.
 #
 # Env: AGENTOS_TEST_VM_DIR (default /home/kirakira/vms/agent-native-os)
 set -euo pipefail
@@ -37,7 +38,9 @@ fi
 
 RC=0
 AGENTOS_TEST_VM_DIR="$VM_DIR" python3 -m unittest \
-  src.test_agentctl_cell.SharedVhostVmTests || RC=$?
+  src.test_agentctl_cell.SharedVhostVmTests \
+  src.test_agentctl_cell.Tier2VmTests \
+  src.test_agentctl_cell.SharedVhostQuotaVmTests || RC=$?
 
 if [ "$STARTED" = 1 ] && [ "$KEEP" = 0 ]; then
   "$VM_DIR/stop.sh" >/dev/null 2>&1 || true

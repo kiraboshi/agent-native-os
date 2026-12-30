@@ -659,11 +659,15 @@ client CLI.
   shared-vhost Prosody daemon is started by
   `agentctl cell comms shared-vhost start` (with `run_as_root = true` for the
   root-run controller), and its per-VirtualHost quota module lives in
-  `spec/prosody-modules/mod_cell_quota.lua`. The shared-vhost end-to-end
-  tests run against the QEMU test VM (which carries prosody in its
-  `nix-install` snapshot): `scripts/test-shared-vhost-vm.sh` starts the VM if
-  needed, runs `SharedVhostVmTests`, and stops it again (set
-  `AGENTOS_TEST_VM_DIR` to point at another VM harness; the tests skip when
+  `spec/prosody-modules/mod_cell_quota.lua`. The VM-backed tests run against
+  the QEMU test VM (which carries prosody/bubblewrap/nftables in its
+  `nix-install` snapshot): `SharedVhostVmTests` (shared-vhost end-to-end +
+  `cell doctor`), `Tier2VmTests` (root-only `cell provision`: account/netns/
+  cgroup, isolation record with seccomp/hidepid, egress allowlist, comms
+  start in the sandbox) and `SharedVhostQuotaVmTests` (in-daemon quota module:
+  account refusal + byte timer). `scripts/test-shared-vhost-vm.sh` starts the
+  VM if needed, runs all three classes, and stops it again (set
+  `AGENTOS_TEST_VM_DIR` to point at another VM harness; the classes skip when
   no reachable VM is present).
 
 - **Not yet in the full model**: per-task identities (tokens are per agent),

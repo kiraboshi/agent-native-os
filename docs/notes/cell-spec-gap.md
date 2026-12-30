@@ -390,9 +390,12 @@ Still open (tracked here):
   (verified: `cell doctor` all-green for prosody/bwrap/nft, `comms
   shared-vhost start` listens on 5222, `comms register` enforces the account
   budget). The `clean-baseline` snapshot is still the pristine Debian image.
-  The shared-vhost tests run against that VM automatically:
-  `src/test_agentctl_cell.py::SharedVhostVmTests` syncs the worktree to the
-  VM over SSH and runs the real flow (`comms shared-vhost start`, `comms
-  register` budget refusal) plus `cell doctor`; the class skips when no VM is
-  reachable. `scripts/test-shared-vhost-vm.sh` starts the VM if needed, runs
-  the class, and stops it again (`--keep-running` to leave it up).
+  The VM-backed tests run against that VM automatically:
+  `SharedVhostVmTests` (shared-vhost end-to-end + `cell doctor`),
+  `Tier2VmTests` (root-only `cell provision`: account/netns/cgroup, isolation
+  record with setpriv/seccomp/hidepid, egress allowlist, comms start inside
+  the sandbox) and `SharedVhostQuotaVmTests` (in-daemon quota module: account
+  refusal via XMPP registration + byte timer). Each syncs the worktree to the
+  VM over SSH and skips when no VM is reachable.
+  `scripts/test-shared-vhost-vm.sh` starts the VM if needed, runs all three
+  classes, and stops it again (`--keep-running` to leave it up).

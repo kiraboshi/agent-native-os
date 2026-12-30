@@ -1128,3 +1128,198 @@ class SharedVhostVmTests(unittest.TestCase):
         self.assertTrue(checks.get("bwrap"), checks)
         self.assertTrue(checks.get("nft"), checks)
         self.assertTrue(checks.get("seccomp"), checks)
+
+
+class Tier2VmTests(unittest.TestCase):
+    """Root-only isolation path (tier-2 service account) on the QEMU test VM.
+
+    Covers the gap items that need root/kernel features and so cannot run on
+    the unprivileged host: provision-cell.sh (account, netns, cgroup),
+    the isolation record (setpriv/seccomp/hidepid), the egress allowlist, and
+    comms start inside the cell sandbox. Skips when the VM is unavailable.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vm = _vm_dir()
+        if cls.vm is None:
+            raise unittest.SkipTest("no QEMU test VM harness found")
+        if not _vm_reachable(cls.vm):
+            raise unittest.SkipTest(
+                "test VM not reachable (start it with ./start.sh)")
+        _vm_sync_repo(cls.vm)
+
+    def _ssh_sudo(self, script: str, timeout: int = 240):
+        return subprocess.run(
+            [str(self.vm / "ssh.sh"), "kirakira@127.0.0.1",
+             "sudo -n sh -s"],
+            input=script, capture_output=True, text=True, timeout=timeout)
+
+    def _tier2_cell(self, egress: str = "") -> str:
+        """Create a service-account cell on the VM; return its id."""
+        script = (
+            "cd /opt/agent-native-os\n"
+            "cat > /tmp/t2.toml <<'EOF'\n"
+            "version = 1\n[account]\ntier = \"service-account\"\n"
+            "[resources]\nmemory_max = \"2G\"\npids_max = 512\n"
+            "[network]\npolicy = \"loopback-only\"\n"
+            f"egress = [{egress}]\n"
+            "[lifecycle]\nttl = \"2h\"\nlease = \"10m\"\nEOF\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell create --spec /tmp/t2.toml 2>/dev/null\n"
+        )
+        r = self._ssh_sudo(script)
+        try:
+            cid = json.loads(r.stdout)["id"]
+        except Exception:
+            self.fail(f"create failed: {(r.stdout + r.stderr)[-400:]}")
+        self.assertTrue(cid.startswith("c-"), cid)
+        return cid
+
+    def _cleanup(self, cid: str) -> None:
+        self._ssh_sudo(
+            "cd /opt/agent-native-os\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            f"cell comms stop {cid} >/dev/null 2>&1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            f"cell provision {cid} --uninstall >/dev/null 2>&1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            f"cell destroy {cid} --confirm {cid} --force >/dev/null 2>&1\n")
+
+    def test_tier2_provision_isolation_and_egress(self):
+        cid = self._tier2_cell(egress='"1.1.1.1 tcp 443"')
+        try:
+            script = (
+                "cd /opt/agent-native-os\n"
+                "python3 src/agentctl.py --root /opt/agent-native-os "
+                f"cell provision {cid} --apply 2>&1\n"
+                "python3 src/agentctl.py --root /opt/agent-native-os "
+                f"cell show {cid} 2>/dev/null\n"
+            )
+            r = self._ssh_sudo(script, timeout=300)
+            out = r.stdout or ""
+            self.assertIn('"applied": true', out, out[-500:])
+            self.assertIn("egress allowlist", out, out[-800:])
+            # cell show JSON is the last object in the output
+            doc = None
+            for i, ch in enumerate(out):
+                if ch == "{":
+                    try:
+                        doc = json.loads(out[i:])
+                        break
+                    except Exception:
+                        continue
+            self.assertIsNotNone(doc, out[-500:])
+            iso = doc.get("isolation") or {}
+            self.assertTrue(iso.get("setpriv"), iso)
+            self.assertTrue(iso.get("net_ns"), iso)
+            self.assertTrue(iso.get("mount_ns"), iso)
+            self.assertTrue(iso.get("pid_ns"), iso)
+            self.assertTrue(iso.get("cgroup"), iso)
+            self.assertEqual(iso.get("hidepid"), "2", iso)
+            self.assertTrue(iso.get("seccomp"), iso)
+        finally:
+            self._cleanup(cid)
+
+    def test_tier2_comms_start_isolated(self):
+        cid = self._tier2_cell()
+        try:
+            script = (
+                "cd /opt/agent-native-os\n"
+                "python3 src/agentctl.py --root /opt/agent-native-os "
+                f"cell provision {cid} --apply >/dev/null 2>&1\n"
+                "python3 src/agentctl.py --root /opt/agent-native-os "
+                f"cell comms start {cid} 2>&1\n"
+            )
+            r = self._ssh_sudo(script, timeout=300)
+            out = (r.stdout or "") + (r.stderr or "")
+            self.assertIn('"ok": true', out, out[-500:])
+        finally:
+            self._cleanup(cid)
+
+
+class SharedVhostQuotaVmTests(unittest.TestCase):
+    """In-daemon shared-vhost quota module on the VM (Prosody 13).
+
+    Starts a throwaway Prosody on the VM with mod_cell_quota, registers over
+    XMPP, and asserts the 2nd registration is refused with policy-violation
+    (account quota) and the byte-quota timer fires when the data dir is
+    filled. Skips when the VM is unavailable.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vm = _vm_dir()
+        if cls.vm is None:
+            raise unittest.SkipTest("no QEMU test VM harness found")
+        if not _vm_reachable(cls.vm):
+            raise unittest.SkipTest(
+                "test VM not reachable (start it with ./start.sh)")
+        _vm_sync_repo(cls.vm)
+
+    def _ssh_sudo(self, script: str, timeout: int = 240):
+        return subprocess.run(
+            [str(self.vm / "ssh.sh"), "kirakira@127.0.0.1",
+             "sudo -n sh -s"],
+            input=script, capture_output=True, text=True, timeout=timeout)
+
+    def test_quota_module_enforces_on_vm(self):
+        script = (
+            "set -e\n"
+            "T=/tmp/cellqv; rm -rf $T; mkdir -p \"$T/data/c%2etest\"\n"
+            "cat > $T/prosody.cfg.lua <<'EOF'\n"
+            "daemonize = false\n"
+            "run_as_root = true\n"
+            "pidfile = \"/tmp/cellqv/prosody.pid\"\n"
+            "data_path = \"/tmp/cellqv/data\"\n"
+            "interfaces = { \"127.0.0.1\" }\n"
+            "c2s_ports = { 15391 }\n"
+            "s2s_ports = {}\n"
+            "http_ports = {}\n"
+            "allow_unencrypted_plain_auth = true\n"
+            "c2s_require_encryption = false\n"
+            "modules_enabled = { \"roster\", \"saslauth\", \"mam\", \"offline\" }\n"
+            "modules_disabled = { \"s2s\" }\n"
+            "plugin_paths = { \"/opt/agent-native-os/spec/prosody-modules\" }\n"
+            "log = { info = \"/tmp/cellqv/prosody.log\" }\n"
+            "VirtualHost \"c1.test\"\n"
+            "  modules_enabled = { \"roster\", \"saslauth\", \"mam\", "
+            "\"offline\", \"register\", \"cell_quota\" }\n"
+            "  allow_registration = true\n"
+            "  cell_quota_accounts_max = 1\n"
+            "  cell_quota_bytes_max = 2000\n"
+            "  cell_quota_data_dir = \"/tmp/cellqv/data/c%2etest\"\n"
+            "  cell_quota_check_interval = 1\n"
+            "EOF\n"
+            "prosody --config $T/prosody.cfg.lua -F > $T/out.log 2>&1 &\n"
+            "PP=$!\n"
+            "sleep 3\n"
+            "python3 - <<'PYEOF'\n"
+            "import socket, time\n"
+            "def register(u):\n"
+            "    s = socket.create_connection((\"127.0.0.1\", 15391), timeout=5)\n"
+            "    s.sendall(b'<stream:stream to=\"c1.test\" "
+            "xmlns=\"jabber:client\" "
+            "xmlns:stream=\"http://etherx.jabber.org/streams\" "
+            "version=\"1.0\">')\n"
+            "    time.sleep(0.4); s.recv(65536)\n"
+            "    s.sendall((\"<iq type=\\\"set\\\" id=\\\"r1\\\"><query "
+            "xmlns=\\\"jabber:iq:register\\\"><username>\" + u + "
+            "\"</username><password>pw</password></query></iq>\").encode())\n"
+            "    time.sleep(0.4); d = s.recv(65536).decode(\"utf-8\",\"ignore\")\n"
+            "    s.close(); return d\n"
+            "print(\"A1\", \"error\" if \"error\" in register(\"a1\") else \"ok\")\n"
+            "print(\"A2\", \"refused\" if \"policy-violation\" in register(\"a2\") "
+            "else \"ok\")\n"
+            "PYEOF\n"
+            "head -c 5000 /dev/zero > \"$T/data/c%2etest/big.bin\"\n"
+            "sleep 3\n"
+            "grep -c \"over byte quota\" $T/prosody.log || true\n"
+            "kill $PP 2>/dev/null || true\n"
+            "rm -rf $T\n"
+        )
+        r = self._ssh_sudo(script, timeout=300)
+        out = (r.stdout or "") + (r.stderr or "")
+        self.assertIn("A1 ok", out, out[-600:])
+        self.assertIn("A2 refused", out, out[-600:])
+        self.assertRegex(out, r"(?m)^[1-9]\d*$", out[-300:])
