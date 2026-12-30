@@ -19,6 +19,14 @@ let bounded_argv ~cua ~socket ~pidfile ~manifest =
 let standard_argv ~cua ~socket ~pidfile =
   [ cua; "serve"; "--socket"; socket; "--pid-file"; pidfile; "--permission-mode"; "standard"; "--grant"; "existing-profile" ]
 
+let disable_telemetry ~cua ~env =
+  let _ = env in
+  let rc, _, _ = Cell_provision_service.run_command (Array.of_list [ cua; "telemetry"; "disable" ]) in
+  ignore rc;
+  let rc2, out, err = Cell_provision_service.run_command (Array.of_list [ cua; "telemetry"; "status" ]) in
+  let text = String.lowercase_ascii (out ^ err) in
+  rc2 = 0 && (String.contains text 'd' && (try ignore (Str.search_forward (Str.regexp_string "disabled") text 0); true with Not_found -> false))
+
 let run ~root ~sid =
   let runtime = Filename.concat root "runtime" in
   match State_store.read_session runtime sid with
