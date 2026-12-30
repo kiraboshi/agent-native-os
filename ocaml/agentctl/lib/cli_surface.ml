@@ -2,7 +2,7 @@
 
 let comms_subs = [ "start"; "stop"; "status"; "register"; "snapshot"; "audit"; "shared-vhost" ]
 let dsh_subs = [ "init"; "start"; "stop"; "prompt"; "session" ]
-let quota_subs = [ "show"; "reset" ]
+let quota_subs = [ "show"; "reset"; "proxy" ]
 
 let cell_actions =
   [ "create"; "list"; "show"; "status"; "destroy"; "gc"; "init-spec"; "comms"; "dsh";
