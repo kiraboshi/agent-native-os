@@ -9,6 +9,7 @@ let optional_names = [ "nft" ]
 let default_detail ~name ~found = if found then name else "not found on PATH"
 let binary_detail ~path = match path with Some p -> p | None -> "not found on PATH"
 let prosody_detail ~path = match path with Some p -> p | None -> "not found on PATH (apt install prosody)"
+let prosodyctl_detail ~path = match path with Some p -> p | None -> "not found on PATH (apt install prosody)"
 let bwrap_detail ~path = match path with Some p -> p | None -> "not found on PATH (apt install bubblewrap)"
 let nft_detail ~path = match path with Some p -> p | None -> "not found on PATH (apt install nftables)"
 let msgboard_detail ~path = match path with Some p -> p | None -> "msgboard source not found (set MSGBOARD_SOURCE)"

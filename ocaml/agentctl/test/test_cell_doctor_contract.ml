@@ -40,6 +40,7 @@ let test_gateway_checks () =
   check (ok (Cell_doctor_contract.provisioning_check ~tier2:[ "c-1" ] ~failing:[])) "prov ok";
   check (Cell_doctor_contract.default_detail ~name:"prosody" ~found:false = "not found on PATH") "default detail";
   check (Cell_doctor_contract.prosody_detail ~path:None = "not found on PATH (apt install prosody)") "prosody detail";
+  check (Cell_doctor_contract.prosodyctl_detail ~path:None = "not found on PATH (apt install prosody)") "prosodyctl detail";
   check (Cell_doctor_contract.llmproxy_detail ~path:None = "llmproxy binary not found (nix build .#llmproxy)") "llmproxy detail";
   check (Cell_doctor_contract.shared_vhost_module_detail ~path:None = "mod_cell_quota.lua not found") "module detail"
 
