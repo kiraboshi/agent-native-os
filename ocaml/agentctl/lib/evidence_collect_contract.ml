@@ -143,6 +143,13 @@ let collect_for_cell_now ?(time = Unix.time ()) ~root ~cell_id ~ts () =
   let report_id = report_id_now ~time () in
   collect_for_cell ~root ~cell_id ~report_id ~ts
 
+let collect_for_cell_now_response ?(time = Unix.time ()) ~root ~cell_id ~ts () =
+  let report_id = report_id_now ~time () in
+  match collect_for_cell ~root ~cell_id ~report_id ~ts with
+  | Error e -> Error e
+  | Ok (_, path, artifacts) ->
+      Ok (response ~cell_id ~report_id ~report:path ~artifacts:(List.length artifacts))
+
 let evidence_root_name = "evidence"
 let report_prefix = "r-"
 let report_suffix_len = 2
