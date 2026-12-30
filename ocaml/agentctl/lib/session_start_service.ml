@@ -67,6 +67,9 @@ let run ~root ~sid =
          State_store.rec_mkdir profile;
          let chrome_cmd = [ chrome; "--no-sandbox"; "--disable-dev-shm-usage"; "--disable-gpu"; "--force-renderer-accessibility"; "--password-store=basic"; "--no-first-run"; "--no-default-browser-check"; "--user-data-dir=" ^ profile; Printf.sprintf "--remote-debugging-port=%d" cdp; "--remote-debugging-address=127.0.0.1"; Printf.sprintf "http://127.0.0.1:%d/index.html" http ] in
          let data = update_pid runtime sid data "chrome" (spawn ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp)) in
+         let cua = Session_cua_service.run ~root ~sid in
+         if not (Json_util.bool_default "ok" cua false) && Json_util.bool_default "fail_closed" data false then failwith (Json_util.string_default "error" cua "CUA startup failed");
+         let data = match State_store.read_session runtime sid with Ok (_, d) -> d | Error _ -> data in
          let data = match data with `Assoc f -> `Assoc (("status", `String "running") :: List.remove_assoc "status" f) | _ -> data in
          State_store.write_session runtime sid data;
          ignore (Audit_store.append_cell root sid ~action:"session_started" ~detail:(`Assoc [ ("session", `String sid) ]));

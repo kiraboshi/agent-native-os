@@ -31,6 +31,21 @@ let status_ok ~cua ~socket =
   let rc, _, _ = Cell_provision_service.run_command (Array.of_list [ cua; "status"; "--socket"; socket ]) in
   rc = 0
 
+let update_pid runtime sid data name pid =
+  match data with
+  | `Assoc f ->
+      let pids = match List.assoc_opt "pids" f with Some (`Assoc x) -> x | _ -> [] in
+      let pids = (name, `Int pid) :: List.remove_assoc name pids in
+      let data = `Assoc (("pids", `Assoc pids) :: List.remove_assoc "pids" f) in
+      State_store.write_session runtime sid data;
+      data
+  | _ -> data
+
+let base_env runtime sid data =
+  let home = Filename.concat (State_store.session_dir runtime sid) "home" in
+  let display = Printf.sprintf ":%d" (Json_util.int_default "display" data 98) in
+  [ ("HOME", home); ("XDG_CONFIG_HOME", Filename.concat home ".config"); ("XDG_CACHE_HOME", Filename.concat home ".cache"); ("XDG_DATA_HOME", Filename.concat home ".local/share"); ("XDG_STATE_HOME", Filename.concat home ".local/state"); ("XDG_RUNTIME_DIR", Filename.concat home ".runtime"); ("DISPLAY", display) ]
+
 let run ~root ~sid =
   let runtime = Filename.concat root "runtime" in
   match State_store.read_session runtime sid with
@@ -39,7 +54,7 @@ let run ~root ~sid =
       let cua = Option.value ~default:"cua-driver" (find_binary "cua-driver") in
       let socket = cua_socket sid in
       let browser_socket = cua_browser_socket sid in
-      let env = Session_start_service.base_env runtime sid data in
+      let env = base_env runtime sid data in
       let telemetry_ok = disable_telemetry ~cua ~env in
       if not telemetry_ok then ignore (Audit_store.append_cell root sid ~action:"cua_telemetry_failed" ~detail:(`Assoc [ ("reason", `String "telemetry disable/status failed") ]));
       let pidfile = cua_pidfile runtime sid in
@@ -61,8 +76,8 @@ let run ~root ~sid =
             in
             if not (wait_socket socket && wait_socket browser_socket) then failwith "bounded CUA socket did not appear";
             if not (status_ok ~cua ~socket && status_ok ~cua ~socket:browser_socket) then failwith "bounded daemon status failed";
-            let data = Session_start_service.update_pid runtime sid data "cua" dp_pid in
-            let data = Session_start_service.update_pid runtime sid data "cua_browser" bp_pid in
+            let data = update_pid runtime sid data "cua" dp_pid in
+            let data = update_pid runtime sid data "cua_browser" bp_pid in
             State_store.write_session runtime sid data;
             true
           with _ -> false
@@ -81,7 +96,7 @@ let run ~root ~sid =
         let rec wait_socket n = if Sys.file_exists socket then true else if n <= 0 then false else (Unix.sleepf 0.1; wait_socket (n - 1)) in
         if not (wait_socket 150) then failwith "CUA daemon socket did not appear";
         if not (status_ok ~cua ~socket) then failwith "Cua Driver status failed";
-        let data = Session_start_service.update_pid runtime sid data "cua" pid in
+        let data = update_pid runtime sid data "cua" pid in
         let data = match data with `Assoc f -> `Assoc (("cua_mode", `String "standard") :: List.remove_assoc "cua_mode" f) | _ -> data in
         State_store.write_session runtime sid data;
         ignore (Audit_store.append_cell root sid ~action:"cua_started" ~detail:(`Assoc [ ("pid", `Int pid); ("socket", `String socket); ("permission_mode", `String "standard"); ("grant", `String "existing-profile"); ("bounded_manifest_artifact", `String bp) ]));
