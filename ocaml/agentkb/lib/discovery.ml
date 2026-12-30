@@ -456,9 +456,20 @@ let build (input : input) : Store_sig.snapshot =
     Extractor.apply_df_ceiling ~page_count:input.page_count input.candidates
   in
   let catalog = aggregate candidates in
+  (* Small-corpus relaxation: the standard threshold (>= 2 pages and >= 3
+     occurrences) leaves the snapshot empty for a small library (a 6-page
+     docs tree has no such concept). Below the normal corpus size a concept
+     on one page with two occurrences still orients an agent. The threshold
+     is a pure function of the page count, so the snapshot stays
+     deterministic (K23); at or above the normal size the standard threshold
+     applies. *)
+  let small_corpus = input.page_count < 20 in
   let sorted_catalog =
     List.filter
-      (fun (c : concept) -> Hashtbl.length c.page_paths >= 2 && c.occurrences >= 3)
+      (fun (c : concept) ->
+        if small_corpus then
+          Hashtbl.length c.page_paths >= 1 && c.occurrences >= 2
+        else Hashtbl.length c.page_paths >= 2 && c.occurrences >= 3)
       catalog
     |> List.sort compare_concepts
   in

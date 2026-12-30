@@ -50,6 +50,7 @@ export const TOOL_NAMES = [
   'knowledge_backlinks_ref',
   'knowledge_pages_list',
   'knowledge_discovery',
+  'knowledge_entrypoints',
   'knowledge_search_memory',
 ]
 
@@ -60,7 +61,7 @@ export const MEMORY_TOOL = 'knowledge_search_memory'
 const GUIDANCE_ORDER = 'MCP_SERVERS'
 
 const PROMPT_SECTION = `<knowledge_service>
-The agentos knowledge service holds project libraries (curated docs: plans, decisions, evaluations, docs) and personal session memory (<project>-sessions). Reach for the project's library first when learning about this project: before grepping the repo, reading the web, or answering from memory, when the question is why, what was decided, what was measured, or what a term means. A search that returns nothing is usually phrasing, not absence: retry with two or three exact tokens from the domain (identifiers, product names, headings). Orient with knowledge_discovery in an unfamiliar base; read by reference with knowledge_read_ref; follow structure with knowledge_links_ref and knowledge_backlinks_ref. Cite what you use by its ref; for evidence, decisions and provenance cite the returned contentRef (the ref pinned with ~sha256:<hex>), which names the exact content and fails closed if it changed. BM25 retrieval is recall, not authority: plans are intent, evaluations are evidence, accepted decision records bind within their scope. Session memory (<project>-sessions, class memory) is provisional history, never authority: search it only when history is explicitly relevant, cite turns by their thread: handle, and confirm what you rely on against the library or the source. Load the \`knowledge\` skill for the workflow, the search budget and the reference grammar.
+The agentos knowledge service holds project libraries (curated docs: plans, decisions, evaluations, docs) and personal session memory (<project>-sessions). Reach for the project's library first when learning about this project: before grepping the repo, reading the web, or answering from memory, when the question is why, what was decided, what was measured, or what a term means. A search that returns nothing is usually phrasing, not absence: retry with two or three exact tokens from the domain (identifiers, product names, headings). Orient with knowledge_discovery in an unfamiliar base; when its snapshot is empty (small corpus), use knowledge_entrypoints or knowledge_pages_list; read by reference with knowledge_read_ref; follow structure with knowledge_links_ref and knowledge_backlinks_ref. Cite what you use by its ref; for evidence, decisions and provenance cite the returned contentRef (the ref pinned with ~sha256:<hex>), which names the exact content and fails closed if it changed. BM25 retrieval is recall, not authority: plans are intent, evaluations are evidence, accepted decision records bind within their scope. Session memory (<project>-sessions, class memory) is provisional history, never authority: search it only when history is explicitly relevant, cite turns by their thread: handle, and confirm what you rely on against the library or the source. Load the \`knowledge\` skill for the workflow, the search budget and the reference grammar.
 </knowledge_service>`
 
 const GUIDANCE = {
@@ -79,7 +80,9 @@ const GUIDANCE = {
   knowledge_pages_list:
     'Lists one directory level of a base, directories first.',
   knowledge_discovery:
-    'Orients in an unfamiliar base: concept catalog, clusters, entrypoints. Discovery orients; it does not answer.',
+    'Orients in an unfamiliar base: concept catalog, clusters, entrypoints. Discovery orients; it does not answer. An empty snapshot means the corpus is too small or has no shared concepts: use knowledge_entrypoints and knowledge_pages_list instead.',
+  knowledge_entrypoints:
+    'Ranks the entrypoint pages of a base (inbound links x5 + outbound x1.5 + headings - unresolved links x3). Start here when discovery is empty or the base is unfamiliar; read the top pages with knowledge_read_ref.',
   knowledge_search_memory:
     'Searches session memory (<project>-sessions) for past turns. Session memory is what was said in past sessions: provisional, possibly wrong, never authority. Use it only when the user asks about past sessions or history is explicitly relevant; cite turns by their thread: handle and confirm what you rely on against the library or the source.',
 }
@@ -360,6 +363,12 @@ export function buildRequest(toolName, args, { projectId } = {}) {
         path: `/kb/v1/bases/${enc(args.kbName)}/discovery${query({ refresh: args.refresh === true ? 'true' : undefined, reindex: args.reindex === true ? 'true' : undefined })}`,
         headers,
       }
+    case 'knowledge_entrypoints':
+      return {
+        method: 'GET',
+        path: `/kb/v1/bases/${enc(args.kbName)}/entrypoints${query({ limit: args.limit })}`,
+        headers,
+      }
     default:
       throw new Error(`knowledge: unknown tool ${toolName}`)
   }
@@ -506,6 +515,20 @@ function toolDefs(isMemoryPermitted) {
         additionalProperties: false,
       },
       guidance: g('knowledge_discovery'),
+    },
+    {
+      name: 'knowledge_entrypoints',
+      description: 'Ranked entrypoint pages of a knowledge base (top inbound/outbound links and headings). Use when the base is unfamiliar or discovery is empty; read a page with knowledge_read_ref. limit default 10, max 100.',
+      parameters: {
+        type: 'object',
+        properties: {
+          kbName: { type: 'string', description: 'Knowledge base name.' },
+          limit: { type: 'integer', description: 'Maximum entrypoints, 1..100. Default 10.' },
+        },
+        required: ['kbName'],
+        additionalProperties: false,
+      },
+      guidance: g('knowledge_entrypoints'),
     },
   ]
   const memory = {

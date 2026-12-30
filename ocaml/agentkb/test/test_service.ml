@@ -301,7 +301,16 @@ let () =
               let g = ok_json (Service.Fake.graph svc ~token:(reader_token ()) ~kb:"demo" ~type_:None) in
               check bool "concepts exist" true (List.length (jlist "concepts" g) >= 1);
               let d = ok_json (Service.Fake.discovery svc ~token:(reader_token ()) ~kb:"demo" ~refresh:false ~reindex:false) in
-              check string "discovery status" "ready" (jstr "status" d) );
+              check string "discovery status" "ready" (jstr "status" d);
+              let disc = jassoc "discovery" d in
+              (match Json.member_opt "catalog" disc with
+              | Some (`List []) ->
+                  check (option bool) "empty snapshot is marked" (Some true) (Json.bool_opt "empty" disc);
+                  check bool "emptyReason names the fallback" true
+                    (match Json.string_opt "emptyReason" disc with
+                    | Some m -> String.length m > 20
+                    | None -> false)
+              | _ -> ()) );
         ] );
       ( "jobs",
         [

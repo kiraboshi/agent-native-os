@@ -46,14 +46,17 @@ or the profile does not include the bundle.
 | `knowledge_backlinks_ref` | Find pages that reference this one (memory backlinks are a separate group). |
 | `knowledge_pages_list` | Browse a directory in a base. |
 | `knowledge_discovery` | Orient in an unfamiliar base: concept catalog, clusters, entrypoints. |
+| `knowledge_entrypoints` | Ranked entrypoint pages (inbound/outbound links, headings); use when the base is unfamiliar or discovery is empty. |
 
 ## Workflow
 
 1. `knowledge_list` — find the base (library or memory). Unknown project?
    `knowledge_search_all` searches every base; memory only when asked
    (`boundaryType: "personal"` or `sourceMode: "session"`).
-2. Unfamiliar base: `knowledge_discovery` (concepts, clusters, entrypoints)
-   or `knowledge_pages_list`, then `knowledge_search`.
+2. Unfamiliar base: `knowledge_discovery` (concepts, clusters, entrypoints).
+   An empty snapshot means the corpus is too small or has no shared concepts:
+   use `knowledge_entrypoints` (ranked entry pages) or `knowledge_pages_list`,
+   then `knowledge_search`.
 3. `knowledge_search` with two or three exact corpus tokens (identifiers,
    product names, file names, headings) — not prose. No hits is usually
    phrasing: retry with different tokens.

@@ -3,7 +3,10 @@
 `@local/dsh-knowledge` connects DSH to the agentos knowledge service
 (`agentkb`): native `knowledge_*` tools over the service's local HTTP API
 (`/kb/v1`), a short system-prompt paragraph, and the `knowledge` skill
-registered at runtime from `skills/knowledge/SKILL.md`.
+registered at runtime from `skills/knowledge/SKILL.md`. The eight tools the
+skill teaches are registered, plus `knowledge_entrypoints` (ranked entry
+pages, the fallback when discovery is empty on a small corpus) and
+`knowledge_search_memory`.
 
 ## Tools
 
@@ -17,6 +20,7 @@ registered at runtime from `skills/knowledge/SKILL.md`.
 | `knowledge_backlinks_ref` | `POST /kb/v1/refs/backlinks` |
 | `knowledge_pages_list` | `GET /kb/v1/bases/{kb}/pages?path&limit&offset` |
 | `knowledge_discovery` | `GET /kb/v1/bases/{kb}/discovery?refresh&reindex` |
+| `knowledge_entrypoints` | `GET /kb/v1/bases/{kb}/entrypoints?limit` |
 
 Each tool returns the service's JSON result verbatim (content blocks: one
 text block with the JSON, truncated at `maxResultBytes` with an explicit

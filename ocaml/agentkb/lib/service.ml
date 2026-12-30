@@ -2200,13 +2200,23 @@ module Make (S : Store_sig.S) = struct
                ("metadata", `Assoc []);
                ( "discovery",
                  `Assoc
-                   [
-                     ("catalog", s.catalog);
-                     ("topConcepts", s.top_concepts);
-                     ("conceptMap", s.concept_map);
-                     ("clusters", s.clusters);
-                     ("entrypoints", s.entrypoints);
-                   ] );
+                   ( [
+                       ("catalog", s.catalog);
+                       ("topConcepts", s.top_concepts);
+                       ("conceptMap", s.concept_map);
+                       ("clusters", s.clusters);
+                       ("entrypoints", s.entrypoints);
+                     ]
+                   @ (match s.catalog with
+                     | `List [] ->
+                         [
+                           ( "empty",
+                             `Bool true );
+                           ( "emptyReason",
+                             `String
+                               "no concept met the discovery threshold (a concept needs repeated phrases shared across pages); use knowledge_entrypoints and knowledge_pages_list to orient" );
+                         ]
+                     | _ -> []) ) );
              ])
 
   let discovery_all (t : t) ~(token : Store_sig.token)

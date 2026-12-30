@@ -73,9 +73,29 @@ let snapshot () =
   Alcotest.(check string) "glossary order independent" h1 h2;
   Alcotest.(check bool) "glossary changes hash" true (h1 <> h3)
 
+(* Small-corpus relaxation: a single-page concept with two occurrences is
+   admitted when the corpus is small, so an agent still gets orientation from
+   a docs tree that has no shared concepts; the same concept is dropped once
+   the corpus reaches the normal size. *)
+let small_corpus_threshold () =
+  let cand path key score freq =
+    Store_sig.
+      { path; content_hash = "h-" ^ path; extractor_version = "rake-v2"; phrase = key;
+        normalized_phrase = key; concept_key = key; score; frequency = freq; word_count = 2 }
+  in
+  let candidates = [ cand "a.md" "nix ocaml env" 3.0 2 ] in
+  let build page_count =
+    Discovery.build
+      { Discovery.extractor_version = "rake-v2"; config_hash = "cfg"; content_revision = None;
+        page_count; glossary = []; candidates }
+  in
+  let catalog n = match (build n).Store_sig.catalog with `List l -> l | _ -> [] in
+  Alcotest.(check int) "small corpus admits a one-page concept" 1 (List.length (catalog 3));
+  Alcotest.(check int) "normal corpus drops it" 0 (List.length (catalog 30))
+
 let () =
   Alcotest.run "core_discovery"
     [
       ("extractor", [ Alcotest.test_case "determinism and structure" `Quick determinism ]);
-      ("discovery", [ Alcotest.test_case "snapshot" `Quick snapshot ]);
+      ("discovery", [ Alcotest.test_case "snapshot" `Quick snapshot; Alcotest.test_case "small-corpus threshold" `Quick small_corpus_threshold ]);
     ]
