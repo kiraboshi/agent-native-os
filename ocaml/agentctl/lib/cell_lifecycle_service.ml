@@ -20,9 +20,6 @@ let port_of_cell cell name default =
 
 let port_open ~port = Net_probe.tcp_open ~host:"127.0.0.1" ~port ~timeout:0.5
 
-let comms_ports ~cell =
-  (port_of_cell cell "xmpp_c2s" 5222, port_of_cell cell "msgboard" 8080)
-
 let env_array env =
   Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) env)
 
@@ -56,6 +53,10 @@ let isolation_active ~cell =
 
 let isolated_argv ~cell_id ~cell argv =
   if not (isolation_active ~cell) then argv else Cell_isolation_service.wrap ~cell_id ~cell argv
+
+let comms_ports ~cell =
+  if isolation_active ~cell then (5222, 8080)
+  else (port_of_cell cell "xmpp_c2s" 5222, port_of_cell cell "msgboard" 8080)
 
 let read_credential key =
   let home = Option.value ~default:"/root" (Sys.getenv_opt "HOME") in
