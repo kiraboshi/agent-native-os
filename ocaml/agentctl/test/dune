@@ -1156,3 +1156,9 @@
  (name test_cell_bridge_drain_service)
  (modules test_cell_bridge_drain_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_start_service)
+ (modules test_cell_bridge_start_service)
+ (libraries agentctl_core yojson unix str))
