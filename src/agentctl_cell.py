@@ -508,6 +508,41 @@ def cell_list(_args) -> int:
 
 
 
+def _cell_health(cell: dict[str, Any]) -> dict[str, Any]:
+    """Observe cell health (spec §8): cgroup PSI/oom_kill + mirror lag."""
+    out: dict[str, Any] = {"memory_pressure_avg10": 0.0, "oom_kill": 0,
+                           "mirror_lag": 0, "cgroup_available": False}
+    cg = _cell_cgroup_path(cell)
+    if cg is not None and cg.is_dir():
+        out["cgroup_available"] = True
+        try:
+            for line in (cg / "memory.pressure").read_text().splitlines():
+                if line.startswith("some "):
+                    for tok in line.split()[1:]:
+                        if tok.startswith("avg10="):
+                            out["memory_pressure_avg10"] = float(
+                                tok.split("=", 1)[1])
+        except OSError:
+            pass
+        try:
+            for line in (cg / "memory.events").read_text().splitlines():
+                if line.startswith("oom_kill "):
+                    out["oom_kill"] = int(line.split()[1])
+        except OSError:
+            pass
+    cdir = _cell_dir(cell["id"])
+    spool = cdir / "mirror" / "spool"
+    if spool.is_dir():
+        try:
+            seqs = sorted(int(p.stem) for p in spool.glob("*.json")
+                          if p.stem.isdigit())
+            if seqs:
+                out["mirror_lag"] = max(0, seqs[-1] - len(seqs))
+        except Exception:
+            pass
+    return out
+
+
 def cell_status(args) -> int:
     cid = _cid(args)
     cell = _read_cell(cid)
@@ -525,16 +560,23 @@ def cell_status(args) -> int:
                 except Exception:
                     live[key] = None
                 break
+    # Health fan-in (spec §8): cgroup PSI / oom_kill, mirror lag, audit.
+    health = _cell_health(cell)
     state = cell["status"]
     if (cell.get("audit") or {}).get("verified") is False:
         state = "QUARANTINED"
-    elif state == "active" and not any(v for v in live.values()):
+    elif health["mirror_lag"] > 1000:
+        state = "QUARANTINED"
+    elif state == "active" and (not any(v for v in live.values())
+                                or health["memory_pressure_avg10"] > 25
+                                or health["oom_kill"] > 0):
         state = "DEGRADED"
     out = {"cell_id": cid, "state": state, "live": live,
            "tier": cell["tier"], "mirror_integrity": cell["mirror"]["integrity"],
            "isolation_caveat": cell.get("isolation_caveat"),
            "isolation": cell.get("isolation"),
            "cgroup": cell.get("cgroup"),
+           "health": health,
            "ports": cell["ports"], "xmpp_domain": cell["xmpp"]["domain"],
            "budget": _session_budget_check(cell, 1)}
     print(json.dumps(out, indent=2, sort_keys=True))
