@@ -107,3 +107,8 @@
  (name test_sandbox_grants)
  (modules test_sandbox_grants)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_session_start)
+ (modules test_session_start)
+ (libraries agentctl_core yojson unix))
