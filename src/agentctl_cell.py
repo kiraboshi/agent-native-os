@@ -4110,6 +4110,127 @@ def _fleet_once(_args) -> int:
     return 0
 
 
+def _gateway_doctor_checks() -> list[tuple[str, bool, str]]:
+    """Optional shared-gateway / tier-2 readiness checks for `cell doctor`.
+
+    All are informational (required=False): a host in per-cell quota proxy
+    mode reports "not configured" and stays ok, so the doctor exit code only
+    reflects the required dependencies.  Never raises: each probe is bounded
+    (2s socket timeout, 15s subprocess timeout).
+    """
+    out: list[tuple[str, bool, str]] = []
+    # 1. controller gateway config present and valid (url + state)
+    env_url = (os.environ.get("AGENTCTL_LLMPROXY_URL") or "").strip()
+    env_state = (os.environ.get("AGENTCTL_LLMPROXY_STATE") or "").strip()
+    cfg = _llmproxy_gateway_config()
+    url = _llmproxy_gateway_url()
+    if not url:
+        out.append(("llmproxy-gateway-config", True,
+                    "not configured (per-cell quota proxy mode)"))
+    else:
+        from urllib.parse import urlparse
+        u = urlparse(url)
+        url_ok = u.scheme in ("http", "https") and bool(u.hostname)
+        state_raw = env_state or str(cfg.get("state") or "").strip()
+        state_ok = bool(state_raw) and Path(state_raw).is_dir()
+        src = "env" if env_url else "config file"
+        detail = f"{url} ({src})"
+        if not url_ok:
+            detail += "; invalid url (want http://host:port)"
+        if not state_ok:
+            detail += ("; state dir missing"
+                       if state_raw else "; state dir not set")
+        out.append(("llmproxy-gateway-config", url_ok and state_ok, detail))
+    # 2. gateway /health reachable
+    if not url:
+        out.append(("llmproxy-gateway-health", True, "not configured"))
+    else:
+        try:
+            import urllib.request
+            with urllib.request.urlopen(f"{url}/health", timeout=2) as r:
+                code = getattr(r, "status", 200)
+                r.read(4096)
+            ok = 200 <= code < 300
+            out.append(("llmproxy-gateway-health", ok,
+                        f"{url}/health HTTP {code}"))
+        except Exception as e:
+            out.append(("llmproxy-gateway-health", False,
+                        f"{url}/health unreachable: {str(e)[:120]}"))
+    # 3. gateway host:port listening (TCP connect) + bridge address presence
+    if not url:
+        out.append(("gateway-bind", True, "not configured"))
+    else:
+        host, port = _gateway_host_port(url)
+        reachable = False
+        try:
+            import socket
+            with socket.create_connection((host, port), timeout=2):
+                reachable = True
+        except Exception:
+            reachable = False
+        # 10.200.0.0/16 is the agentctl-cells0 bridge; a gateway bound to
+        # that address needs the bridge (provisioned by provision-cell.sh).
+        bridge_addr = host.startswith("10.200.")
+        if reachable:
+            out.append(("gateway-bind", True, f"{host}:{port} listening"))
+        else:
+            detail = f"{host}:{port} not listening"
+            if bridge_addr:
+                detail += (f"; bridge address {host} requires "
+                           "agentctl-cells0 (sudo scripts/provision-cell.sh "
+                           "--apply --cell <id>)")
+            out.append(("gateway-bind", False, detail))
+    # 4. cells bridge interface
+    ip_bin = shutil.which("ip")
+    if not ip_bin:
+        out.append(("cells-bridge", False,
+                    "ip(8) not found; agentctl-cells0 not present"))
+    else:
+        try:
+            r = subprocess.run([ip_bin, "link", "show", "agentctl-cells0"],
+                               capture_output=True, text=True, timeout=5)
+            present = r.returncode == 0
+            out.append(("cells-bridge", present,
+                        "agentctl-cells0 present" if present else
+                        "agentctl-cells0 missing (run scripts/provision-cell.sh"
+                        " --apply --cell <id> as root)"))
+        except Exception as e:
+            out.append(("cells-bridge", False,
+                        f"agentctl-cells0 check failed: {str(e)[:120]}"))
+    # 5. tier-2 provisioning state (only when tier-2 cells exist)
+    tier2: list[str] = []
+    d = _cells_dir()
+    if d.is_dir():
+        for p in sorted(d.glob("*/cell.json")):
+            try:
+                c = json.loads(p.read_text())
+            except Exception:
+                continue
+            if c.get("tier") == "service-account":
+                tier2.append(str(c.get("id") or p.parent.name))
+    if not tier2:
+        out.append(("provisioning", True, "no tier-2 cells"))
+    else:
+        script = _provision_script()
+        failing: list[str] = []
+        for cid in tier2:
+            try:
+                r = subprocess.run([str(script), "--check", "--cell", cid],
+                                   capture_output=True, text=True, timeout=15)
+                if r.returncode != 0:
+                    failing.append(cid)
+            except Exception:
+                failing.append(cid)
+        if failing:
+            out.append(("provisioning", False,
+                        f"not provisioned: {', '.join(failing)} "
+                        "(sudo scripts/provision-cell.sh --apply --cell <id>)"))
+        else:
+            out.append(("provisioning", True,
+                        f"tier-2 cells provisioned: {', '.join(tier2)}"))
+    return out
+
+
 def cell_doctor(args) -> int:
     """Preflight the cell runtime dependencies (spec/cell.md §11).
 
@@ -4152,6 +4273,9 @@ def cell_doctor(args) -> int:
     lp_ok = bool(lp) and Path(lp[0]).exists() and os.access(lp[0], os.X_OK)
     add("llmproxy", lp_ok, lp[0] if lp_ok else
         "llmproxy binary not found (nix build .#llmproxy)")
+    # optional: shared-gateway / tier-2 readiness (never affects exit code)
+    for name, ok, detail in _gateway_doctor_checks():
+        add(name, ok, detail, required=False)
     required_ok = all(c["ok"] for c in checks if c["required"])
     print(json.dumps({"ok": required_ok, "checks": checks}, indent=2))
     return 0 if required_ok else 1

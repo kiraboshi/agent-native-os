@@ -1728,3 +1728,191 @@ class CellApiTests(unittest.TestCase):
         out = json.loads(r.stdout.strip().splitlines()[0])
         self.assertEqual(out["id"], 7)
         self.assertTrue(out["out"]["ok"])
+
+
+class DoctorGatewayChecksTests(unittest.TestCase):
+    """Optional shared-gateway / tier-2 readiness checks in `cell doctor`.
+
+    No root, no VM: a temp host root, a fake gateway config file via
+    AGENTCTL_LLMPROXY_CONFIG, a stub `ip` on PATH and a fake provision
+    script (via G["_CHECKOUT"]) keep the probes hermetic.
+    """
+
+    def setUp(self):
+        self.ac = load_agentctl()
+        self.cell = load_cell()
+        self.tmp = Path(tempfile.mkdtemp(prefix="doctorgw-"))
+        self.ac.configure_host(root_arg=str(self.tmp), host_id=None)
+        self.checkout = self.tmp / "checkout"
+        (self.checkout / "scripts").mkdir(parents=True)
+        self.cell.G = {**self.ac.__dict__, "_CHECKOUT": self.checkout}
+        self._old = {k: os.environ.get(k) for k in (
+            "AGENTCTL_LLMPROXY_URL", "AGENTCTL_LLMPROXY_STATE",
+            "AGENTCTL_LLMPROXY_CONFIG", "PATH")}
+        for k in ("AGENTCTL_LLMPROXY_URL", "AGENTCTL_LLMPROXY_STATE"):
+            os.environ.pop(k, None)
+        os.environ["AGENTCTL_LLMPROXY_CONFIG"] = str(self.tmp / "none.json")
+        # stub ip: `ip link show agentctl-cells0` fails unless a marker exists
+        self.ip_marker = self.tmp / "bridge-present"
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        ip_stub = bindir / "ip"
+        ip_stub.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = link ] && [ \"$2\" = show ] && "
+            "[ \"$3\" = agentctl-cells0 ] && [ -e \"$IP_MARKER\" ]; then\n"
+            "  echo '3: agentctl-cells0: <BROADCAST,UP> mtu 1500'; exit 0\n"
+            "fi\n"
+            "exit 1\n")
+        ip_stub.chmod(0o755)
+        os.environ["IP_MARKER"] = str(self.ip_marker)
+        os.environ["PATH"] = f"{bindir}:{self._old['PATH'] or ''}"
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        os.environ.pop("IP_MARKER", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _checks(self) -> dict:
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = self.cell.cell_doctor(None)
+        doc = json.loads(buf.getvalue())
+        return rc, {c["name"]: c for c in doc["checks"]}, doc
+
+    def _gw_cfg(self, url: str, state: str | None = None) -> None:
+        cfg = self.tmp / "gw.json"
+        d = {"url": url}
+        if state is not None:
+            d["state"] = state
+        cfg.write_text(json.dumps(d))
+        os.environ["AGENTCTL_LLMPROXY_CONFIG"] = str(cfg)
+
+    def _tier2_cell(self, cid: str, tier: str = "service-account") -> None:
+        cdir = self.tmp / "cells" / cid
+        cdir.mkdir(parents=True, exist_ok=True)
+        (cdir / "cell.json").write_text(json.dumps(
+            {"id": cid, "tier": tier, "status": "created"}))
+
+    def _fake_provision(self, failing: list[str]) -> None:
+        s = self.checkout / "scripts" / "provision-cell.sh"
+        s.write_text(
+            "#!/bin/sh\n"
+            f'for f in {" ".join(failing)}; do\n'
+            '  [ "$3" = "$f" ] && { echo MISSING; exit 1; }\n'
+            "done\necho OK; exit 0\n")
+        s.chmod(0o755)
+
+    def test_new_checks_are_optional_and_unconfigured_is_ok(self):
+        rc, by, doc = self._checks()
+        for name in ("llmproxy-gateway-config", "llmproxy-gateway-health",
+                     "gateway-bind", "cells-bridge", "provisioning"):
+            self.assertIn(name, by)
+            self.assertFalse(by[name]["required"], name)
+        self.assertTrue(by["llmproxy-gateway-config"]["ok"])
+        self.assertIn("per-cell quota proxy",
+                      by["llmproxy-gateway-config"]["detail"])
+        self.assertTrue(by["llmproxy-gateway-health"]["ok"])
+        self.assertEqual(by["llmproxy-gateway-health"]["detail"],
+                         "not configured")
+        self.assertTrue(by["gateway-bind"]["ok"])
+        self.assertFalse(by["cells-bridge"]["ok"])
+        self.assertIn("agentctl-cells0", by["cells-bridge"]["detail"])
+        self.assertTrue(by["provisioning"]["ok"])
+        self.assertEqual(by["provisioning"]["detail"], "no tier-2 cells")
+        # exit code reflects required checks only (unchanged behavior)
+        self.assertEqual(rc, 0 if doc["ok"] else 1)
+        self.assertEqual(doc["ok"],
+                         all(c["ok"] for c in doc["checks"] if c["required"]))
+
+    def test_bridge_present(self):
+        self.ip_marker.write_text("1")
+        _, by, _ = self._checks()
+        self.assertTrue(by["cells-bridge"]["ok"])
+        self.assertEqual(by["cells-bridge"]["detail"],
+                         "agentctl-cells0 present")
+
+    def test_config_valid_and_health_up(self):
+        import http.server
+        import threading
+        import socket
+        class _H(http.server.BaseHTTPRequestHandler):
+            def do_GET(h):
+                h.send_response(200)
+                h.end_headers()
+                h.wfile.write(b'{"ok": true}')
+
+            def log_message(h, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port = srv.server_address[1]
+            state = self.tmp / "gwstate"
+            state.mkdir()
+            self._gw_cfg(f"http://127.0.0.1:{port}", str(state))
+            _, by, _ = self._checks()
+            self.assertTrue(by["llmproxy-gateway-config"]["ok"])
+            self.assertIn(f"http://127.0.0.1:{port}",
+                          by["llmproxy-gateway-config"]["detail"])
+            self.assertTrue(by["llmproxy-gateway-health"]["ok"],
+                            by["llmproxy-gateway-health"])
+            self.assertTrue(by["gateway-bind"]["ok"])
+            self.assertIn("listening", by["gateway-bind"]["detail"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=5)
+
+    def test_config_missing_state_fails_optional_only(self):
+        # a closed loopback port: config invalid (no state), health/bind down
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        self._gw_cfg(f"http://127.0.0.1:{port}")
+        rc, by, doc = self._checks()
+        self.assertFalse(by["llmproxy-gateway-config"]["ok"])
+        self.assertIn("state dir not set",
+                      by["llmproxy-gateway-config"]["detail"])
+        self.assertFalse(by["llmproxy-gateway-health"]["ok"])
+        self.assertFalse(by["gateway-bind"]["ok"])
+        # the optional failures never flip required_ok
+        self.assertEqual(rc, 0 if doc["ok"] else 1)
+        self.assertTrue(all(c["ok"] for c in doc["checks"]
+                            if c["required"]) == doc["ok"])
+
+    def test_bridge_address_missing_hint(self):
+        self._gw_cfg("http://10.200.0.1:18080")
+        _, by, _ = self._checks()
+        # config has a url but no state dir -> not ok (optional only)
+        self.assertFalse(by["llmproxy-gateway-config"]["ok"])
+        # bridge address 10.200.x is not listening here; detail names bridge
+        if not by["gateway-bind"]["ok"]:
+            self.assertIn("agentctl-cells0", by["gateway-bind"]["detail"])
+            self.assertIn("10.200.0.1", by["gateway-bind"]["detail"])
+
+    def test_provisioning_lists_failing_tier2_cells(self):
+        self._tier2_cell("c-0000aaaa")
+        self._tier2_cell("c-0000bbbb")
+        self._tier2_cell("c-0000cccc", tier="same-uid")
+        self._fake_provision(["c-0000bbbb"])
+        _, by, _ = self._checks()
+        self.assertFalse(by["provisioning"]["ok"])
+        self.assertIn("c-0000bbbb", by["provisioning"]["detail"])
+        self.assertNotIn("c-0000aaaa", by["provisioning"]["detail"])
+        self.assertNotIn("c-0000cccc", by["provisioning"]["detail"])
+        # all provisioned -> ok
+        self._fake_provision([])
+        _, by, _ = self._checks()
+        self.assertTrue(by["provisioning"]["ok"])
+        self.assertIn("c-0000aaaa", by["provisioning"]["detail"])
+        self.assertIn("c-0000bbbb", by["provisioning"]["detail"])

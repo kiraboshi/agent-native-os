@@ -500,3 +500,16 @@ Host enablement finished (cell c-3d4d98b2 uses the shared llmproxy):
   host (broker `agentos-<uid>` sessions share 20000-29999); bwrap ancestor
   dirs get `--perms 0755`; seccomp fd re-opened through sudo; stale prosody
   pidfile removed before start; probe dirs made writable for the cell uid.
+
+Doctor readiness checks (optional, `required: false`, exit code unchanged):
+
+- `cell doctor` now also reports five informational checks:
+  `llmproxy-gateway-config` (url+state from env or
+  `~/.config/agent-native-os/llmproxy-gateway.json`),
+  `llmproxy-gateway-health` (`GET <url>/health`, 2s timeout),
+  `gateway-bind` (TCP connect to the gateway host:port; a missing
+  `agentctl-cells0` bridge address is called out in the detail),
+  `cells-bridge` (`ip link show agentctl-cells0`), and `provisioning`
+  (`scripts/provision-cell.sh --check` for each tier-2 cell; only runs when
+  tier-2 cells exist). With no gateway configured the first three report
+  "not configured" and stay ok, so a per-cell-proxy host is unaffected.
