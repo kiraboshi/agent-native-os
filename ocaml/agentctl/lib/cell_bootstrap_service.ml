@@ -19,7 +19,9 @@ let run ~root ~cell_id ~only =
   | Error e -> Json_util.error "no_such_cell" e
   | Ok cell ->
       if Json_util.string_default "status" cell "" = "QUARANTINED" then Bootstrap_contract.quarantined_error
-      else
+      else match Cell_start_access_service.precheck_verb ~verb:"bootstrap" ~cell_id ~cell with
+      | Some err -> err
+      | None ->
         let steps = Cell_bootstrap.selected_steps ~only in
         let ok_step step detail =
           ignore (Audit_store.append_cell root cell_id ~action:"cell.bootstrap_step" ~detail:(Bootstrap_contract.step_audit_record ~step ~detail));
