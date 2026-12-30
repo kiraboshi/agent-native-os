@@ -552,3 +552,8 @@
  (name test_msgboard_paths)
  (modules test_msgboard_paths)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_msgboard_argv_contract)
+ (modules test_msgboard_argv_contract)
+ (libraries agentctl_core yojson unix))
