@@ -167,3 +167,8 @@
  (name test_cli_surface)
  (modules test_cli_surface)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_audit_commands)
+ (modules test_audit_commands)
+ (libraries agentctl_core yojson unix))
