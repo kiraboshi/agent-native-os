@@ -1,6 +1,6 @@
 (** Pure comms command response contracts. *)
 
-let stop_response ~cell_id ~stopped = `Assoc [ ("ok", `Bool true); ("cell", `String cell_id); ("stopped", `Bool stopped) ]
+let stop_response ~cell_id ~stopped = `Assoc [ ("ok", `Bool true); ("cell", `String cell_id); ("stopped", `List (List.map (fun p -> `Int p) stopped)) ]
 let status_response ~cell_id ~isolated ~prosody_port ~prosody_open ~msgboard_port ~msgboard_open =
   `Assoc
     [

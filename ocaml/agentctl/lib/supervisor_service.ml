@@ -46,5 +46,18 @@ let spawn ~root ~cell_id ~services =
   pid
 
 let stop_supervisor ~root ~cell_id =
-  let pidfile = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "supervisor.pid" in
-  Host_executor.stop_pidfile pidfile
+  let cdir = State_store.cell_dir root cell_id in
+  let pidfile = Filename.concat (Filename.concat cdir "run") "supervisor.pid" in
+  let stopped = ref [] in
+  (match State_store.read_file pidfile with
+  | Some s -> (match int_of_string_opt (String.trim s) with Some pid when Host_executor.pid_alive pid -> ignore (Host_executor.stop_pid ~pid ~secs:8.0 ()); stopped := pid :: !stopped | _ -> ())
+  | None -> ());
+  (try Unix.unlink pidfile with _ -> ());
+  let inner = Filename.concat (Filename.concat cdir "run") "supervisor.inner.pid" in
+  (match State_store.read_file inner with Some s -> (match int_of_string_opt (String.trim s) with Some pid when Host_executor.pid_alive pid -> ignore (Host_executor.stop_pid ~pid ~secs:3.0 ()); stopped := pid :: !stopped | _ -> ()) | None -> ());
+  (try Unix.unlink inner with _ -> ());
+  let run = Filename.concat cdir "run" in
+  List.iter (fun name -> let pf = Filename.concat run (name ^ ".pid") in
+    (match State_store.read_file pf with Some s -> (match int_of_string_opt (String.trim s) with Some pid when Host_executor.pid_alive pid -> ignore (Host_executor.stop_pid ~pid ~secs:5.0 ()); stopped := pid :: !stopped | _ -> ()) | None -> ());
+    (try Unix.unlink pf with _ -> ())) [ "prosody"; "msgboard"; "dsh"; "quota" ];
+  !stopped

@@ -209,13 +209,8 @@ let start ~root ~cell_id ~cell =
         Json_util.with_ok true (Comms_commands_contract.start_ok ~cell_id ~c2s ~msgboard:mport))
 
 let stop ~root ~cell_id ~cell =
-  let stopped =
-    try
-      ignore (Host_executor.stop_pidfile (pid_path ~root cell_id "prosody"));
-      true
-    with _ -> false
-  in
-  let updated = Comms_commands_contract.stopped_status_update ~cell in
-  State_store.write_cell root cell_id updated;
-  ignore (Audit_store.append_cell root cell_id ~action:"comms.stop" ~detail:(`Assoc [ ("stopped", `Bool stopped) ]));
+  let stopped = Supervisor_service.stop_supervisor ~root ~cell_id in
+  let updated = if Json_util.string_default "status" cell "" = "active" then Comms_commands_contract.stopped_status_update ~cell else cell in
+  if updated != cell then State_store.write_cell root cell_id updated;
+  ignore (Audit_store.append_cell root cell_id ~action:"comms.stop" ~detail:(`Assoc [ ("stopped", `List (List.map (fun p -> `Int p) stopped)) ]));
   Comms_commands_contract.stop_response ~cell_id ~stopped
