@@ -37,11 +37,21 @@ let reset ~root ~cell_id = Quota_proxy_service.reset ~root ~cell_id
 
 let gateway_url () = Sys.getenv_opt "AGENTCTL_LLMPROXY_GATEWAY" |> Option.value ~default:""
 
+let profile_name ~cell = match Json_util.member "dsh" cell with Some (`Assoc f) -> Json_util.string_default "profile" (`Assoc f) "default" | _ -> "default"
+
+let rewrite_profile ~root ~cell_id ~cell =
+  let cdir = State_store.cell_dir root cell_id in
+  let port = Quota_proxy_service.quota_port ~cell in
+  let gw = gateway_url () in
+  let base = if gw <> "" then gw ^ "/p/trymorse" else Printf.sprintf "http://127.0.0.1:%d/v1" port in
+  ignore (Cell_quota_profile_service.rewrite ~cell_dir:cdir ~profile:(profile_name ~cell) ~base_url:base ~proxy_key:None)
+
 let proxy ~root ~cell_id ~cell =
   let gw = gateway_url () in
   if gw <> "" then `Assoc [ ("started", `Bool false); ("skipped", `String "shared-gateway"); ("gateway", `String gw) ]
   else
   let setup = if gw <> "" then Cell_quota_setup_service.setup_gateway ~root ~cell_id ~cell ~gateway:gw else Cell_quota_setup_service.setup ~root ~cell_id ~cell in
+  rewrite_profile ~root ~cell_id ~cell;
   let j = Quota_proxy_service.start ~root ~cell_id ~cell in
   let proxy = match j with `Assoc f -> `Assoc (List.remove_assoc "ok" (List.remove_assoc "cell" f)) | _ -> `Assoc [] in
   `Assoc [ ("ok", `Bool true); ("cell", `String cell_id); ("setup", setup); ("proxy", proxy) ]
