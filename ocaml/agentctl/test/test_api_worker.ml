@@ -11,6 +11,10 @@ let test_errors () =
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":4,\"action\":\"doctor\",\"params\":{}}" in
   check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool true) | _ -> false) | _ -> false) "doctor ok";
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":5,\"action\":\"bootstrap\",\"params\":{\"cell_id\":\"c-1\"}}" in
-  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "bootstrap missing"
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "bootstrap missing";
+  let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":6,\"action\":\"start\",\"params\":{\"cell_id\":\"c-1\"}}" in
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "start missing";
+  let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":7,\"action\":\"stop\",\"params\":{\"cell_id\":\"c-1\"}}" in
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "stop missing"
 
 let () = test_errors (); print_endline "ok - api worker"
