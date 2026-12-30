@@ -118,6 +118,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
 let handle_line ~root line =
   match Yojson.Safe.from_string line with
   | exception Yojson.Json_error e -> Api.response None (Json_util.error "api_worker_error" e)
-  | j ->
+  | `Assoc _ as j ->
       let r = Api.request_of_json j in
       Api.response (request_id j) (execute ~root r)
+  | _ -> Api.response None (Json_util.error "api_worker_error" "'object' has no attribute 'get'")
