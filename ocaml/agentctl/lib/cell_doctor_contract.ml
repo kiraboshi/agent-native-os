@@ -77,18 +77,19 @@ let cells_bridge_check ~ip_found ~present =
       ~detail:cells_bridge_missing_detail
       ~required:false
 
+let provisioning_none_detail = "no tier-2 cells"
+let provisioning_ok_detail ~tier2 = "tier-2 cells provisioned: " ^ String.concat ", " tier2
+let provisioning_failed_detail ~failing =
+  Printf.sprintf "not provisioned: %s (sudo scripts/provision-cell.sh --apply --cell <id>)" (String.concat ", " failing)
+
 let provisioning_check ~tier2 ~failing =
   if tier2 = [] then
-    check ~name:"provisioning" ~ok:true ~detail:"no tier-2 cells" ~required:false
+    check ~name:"provisioning" ~ok:true ~detail:provisioning_none_detail ~required:false
   else if failing = [] then
-    check ~name:"provisioning" ~ok:true
-      ~detail:("tier-2 cells provisioned: " ^ String.concat ", " tier2) ~required:false
+    check ~name:"provisioning" ~ok:true ~detail:(provisioning_ok_detail ~tier2) ~required:false
   else
     check ~name:"provisioning" ~ok:false
-      ~detail:
-        (Printf.sprintf "not provisioned: %s (sudo scripts/provision-cell.sh --apply --cell <id>)"
-           (String.concat ", " failing))
-      ~required:false
+      ~detail:(provisioning_failed_detail ~failing) ~required:false
 
 let gateway_health_path = "/health"
 let gateway_config_name = "llmproxy-gateway-config"
@@ -99,7 +100,3 @@ let provisioning_name = "provisioning"
 let gateway_not_configured_detail = "not configured"
 let gateway_config_not_configured_detail = "not configured (per-cell quota proxy mode)"
 let bridge_prefix = "10.200."
-let provisioning_none_detail = "no tier-2 cells"
-let provisioning_ok_detail ~tier2 = "tier-2 cells provisioned: " ^ String.concat ", " tier2
-let provisioning_failed_detail ~failing =
-  Printf.sprintf "not provisioned: %s (sudo scripts/provision-cell.sh --apply --cell <id>)" (String.concat ", " failing)
