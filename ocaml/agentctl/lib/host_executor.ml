@@ -48,6 +48,27 @@ let spawn_logged ~argv ~log_path ~pidfile =
   write_pid pidfile pid;
   pid
 
+let spawn_detached_env ~argv ~env:(env : (string * string) list) ~log_path ~pidfile =
+  match Unix.fork () with
+  | 0 ->
+      ignore (Unix.setsid ());
+      let devnull = Unix.openfile "/dev/null" [ Unix.O_RDWR ] 0 in
+      Unix.dup2 devnull Unix.stdin;
+      let fd =
+        Unix.openfile log_path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600
+      in
+      Unix.dup2 fd Unix.stdout;
+      Unix.dup2 fd Unix.stderr;
+      (match argv with
+      | [] -> ()
+      | prog :: _ -> Unix.execvpe prog (Array.of_list argv) (Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) env)));
+      exit 127
+  | pid ->
+      State_store.rec_mkdir (Filename.dirname log_path);
+      State_store.rec_mkdir (Filename.dirname pidfile);
+      write_pid pidfile pid;
+      pid
+
 let spawn_detached ~argv ~log_path ~pidfile =
   match Unix.fork () with
   | 0 ->

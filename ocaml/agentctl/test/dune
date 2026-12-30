@@ -790,3 +790,9 @@
  (name test_cell_lifecycle_service)
  (modules test_cell_lifecycle_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_supervisor_contract)
+ (modules test_supervisor_contract)
+ (libraries agentctl_core yojson unix str))

@@ -13,8 +13,6 @@ let port_of_cell cell name default =
   | _ -> default
 
 let comms_ports ~cell =
-  let iso = Exec.port_open ~host:"127.0.0.1" ~port:(port_of_cell cell "xmpp_c2s" 5222) in
-  let _ = iso in
   (port_of_cell cell "xmpp_c2s" 5222, port_of_cell cell "msgboard" 8080)
 
 let base_env ~root ~cell_id ~cell =
@@ -46,16 +44,9 @@ let env_array env =
 let spawn_with_env ~argv ~env ~log_path ~pidfile =
   let devnull = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
   let fd = Unix.openfile log_path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600 in
-  let pid =
-    match argv with
-    | [] -> failwith "cell_lifecycle_service: empty argv"
-    | prog :: _ ->
-        Unix.create_process_env prog (Array.of_list argv) (env_array env) devnull fd fd
-  in
   (try Unix.close devnull with Unix.Unix_error _ -> ());
   (try Unix.close fd with Unix.Unix_error _ -> ());
-  Host_executor.write_pid pidfile pid;
-  pid
+  Host_executor.spawn_detached_env ~argv ~env ~log_path ~pidfile
 
 let find_binary name =
   let path = path_env () in
