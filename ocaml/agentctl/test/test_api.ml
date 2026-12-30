@@ -26,7 +26,9 @@ let test_validation () =
   let r = req "provision" (`Assoc [ ("cell_id", `String "c-00000001"); ("apply", `Bool true) ]) in
   check r.apply "apply parsed";
   let r = req "status" (`Assoc [ ("cell_id", `String "c-00000001"); ("interval", `Int 5); ("force", `Bool true); ("name", `String "x") ]) in
-  check (r.interval = 5.0 && r.force && r.name = Some "x") "extra fields"
+  check (r.interval = 5.0 && r.force && r.name = Some "x") "extra fields";
+  let r = req "status" (`Assoc [ ("cell_id", `String "c-00000001"); ("force", `Int 1); ("yes", `String "x") ]) in
+  check (r.force && r.yes) "truthy flags"
 
 let test_actions () =
   check (Api.dispatch_action (req "quota_show" (`Assoc [])) = Cli_dispatch.Quota) "quota";
