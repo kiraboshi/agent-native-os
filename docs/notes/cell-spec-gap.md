@@ -381,8 +381,10 @@ Still open (tracked here):
   storage directly without firing `user-registering`. The controller-side
   budget check in `cell comms register` is therefore the enforcement for the
   provisioning path; the in-daemon quota covers in-band registration only.
-- The VM base snapshot has no Prosody (operator installs it). `cell doctor`
-  and the README's "Cell runtime prerequisites" note now surface the required
-  packages; the unit tests run a throwaway Prosody on the host when
-  `prosody` is installed. The VM's own baseline is a shared resource and was
-  not modified.
+- The QEMU test VM's `nix-install` snapshot now includes the cell runtime
+  prerequisites (`prosody`, `bubblewrap`, `nftables`, with the default
+  `prosody.service` disabled so it does not bind 5222); `seed/user-data` lists
+  the same packages for a fresh disk build. Shared-vhost tests run on the VM
+  (verified: `cell doctor` all-green for prosody/bwrap/nft, `comms
+  shared-vhost start` listens on 5222, `comms register` enforces the account
+  budget). The `clean-baseline` snapshot is still the pristine Debian image.
