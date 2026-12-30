@@ -332,3 +332,8 @@
  (name test_task_contract)
  (modules test_task_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_doctor_contracts)
+ (modules test_doctor_contracts)
+ (libraries agentctl_core yojson unix))
