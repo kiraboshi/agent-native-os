@@ -247,3 +247,8 @@
  (name test_bridge_health)
  (modules test_bridge_health)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_dsh_session)
+ (modules test_dsh_session)
+ (libraries agentctl_core yojson unix))
