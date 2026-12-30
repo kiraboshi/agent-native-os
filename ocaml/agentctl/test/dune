@@ -867,3 +867,9 @@
  (name test_dsh_profile_service)
  (modules test_dsh_profile_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_supervisor_service)
+ (modules test_supervisor_service)
+ (libraries agentctl_core yojson unix str))
