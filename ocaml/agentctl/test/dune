@@ -347,3 +347,8 @@
  (name test_session_teardown_contracts)
  (modules test_session_teardown_contracts)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_session_stop_processes)
+ (modules test_session_stop_processes)
+ (libraries agentctl_core yojson unix))
