@@ -485,3 +485,18 @@ Host enablement (shared gateway on this machine):
   bridge, netns, veth, nft allowlist), then
   `systemctl --user restart llmproxy.service` (bind 10.200.0.1) and
   `cell start c-3d4d98b2`.
+
+Host enablement finished (cell c-3d4d98b2 uses the shared llmproxy):
+
+- Gateway binds `127.0.0.1,10.200.0.1:18080` (unit updated to the branch build);
+  the cell netns reaches `/health` and LLM calls are ledgered under
+  `principal: cell-c-3d4d98b2` (provider trymorse, status 200).
+- Tier-2 cell under a non-root controller: provisioning grants the controller
+  ownership of the cell tree (owner:cell 0770) plus a per-cell sudoers rule
+  `nsenter --net=/run/netns/cell-<id> -- *`; the controller uses `sudo -n
+  nsenter` for the sandbox, and `_cell_chown` (same rule) fixes ownership of
+  controller-created dirs (run/, probes/, board-data, dsh-home).
+- Fixes found along the way: uid allocator skips uids already used on the
+  host (broker `agentos-<uid>` sessions share 20000-29999); bwrap ancestor
+  dirs get `--perms 0755`; seccomp fd re-opened through sudo; stale prosody
+  pidfile removed before start; probe dirs made writable for the cell uid.
