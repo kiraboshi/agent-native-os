@@ -20,7 +20,7 @@ links:
 
 ## Context
 
-The repository's knowledge grew in the README (850+ lines), in `spec/` documents with their own status lines, in dated research notes and in the knowledge service, which indexes the whole repository at the default branch and treats every Markdown file as an OKF concept. There was no policy saying which document owns which claim, how a decision is recorded, or what must be reconciled when a boundary changes. Agents and humans had no shared route from a change to its governing artifacts.
+The repository's knowledge grew in the README (850+ lines), in `spec/` documents with their own status lines, in dated research notes and in the knowledge service, which indexes a registered path at the default branch (`docs/` by default) and treats every Markdown file as an OKF concept. There was no policy saying which document owns which claim, how a decision is recorded, or what must be reconciled when a boundary changes. Agents and humans had no shared route from a change to its governing artifacts.
 
 ## Decision
 

@@ -13,7 +13,7 @@ This is a selected domain map for finding decisions, not a second status registr
 
 | Domain | Decisions |
 |---|---|
-| Documentation and knowledge | [ADR-0001](../adr/0001-documentation-as-context-architecture.md) documentation as context architecture · [ADR-0006](../adr/0006-okf-front-matter-for-library.md) OKF front matter and whole-repository library |
+| Documentation and knowledge | [ADR-0001](../adr/0001-documentation-as-context-architecture.md) documentation as context architecture · [ADR-0006](../adr/0006-okf-front-matter-for-library.md) OKF front matter; whole-repository library (target) |
 | Authority | [ADR-0002](../adr/0002-broker-as-sole-authority.md) broker as sole authority |
 | Isolation | [ADR-0003](../adr/0003-isolation-tiers.md) isolation tiers and same-UID limits |
 | Sandbox | [ADR-0004](../adr/0004-sandbox-policy-one-document.md) one backend-neutral policy document |

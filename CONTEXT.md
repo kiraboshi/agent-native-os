@@ -24,7 +24,7 @@ The [architecture](docs/platform-architecture.md) owns durable direction and res
 
 | Boundary | Constraint to preserve | Decision route |
 |---|---|---|
-| Documentation | Documentation is context engineering with one owner per claim; the library indexes the whole repo; every page carries OKF front matter; `scripts/check-docs.py` enforces structure | [ADR-0001](docs/adr/0001-documentation-as-context-architecture.md), [policy](docs/DOCUMENTATION.md) |
+| Documentation | Documentation is context engineering with one owner per claim; the library indexes the registered path (`docs/` by default; whole repo is the ADR-0006 target); every page carries OKF front matter; `scripts/check-docs.py` enforces structure | [ADR-0001](docs/adr/0001-documentation-as-context-architecture.md), [policy](docs/DOCUMENTATION.md) |
 | Authority | The broker is the sole authority for agents, tokens, grants and quotas; admin is peer UID 0; a token acts for its own agent id unless it is the profile token | [ADR-0002](docs/adr/0002-broker-as-sole-authority.md), [broker reference](docs/reference/broker.md) |
 | Isolation | Isolation is a Linux principal boundary; same-UID mode is fault containment only and never described as security | [ADR-0003](docs/adr/0003-isolation-tiers.md), [isolation reference](docs/reference/isolation.md) |
 | Sandbox policy | Resources, mounts, network and ports are one backend-neutral document; the mount guard refuses read-write mounts of system or private trees | [ADR-0004](docs/adr/0004-sandbox-policy-one-document.md), [sandbox reference](docs/reference/sandbox.md) |

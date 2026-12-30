@@ -55,7 +55,7 @@ Evidence is an output of these layers, not a fifth source of normative truth. Ke
 
 ## Directory Structure
 
-The knowledge system indexes the **whole repository at the default branch** and treats every Markdown file except `index.md` and `log.md` as a concept. Every maintained document therefore carries OKF front matter (below).
+The knowledge system indexes the **registered path of a project at the default branch** (`docs/` unless registered with another path) and treats every Markdown file there except `index.md` and `log.md` as a concept. Every maintained document in the repository carries OKF front matter (below) so a whole-repository registration (the ADR-0006 target) needs no rework.
 
 | Location | Role |
 |---|---|
