@@ -47,3 +47,8 @@
  (name test_cli_parse)
  (modules test_cli_parse)
  (libraries agentctl_core cmdliner yojson unix))
+
+(test
+ (name test_audit_store)
+ (modules test_audit_store)
+ (libraries agentctl_core yojson unix))
