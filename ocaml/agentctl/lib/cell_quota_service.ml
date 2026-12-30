@@ -1,0 +1,32 @@
+(** P2 unified cell quota show/reset/proxy CLI service. *)
+
+let http_health ~port =
+  if port <= 0 then None
+  else
+    try
+      let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+      Unix.setsockopt_float fd Unix.SO_RCVTIMEO 3.0;
+      Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
+      let req = Bytes.of_string (Printf.sprintf "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n" |> fun s -> s) in
+      ignore (Unix.write fd req 0 (Bytes.length req));
+      let buf = Bytes.create 4096 in
+      let n = Unix.read fd buf 0 4096 in
+      Unix.close fd;
+      let text = Bytes.sub_string buf 0 n in
+      match String.index_opt text '{' with Some i -> Some (Yojson.Safe.from_string (String.sub text i (String.length text - i))) | None -> None
+    with _ -> None
+
+let show ~root ~cell_id ~cell =
+  let state = Quota_proxy_service.show ~root ~cell_id ~cell in
+  let port = Quota_proxy_service.quota_port ~cell in
+  match http_health ~port with
+  | None -> state
+  | Some h -> match state with `Assoc f -> `Assoc (("proxy_health", h) :: f) | _ -> state
+
+let reset ~root ~cell_id = Quota_proxy_service.reset ~root ~cell_id
+
+let proxy ~root ~cell_id ~cell =
+  let j = Quota_proxy_service.start ~root ~cell_id ~cell in
+  match j with `Assoc f -> `Assoc (("ok", `Bool true) :: ("cell", `String cell_id) :: f) | _ -> j
+
+let stop ~root ~cell_id = Quota_proxy_service.stop ~root ~cell_id
