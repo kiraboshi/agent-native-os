@@ -1415,7 +1415,11 @@ class CellProfileDshTests(CliLifecycleTests):
         patch = (prof / "cordis.patch.yml").read_text()
         self.assertIn("maxDepth: 2", patch)
         self.assertIn("@deepseek-ai/dsh-tool-subagent", patch)
-        self.assertNotIn("{{", patch)
+        # No unrendered placeholders in the effective config (comments may
+        # mention a package.json-only placeholder such as {{KNOWLEDGE_LINK}}).
+        body = "\n".join(l for l in patch.splitlines()
+                         if not l.lstrip().startswith("#"))
+        self.assertNotIn("{{", body)
 
 class CellExecTests(CliLifecycleTests):
     """Headless one-shot exec inside the cell boundary (spec §6 path 3)."""
