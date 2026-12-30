@@ -32,6 +32,7 @@ let value_flags =
     "--http-port"; "--service-account"; "--network"; "--account"; "--id";
     "--network-policy"; "--display-base"; "--port-base"; "--stage-dir"; "--action";
     "--detail"; "--ttl"; "--agent"; "--args-json"; "--screenshot-out"; "--to"; "--out";
+    "--max-ticks"; "--network-policy";
   ]
 
 let split_positionals_flags args =

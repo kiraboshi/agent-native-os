@@ -119,10 +119,23 @@ let cell_create root spec_path =
   | Error (`Spec_invalid errs) -> fail "spec_invalid" (String.concat "; " errs)
   | Error (`Alloc_exhausted e) -> fail "alloc_exhausted" e
 
-let cell_status root cid =
+let cell_status_once root cid =
   match Cell_status.status_view ~root ~cell_id:cid () with
   | Ok j -> print_json j; 0
   | Error e -> fail "no_such_cell" e
+let cell_status root cid watch interval max_ticks =
+  if not watch then cell_status_once root cid
+  else
+    let rec loop n =
+      let rc = cell_status_once root cid in
+      flush stdout;
+      if max_ticks >= 0 && n + 1 >= max_ticks then rc
+      else (Unix.sleepf interval; loop (n + 1))
+    in
+    (try loop 0 with Sys.Break -> 0)
+let cell_status_watch_arg = Arg.(value & flag & info [ "watch" ] ~doc:"Poll cell status")
+let cell_status_interval_arg = Arg.(value & opt float 2.0 & info [ "interval" ] ~docv:"SECONDS")
+let cell_status_max_ticks_arg = Arg.(value & opt int (-1) & info [ "max-ticks" ] ~docv:"N")
 
 let cell_gc root apply =
   let now = Unix.gettimeofday () |> string_of_float in
@@ -345,7 +358,7 @@ let cell_quota_stop_t = Term.(const cell_quota_stop $ root_arg_cell $ cell_id_ar
 let cell_quota_reset_t = Term.(const cell_quota_reset $ root_arg_cell $ cell_id_arg)
 let spec_arg = Arg.(value & opt (some string) None & info [ "spec" ] ~docv:"FILE" ~doc:"cell.toml")
 let cell_create_t = Term.(const cell_create $ root_arg_cell $ spec_arg)
-let cell_status_t = Term.(const cell_status $ root_arg_cell $ cell_id_arg)
+let cell_status_t = Term.(const cell_status $ root_arg_cell $ cell_id_arg $ cell_status_watch_arg $ cell_status_interval_arg $ cell_status_max_ticks_arg)
 let apply_arg = Arg.(value & flag & info [ "apply" ] ~doc:"Actually reap expired cells")
 let cell_gc_t = Term.(const cell_gc $ root_arg_cell $ apply_arg)
 let confirm_arg = Arg.(value & opt (some string) None & info [ "confirm" ] ~docv:"CELL_ID")
