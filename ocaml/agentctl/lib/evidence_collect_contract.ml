@@ -124,6 +124,12 @@ let collect_for_cell ~root ~cell_id ~report_id ~ts =
       in
       Ok (report_json, path, artifacts)
 
+let collect_for_cell_response ~root ~cell_id ~report_id ~ts =
+  match collect_for_cell ~root ~cell_id ~report_id ~ts with
+  | Error e -> Error e
+  | Ok (_, path, artifacts) ->
+      Ok (response ~cell_id ~report_id ~report:path ~artifacts:(List.length artifacts))
+
 let evidence_root_name = "evidence"
 let report_prefix = "r-"
 let report_suffix_len = 2
