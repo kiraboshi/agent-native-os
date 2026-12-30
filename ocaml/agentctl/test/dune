@@ -137,3 +137,8 @@
  (name test_mirror_store)
  (modules test_mirror_store)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_bootstrap)
+ (modules test_cell_bootstrap)
+ (libraries agentctl_core yojson unix))
