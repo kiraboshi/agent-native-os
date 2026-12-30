@@ -86,9 +86,27 @@ let cell_status root cid =
   | Error e -> fail "no_such_cell" e
 
 let cell_gc root apply =
-  let j = Cell_status.gc_candidates ~root ~now:(Unix.gettimeofday () |> string_of_float) in
-  let j = if apply then match j with `Assoc f -> `Assoc (List.map (fun (k, v) -> if k = "dry_run" then (k, `Bool false) else (k, v)) f) | _ -> j else j in
-  print_json j; 0
+  let now = Unix.gettimeofday () |> string_of_float in
+  let j = Cell_status.gc_candidates ~root ~now in
+  let reaps =
+    match Json_util.member "reap" j with
+    | Some (`List xs) -> List.filter_map (fun x -> Json_util.string_opt "cell" x) xs
+    | _ -> []
+  in
+  if apply then
+    List.iter
+      (fun cid ->
+        ignore (Cell_create.destroy ~root ~cell_id:cid ~confirm:(Some cid) ~yes:true))
+      reaps;
+  let j =
+    if apply then
+      match j with
+      | `Assoc f -> `Assoc (List.map (fun (k, v) -> if k = "dry_run" then (k, `Bool false) else (k, v)) f)
+      | _ -> j
+    else j
+  in
+  print_json j;
+  0
 
 let cell_destroy root cid confirm yes =
   match Cell_create.destroy ~root ~cell_id:cid ~confirm ~yes with
