@@ -207,3 +207,8 @@
  (name test_session_list)
  (modules test_session_list)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_evidence)
+ (modules test_cell_evidence)
+ (libraries agentctl_core yojson unix))
