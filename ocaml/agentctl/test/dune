@@ -933,3 +933,9 @@
  (name test_cell_isolation_service)
  (modules test_cell_isolation_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_isolation_service)
+ (modules test_session_isolation_service)
+ (libraries agentctl_core yojson unix str))

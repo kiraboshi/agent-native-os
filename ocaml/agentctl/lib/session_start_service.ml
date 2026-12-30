@@ -51,20 +51,20 @@ let run ~root ~sid =
          let xvfb = Option.value ~default:"Xvfb" (find_binary "Xvfb") in
          let dbus_bin = Option.value ~default:"dbus-daemon" (find_binary "dbus-daemon") in
          let dbus_sock = Printf.sprintf "/tmp/agentctl-%s-dbus.sock" sid in
-         let data = update_pid runtime sid data "dbus" (spawn ~runtime ~sid ~name:"dbus" ~argv:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ] ~env ~wait_port:None) in
+         let data = update_pid runtime sid data "dbus" (spawn ~runtime ~sid ~name:"dbus" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ]) ~env ~wait_port:None) in
          let xvfb_cmd = [ xvfb; Printf.sprintf ":%d" display; "-screen"; "0"; "1280x800x24"; "-auth"; xauth; "-nolisten"; "tcp"; "-noreset" ] in
-         let data = update_pid runtime sid data "xvfb" (spawn ~runtime ~sid ~name:"xvfb" ~argv:xvfb_cmd ~env ~wait_port:None) in
+         let data = update_pid runtime sid data "xvfb" (spawn ~runtime ~sid ~name:"xvfb" ~argv:(Session_isolation_service.wrap ~data ~cmd:xvfb_cmd) ~env ~wait_port:None) in
          let http_bin = Option.value ~default:"python3" (find_binary "python3") in
          let www = Option.value ~default:(Filename.concat sdir "www") (Sys.getenv_opt "AGENTCTL_WWW_DIR") in
          State_store.rec_mkdir www;
-         let data = update_pid runtime sid data "http" (spawn ~runtime ~sid ~name:"http" ~argv:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ] ~env ~wait_port:(Some http)) in
+         let data = update_pid runtime sid data "http" (spawn ~runtime ~sid ~name:"http" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ]) ~env ~wait_port:(Some http)) in
          let wm = Option.value ~default:"xfwm4" (find_binary "xfwm4") in
-         let data = update_pid runtime sid data "wm" (spawn ~runtime ~sid ~name:"wm" ~argv:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ] ~env ~wait_port:None) in
+         let data = update_pid runtime sid data "wm" (spawn ~runtime ~sid ~name:"wm" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ]) ~env ~wait_port:None) in
          let chrome = Option.value ~default:"chromium" (find_binary "chromium") in
          let profile = Filename.concat sdir "chrome-profile" in
          State_store.rec_mkdir profile;
          let chrome_cmd = [ chrome; "--no-sandbox"; "--disable-dev-shm-usage"; "--disable-gpu"; "--force-renderer-accessibility"; "--password-store=basic"; "--no-first-run"; "--no-default-browser-check"; "--user-data-dir=" ^ profile; Printf.sprintf "--remote-debugging-port=%d" cdp; "--remote-debugging-address=127.0.0.1"; Printf.sprintf "http://127.0.0.1:%d/index.html" http ] in
-         let data = update_pid runtime sid data "chrome" (spawn ~runtime ~sid ~name:"chrome" ~argv:chrome_cmd ~env ~wait_port:(Some cdp)) in
+         let data = update_pid runtime sid data "chrome" (spawn ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp)) in
          let data = match data with `Assoc f -> `Assoc (("status", `String "running") :: List.remove_assoc "status" f) | _ -> data in
          State_store.write_session runtime sid data;
          ignore (Audit_store.append_cell root sid ~action:"session_started" ~detail:(`Assoc [ ("session", `String sid) ]));
