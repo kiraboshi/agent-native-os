@@ -3451,6 +3451,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--only", help="bootstrap: comma list of steps "
                    "(comms,dsh,seed) to run")
     p.add_argument("--spec", help="cell.toml (create; default template if omitted)")
+    p.add_argument("cell_sub2", nargs="?",
+                   help="second sub-action (quota proxy start|stop)")
     p.add_argument("cell_id", nargs="?", help="cell id c-<8hex> (positional form)")
     p.add_argument("--id", help="cell id c-<8hex> (show/status/destroy/comms/dsh)")
     p.add_argument("--confirm", help="destroy: echo the cell id to confirm")

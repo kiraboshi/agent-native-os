@@ -413,16 +413,6 @@ def cell_create(args) -> int:
 _CID_RE = re.compile(CELL_ID_RE)
 
 
-def _cid(args) -> str:
-    """Resolve the cell id from --id, the positional cell_id, or — when a
-    single-id verb is invoked as `cell <verb> <id>` — from cell_sub."""
-    for cand in (getattr(args, "id", None), getattr(args, "cell_id", None),
-                 getattr(args, "cell_sub", None)):
-        if cand and _CID_RE.match(str(cand)):
-            return str(cand)
-    raise SystemExit("agentctl cell: cell id required")
-
-
 def _sub(args, default: str | None = None) -> str | None:
     """Sub-action for verbs that take `cell <verb> <sub> [id]`.
 
@@ -434,6 +424,15 @@ def _sub(args, default: str | None = None) -> str | None:
     if sub and not _CID_RE.match(str(sub)):
         return sub
     return default
+
+
+def _cid(args) -> str:
+    for cand in (getattr(args, "id", None), getattr(args, "cell_id", None),
+                 getattr(args, "cell_sub2", None),
+                 getattr(args, "cell_sub", None)):
+        if cand and _CID_RE.match(str(cand)):
+            return str(cand)
+    raise SystemExit("agentctl cell: cell id required")
 
 
 def cell_show(args) -> int:
@@ -1310,9 +1309,20 @@ def _cell_env(cell: dict[str, Any]) -> dict[str, str]:
         "CELL_MSGBOARD_URL": f"http://127.0.0.1:{mport}",
         "CELL_DSH_WEB_URL": f"http://127.0.0.1:{dsh_web}",
     }
-    key = _read_credential("TRYMORSE_API_KEY")
-    if key:
-        env["TRYMORSE_API_KEY"] = key
+    # Spec §7: the cell profile only ever holds the proxy key (dummy key
+    # from the provider's point of view); the real provider key stays in the
+    # controller-owned quota-proxy state.
+    qk = cdir / "dsh-home" / "quota-key.txt"
+    if qk.exists():
+        try:
+            env["CELL_QUOTA_KEY"] = qk.read_text().strip()
+        except OSError:
+            pass
+    if not env.get("CELL_QUOTA_KEY"):
+        # proxy not set up: fall back to the real key (documented degrade)
+        key = _read_credential("TRYMORSE_API_KEY")
+        if key:
+            env["TRYMORSE_API_KEY"] = key
     return env
 
 
@@ -1663,6 +1673,20 @@ def cell_quota(args) -> int:
                 state["proxy_health_error"] = str(e)
         print(json.dumps(state, indent=2))
         return 0
+    if sub == "proxy":
+        act = getattr(args, "cell_sub2", None) or \
+            getattr(args, "proxy_action", None)
+        if act == "stop":
+            stopped = quota_proxy_stop(cell)
+            print(json.dumps({"ok": True, "cell": cid, "stopped": stopped}))
+            return 0
+        q = quota_setup(cell)
+        st = quota_proxy_start(cell)
+        _audit(cid, "cell.quota.proxy", {"port": cell["quota"]["port"],
+                                         "started": st.get("started", False)})
+        print(json.dumps({"ok": True, "cell": cid, "setup": q,
+                          "proxy": st}, indent=2))
+        return 0
     if sub == "reset":
         rec = {"cell": cid, "reset_at": _now(),
                "previous": (json.loads(ledger_path.read_text())
@@ -1773,6 +1797,168 @@ def cell_evidence(args) -> int:
     return 0
 
 
+
+
+# --- cellquota proxy wiring (spec/cell.md §7) --------------------------------
+
+def _quota_state_dir(cdir: Path) -> Path:
+    """Controller-owned llmproxy state for the cell's quota proxy (0700)."""
+    d = cdir / "budget" / "quota-proxy"
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return d
+
+
+def _quota_proxy_bin() -> list[str]:
+    return _llmproxy_bin()
+
+
+def _quota_run(args, state: Path, *rest: str) -> subprocess.CompletedProcess:
+    return subprocess.run([*_quota_proxy_bin(), "--state", str(state), *rest],
+                          capture_output=True, text=True, timeout=60)
+
+
+def _quota_proxy_health(cell: dict[str, Any]) -> dict[str, Any] | None:
+    port = cell["quota"]["port"]
+    try:
+        import urllib.request
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health",
+                                    timeout=2) as r:
+            return json.loads(r.read())
+    except Exception:
+        return None
+
+
+def quota_setup(cell: dict[str, Any], *, provider: str = "trymorse",
+                base_url: str = "https://inference.trymorse.ai/v1",
+                api_key_env: str = "TRYMORSE_API_KEY") -> dict[str, Any]:
+    """Register the provider and issue a cell key in the cell's proxy state.
+
+    The real provider key is resolved from the controller credential store
+    and written only into the controller-owned proxy state (0600); the cell
+    profile receives a dummy key (`sk-cell-dummy-…` placeholder is not used:
+    the real *proxy* key is the cell's credential, the *provider* key never
+    leaves the controller).
+    """
+    cid = cell["id"]
+    cdir = _cell_dir(cid)
+    state = _quota_state_dir(cdir)
+    out: dict[str, Any] = {"state": str(state)}
+    real = _read_credential(api_key_env)
+    if real:
+        r = _quota_run(None, state, "provider", "add", provider,
+                       "--base-url", base_url, "--api-key-file",
+                       str(state / "provider.key"), "--force")
+        # write the key file 0600 then retry if first call lacked it
+        if not (state / "provider.key").exists():
+            (state / "provider.key").write_text(real)
+            os.chmod(state / "provider.key", 0o600)
+            r = _quota_run(None, state, "provider", "add", provider,
+                           "--base-url", base_url, "--api-key-file",
+                           str(state / "provider.key"), "--force")
+        out["provider_rc"] = r.returncode
+        if r.returncode != 0:
+            out["provider_error"] = (r.stderr or r.stdout).strip()[-300:]
+    else:
+        out["provider_error"] = f"no {api_key_env} credential on the controller"
+    # issue a cell key with the cell's token budget
+    key_file = state / "cell-key.json"
+    key = None
+    if key_file.exists():
+        try:
+            key = json.loads(key_file.read_text()).get("key")
+        except Exception:
+            key = None
+    if not key:
+        r = _quota_run(None, state, "key", "issue", "--principal",
+                       f"cell-{cid}", "--provider", provider,
+                       "--max-tokens-per-hour",
+                       str(cell["quota"]["tokens_per_hour"]))
+        if r.returncode == 0:
+            try:
+                data = json.loads(r.stdout.strip().splitlines()[-1])
+                key = data.get("key")
+                key_file.write_text(json.dumps(
+                    {"id": data.get("id"), "key": key}, indent=2))
+                os.chmod(key_file, 0o600)
+                out["key_id"] = data.get("id")
+            except Exception as e:
+                out["key_error"] = str(e)
+        else:
+            out["key_error"] = (r.stderr or r.stdout).strip()[-300:]
+    out["has_key"] = bool(key)
+    return out
+
+
+def quota_proxy_start(cell: dict[str, Any]) -> dict[str, Any]:
+    cid = cell["id"]
+    cdir = _cell_dir(cid)
+    state = _quota_state_dir(cdir)
+    port = cell["quota"]["port"]
+    if _port_open(port):
+        return {"already_running": True, "port": port}
+    run = cdir / "run"
+    run.mkdir(exist_ok=True)
+    lf = open(run / "quota.log", "ab")
+    p = subprocess.Popen(
+        [*_quota_proxy_bin(), "--state", str(state), "serve",
+         "--host", "127.0.0.1", "--port", str(port)],
+        stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        start_new_session=True)
+    (run / "quota.pid").write_text(f"{p.pid}\n")
+    if not _wait_port(port, 15):
+        return {"started": False, "port": port, "pid": p.pid}
+    return {"started": True, "port": port, "pid": p.pid}
+
+
+def quota_proxy_stop(cell: dict[str, Any]) -> bool:
+    cid = cell["id"]
+    cdir = _cell_dir(cid)
+    pf = cdir / "run" / "quota.pid"
+    stopped = False
+    if pf.exists():
+        try:
+            pid = int(pf.read_text().strip())
+            _stop_pid(pid, 15, 5.0)
+            stopped = True
+        except Exception:
+            pass
+        pf.unlink(missing_ok=True)
+    return stopped
+
+
+def _rewrite_profile_for_quota(cell: dict[str, Any], proxy_key: str | None,
+                               port: int) -> None:
+    """Point the cell profile's provider baseURL at the cell quota proxy and
+    put the proxy key (not the provider key) in the cell's API-key env.
+
+    The provider block in cordis.patch.yml carries `baseURL:` and
+    `apiKeyEnv:`. We set baseURL to http://127.0.0.1:<port>/v1 and change
+    apiKeyEnv to the cell proxy key env var (CELL_QUOTA_KEY) which the cell
+    env provides.
+    """
+    cdir = _cell_dir(cell["id"])
+    patch = cdir / "dsh-home" / "profiles" / cell["dsh"]["profile"] / \
+        "cordis.patch.yml"
+    if not patch.exists():
+        return
+    text = patch.read_text()
+    text = re.sub(r"(baseURL:\s*)\S+", rf"\g<1>http://127.0.0.1:{port}/v1",
+                  text)
+    text = re.sub(r"(apiKeyEnv:\s*)\S+", r"\1CELL_QUOTA_KEY", text)
+    patch.write_text(text)
+    if proxy_key:
+        kf = cdir / "dsh-home" / "quota-key.txt"
+        kf.write_text(proxy_key)
+        try:
+            os.chmod(kf, 0o600)
+        except OSError:
+            pass
+
+
 # --- start / stop (cell-level: comms + dsh) ---------------------------------
 
 def cell_start(args) -> int:
@@ -1780,6 +1966,22 @@ def cell_start(args) -> int:
     cell = _read_cell(cid)
     if cell["status"] == "QUARANTINED":
         return _err("cell is QUARANTINED; cannot start", "quarantined")
+    q = quota_setup(cell)
+    qs = quota_proxy_start(cell)
+    key = None
+    kf = _quota_state_dir(_cell_dir(cid)) / "cell-key.json"
+    if kf.exists():
+        try:
+            key = json.loads(kf.read_text()).get("key")
+        except Exception:
+            key = None
+    _rewrite_profile_for_quota(cell, key, cell["quota"]["port"])
+    cell["quota"]["proxy"] = {"started": qs.get("started", False),
+                              "port": cell["quota"]["port"],
+                              "key_id": q.get("key_id")}
+    _write_cell(cid, cell)
+    _audit(cid, "cell.quota.proxy", {"port": cell["quota"]["port"],
+                                     "started": qs.get("started", False)})
     rc = comms_start(args)
     if rc != 0:
         return rc
@@ -1801,6 +2003,7 @@ def cell_stop(args) -> int:
     # stop DSH first, comms last (spec §9: drain, comms stopped last)
     dsh_stop(args)
     comms_stop(args)
+    quota_proxy_stop(cell)
     cell = _read_cell(cid)
     cell["status"] = "stopped"
     _write_cell(cid, cell)
