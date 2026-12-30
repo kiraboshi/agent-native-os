@@ -12,7 +12,7 @@ let replace_field ~key ~value text =
 let rewrite ~cell_dir ~profile ~base_url ~proxy_key =
   let patch = Quota_proxy_contract.profile_patch_path ~cell_dir ~profile in
   match State_store.read_file patch with
-  | None -> Error ("profile patch missing: " ^ patch)
+  | None -> Ok patch
   | Some text ->
       let text, _ = replace_field ~key:"baseURL" ~value:base_url text in
       let text, _ = replace_field ~key:"apiKeyEnv" ~value:Quota_proxy_contract.gateway_key_env text in
