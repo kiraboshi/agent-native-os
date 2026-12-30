@@ -658,8 +658,11 @@ client CLI.
   check them; it exits non-zero when a required dependency is missing. The
   shared-vhost Prosody daemon is started by
   `agentctl cell comms shared-vhost start` (with `run_as_root = true` for the
-  root-run controller), and its per-VirtualHost quota module lives in
-  `spec/prosody-modules/mod_cell_quota.lua`. The VM-backed tests run against
+  root-run controller), the OCaml `llmproxy` gateway binary (the per-cell
+  quota proxy; `nix build .#llmproxy` puts it at `result-llmproxy`, or it is
+  installed at `/var/lib/agentctl-service/llmproxy/bin/llmproxy` by
+  `provision-service-account.sh`), and its per-VirtualHost quota module lives
+  in `spec/prosody-modules/mod_cell_quota.lua`. The VM-backed tests run against
   the QEMU test VM (which carries prosody/bubblewrap/nftables in its
   `nix-install` snapshot): `SharedVhostVmTests` (shared-vhost end-to-end +
   `cell doctor`), `Tier2VmTests` (root-only `cell provision`: account/netns/

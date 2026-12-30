@@ -3782,6 +3782,11 @@ def cell_doctor(args) -> int:
     # optional: shared-vhost prosody module present
     mod = _checkout_root() / "spec" / "prosody-modules" / "mod_cell_quota.lua"
     add("shared-vhost-quota-module", mod.exists(), str(mod))
+    # the per-cell quota proxy is the OCaml llmproxy gateway binary
+    lp = _llmproxy_bin()
+    lp_ok = bool(lp) and Path(lp[0]).exists() and os.access(lp[0], os.X_OK)
+    add("llmproxy", lp_ok, lp[0] if lp_ok else
+        "llmproxy binary not found (nix build .#llmproxy)")
     required_ok = all(c["ok"] for c in checks if c["required"])
     print(json.dumps({"ok": required_ok, "checks": checks}, indent=2))
     return 0 if required_ok else 1
