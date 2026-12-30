@@ -81,7 +81,11 @@ let knowledge_tools : tool list =
       name = "knowledge_search";
       description = "BM25 search within one knowledge base.";
       input_schema =
-        schema ~required:[ "q" ] [ p_str "kbName"; p_str "q"; p_int ~min:1 ~max:100 "limit" ];
+        schema ~required:[ "q" ]
+          [
+            p_str "kbName"; p_str "q"; p_int ~min:1 ~max:100 "limit";
+            p_str "project"; p_str "engine"; p_str "origin";
+          ];
       read_only = true;
       capability = None;
     };
@@ -96,6 +100,7 @@ let knowledge_tools : tool list =
             p_int ~min:1 ~max:50 "perKbLimit";
             p_enum "boundaryType" [ "shared"; "personal" ];
             p_enum "sourceMode" [ "git"; "session" ];
+            p_str "project"; p_str "engine"; p_str "origin";
           ];
       read_only = true;
       capability = None;
@@ -333,7 +338,10 @@ let call_tool ~api ~(ctx : Http.ctx) ~name (args : (string * Http.Arg.t) list) :
       | Ok ref_ -> api.read_ref ~ctx ~ref_ ~max_bytes:(opt_int "maxBytes" args))
   | "knowledge_search" -> (
       match (require_str name "kbName" args, require_str name "q" args) with
-      | Ok kb, Ok q -> api.search ~ctx ~kb ~q ~limit:(opt_int "limit" args)
+      | Ok kb, Ok q ->
+          api.search ~ctx ~kb ~q ~limit:(opt_int "limit" args)
+            ~project:(opt_str "project" args) ~engine:(opt_str "engine" args)
+            ~origin:(opt_str "origin" args)
       | Error e, _ | _, Error e -> Error e)
   | "knowledge_search_all" -> (
       match require_str name "q" args with
@@ -342,7 +350,9 @@ let call_tool ~api ~(ctx : Http.ctx) ~name (args : (string * Http.Arg.t) list) :
           api.search_all ~ctx ~q ~limit:(opt_int "limit" args)
             ~per_kb_limit:(opt_int "perKbLimit" args)
             ~boundary_type:(opt_str "boundaryType" args)
-            ~source_mode:(opt_str "sourceMode" args))
+            ~source_mode:(opt_str "sourceMode" args)
+            ~project:(opt_str "project" args) ~engine:(opt_str "engine" args)
+            ~origin:(opt_str "origin" args))
   | "knowledge_discovery" -> (
       match require_str name "kbName" args with
       | Error e -> Error e

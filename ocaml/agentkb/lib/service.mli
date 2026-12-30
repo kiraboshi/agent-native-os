@@ -114,9 +114,18 @@ module Make (S : Store_sig.S) : sig
 
   (** {2 Search} *)
 
+  (** Metadata filters for memory turns (project / engine / origin). *)
+  type turn_filter = {
+    f_project : string option;
+    f_engine : string option;
+    f_origin : string option;
+  }
+
+  val no_turn_filter : turn_filter
+
   val search_one :
     t -> token:Store_sig.token -> kb:string -> query:string -> limit:int ->
-    (Yojson.Safe.t, Err.t) result
+    ?filter:turn_filter -> unit -> (Yojson.Safe.t, Err.t) result
   (** [{query, total, backend, results:[SearchHit]}] from the active
       generation. Memory bases need the [Memory] capability and the memory
       owner. *)
@@ -124,7 +133,7 @@ module Make (S : Store_sig.S) : sig
   val search_all :
     t -> token:Store_sig.token -> query:string -> limit:int ->
     per_kb_limit:int -> boundary_type:string option -> source_mode:string option ->
-    (Yojson.Safe.t, Err.t) result
+    ?filter:turn_filter -> unit -> (Yojson.Safe.t, Err.t) result
   (** Federated search: shared libraries by default; memory only when asked
       ([boundaryType=personal] or [sourceMode=session]) and never when
       [shared]/[git] is also given; round-robin by per-base rank;

@@ -17,7 +17,7 @@ type t = {
   size_bytes : int64;
   path : string;
   header : H.header;
-  project : Store_sig.project;
+  project : Store_sig.project option; (* None: the central sessions base *)
   base : Store_sig.base;
   generation : int;                  (* the base's active generation *)
   origin : H.origin;
@@ -44,6 +44,8 @@ type config = {
   max_files : int;                   (* changed transcripts parsed per pass (1,500) *)
   limits : Reducer.limits;
   automated_roots : string list;     (* AGENTKB_AUTOMATED_ROOTS, colon-separated *)
+  sessions_base : string;            (* AGENTKB_SESSIONS_BASE, default "sessions" *)
+  sessions_owner : string option;    (* AGENTKB_SESSIONS_OWNER, default human:<$USER> *)
   now : float;
 }
 
@@ -52,6 +54,9 @@ val harness_module : H.engine -> (module H.HARNESS)
 val all_harnesses : unit -> (module H.HARNESS) list
 val env_of_process : unit -> H.env
 val automated_roots_of_env : unit -> string list
+val sessions_base_of_env : unit -> string
+val sessions_owner_of_env : unit -> string option
+(** The central sessions base name: [AGENTKB_SESSIONS_BASE] or "sessions". *)
 
 val config_of_env :
   ?env:H.env -> ?since:float -> ?max_files:int -> unit -> config

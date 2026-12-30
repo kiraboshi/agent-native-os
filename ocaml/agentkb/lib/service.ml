@@ -1241,8 +1241,37 @@ module Make (S : Store_sig.S) = struct
             (Err.make Err.Memory_not_permitted
                ("memory base " ^ b.name ^ " needs a memory owner"))
 
+  (** Metadata filters for memory turns (project / engine / origin). Each
+      is an exact match on the turn's metadata field; a null project means
+      the session had no registered project. *)
+  type turn_filter = {
+    f_project : string option;
+    f_engine : string option;
+    f_origin : string option;
+  }
+
+  let no_turn_filter = { f_project = None; f_engine = None; f_origin = None }
+
+  let filter_hits (flt : turn_filter) (hits : Store_sig.hit list) :
+      Store_sig.hit list =
+    let matches (h : Store_sig.hit) =
+      let m = h.doc.metadata in
+      let eq k want =
+        match want with
+        | None -> true
+        | Some w -> (
+            match Json.string_opt k m with
+            | Some v -> v = w
+            | None -> false)
+      in
+      eq "project" flt.f_project && eq "engine" flt.f_engine
+      && eq "origin" flt.f_origin
+    in
+    List.filter matches hits
+
   let search_one (t : t) ~(token : Store_sig.token) ~(kb : string)
-      ~(query : string) ~(limit : int) : (Yojson.Safe.t, Err.t) result =
+      ~(query : string) ~(limit : int) ?(filter = no_turn_filter) () :
+      (Yojson.Safe.t, Err.t) result =
     let q = String.trim query in
     if q = "" then Error (Err.make (Err.Invalid_argument "query") "Search query is required")
     else
@@ -1259,6 +1288,7 @@ module Make (S : Store_sig.S) = struct
         run_query t b gen ~query:(Query.strip_filler q) ~limit:lim ~area
       in
       let hits = demote_echoes hits q in
+      let hits = if is_memory b then filter_hits filter hits else hits in
       let results = List.map (hit_json b gen ~backend ~query:q) hits in
       Ok
         (`Assoc
@@ -1289,7 +1319,8 @@ module Make (S : Store_sig.S) = struct
 
   let search_all (t : t) ~(token : Store_sig.token) ~(query : string)
       ~(limit : int) ~(per_kb_limit : int) ~(boundary_type : string option)
-      ~(source_mode : string option) : (Yojson.Safe.t, Err.t) result =
+      ~(source_mode : string option) ?(filter = no_turn_filter) () :
+      (Yojson.Safe.t, Err.t) result =
     let q = String.trim query in
     if q = "" then Error (Err.make (Err.Invalid_argument "query") "Search query is required")
     else
@@ -1337,6 +1368,7 @@ module Make (S : Store_sig.S) = struct
                       | Ok (hits, backend) ->
                           incr searched;
                           let hits = demote_echoes hits q in
+                          let hits = filter_hits filter hits in
                           if hits <> [] then add_group b gen backend hits)))
           else if not lib_wanted then ()
           else if not (has_cap token Store_sig.Read) then
@@ -2314,6 +2346,57 @@ module Make (S : Store_sig.S) = struct
 
   (* ---- memory sync ---- *)
 
+  (** Ensure the central sessions memory base exists: every transcript from
+      every harness goes here; project is a metadata dimension, not a base.
+      [owner] is the human principal that owns the personal memory. *)
+  let ensure_sessions_base (t : t) ~(name : string) ~(owner : string) :
+      (Store_sig.base, Err.t) result =
+    match S.get_base t.store name with
+    | Ok b -> Ok b
+    | Error (e : Err.t) when e.Err.code = Err.Unknown_base ->
+        let now = t.now_f () in
+        let b : Store_sig.base =
+          {
+            id = Ids.random_hex 16;
+            name;
+            class_ = Store_sig.Memory;
+            project_id = None;
+            owner_principal = Some owner;
+            source_mode = "session";
+            boundary_type = "personal";
+            source_config = `Assoc [ ("central", `Bool true) ];
+            source_last_revision = None;
+            source_status = "pending";
+            active_generation = None;
+            created_at = now;
+            removed_at = None;
+          }
+        in
+        let* b = S.ensure_base t.store b in
+        let* _ =
+          S.create_generation t.store
+            {
+              Store_sig.base_id = b.id;
+              generation = 1;
+              status = Store_sig.Active;
+              extractor_version = Extractor.rake_v2_memory.version;
+              processor_version = Version.hypertext_processor_version;
+              config_hash = Extractor.rake_v2_memory.config_hash;
+              source_revision = None;
+              service_version = Version.service_version;
+              content_root = None;
+              counts = `Assoc [];
+              validation = None;
+              started_at = None;
+              completed_at = Some now;
+              activated_at = Some now;
+              retired_at = None;
+            }
+        in
+        let* () = S.set_active_generation t.store ~base_id:b.id 1 in
+        S.get_base t.store name
+    | Error e -> Error e
+
   let memory_sync (t : t) ?config () : (Yojson.Safe.t, Err.t) result =
     let* projects = S.list_projects t.store in
     let projects =
@@ -2325,6 +2408,17 @@ module Make (S : Store_sig.S) = struct
       | None ->
           let c = Memory_source.config_of_env ~since:0. () in
           { c with Memory_source.now = t.now_f () }
+    in
+    let* () =
+      (* The central sessions base is owned by the human principal
+         (AGENTKB_SESSIONS_OWNER, default human:<$USER>). *)
+      let owner =
+        match cfg.Memory_source.sessions_owner with
+        | Some o -> o
+        | None -> "human:local"
+      in
+      let* _ = ensure_sessions_base t ~name:cfg.Memory_source.sessions_base ~owner in
+      Ok ()
     in
     let module MS = Memory_source.For (S) in
     let* res = MS.sync_memory t.store ~projects ~config:cfg in
@@ -2455,15 +2549,32 @@ module Make (S : Store_sig.S) = struct
     in
     let* selected =
       match selected with
-      | Some p -> Ok p
-      | None ->
-          Error
-            (Err.make Err.Unknown_project
-               (match project with
-               | Some name -> "no registered project named " ^ name
-               | None -> "no registered project matches this session"))
+      | Some p -> Ok (Some p)
+      | None -> (
+          (* No project matches this cwd: fall back to the central sessions
+             base (every transcript; project is a metadata dimension). An
+             explicit project name that names nothing is still an error. *)
+          match project with
+          | Some name ->
+              Error
+                (Err.make Err.Unknown_project
+                   ("no registered project named " ^ name))
+          | None -> Ok None)
     in
-    let* b = get_base_checked t ~token ~kb:(Ids.memory_base_name selected.slug) in
+    let central_name = Memory_source.sessions_base_of_env () in
+    let central =
+      match S.get_base t.store central_name with
+      | Ok b when is_memory b && b.removed_at = None -> Some b
+      | _ -> None
+    in
+    let* b =
+      match central with
+      | Some b -> Ok b
+      | None -> (
+          match selected with
+          | Some p -> get_base_checked t ~token ~kb:(Ids.memory_base_name p.slug)
+          | None -> get_base_checked t ~token ~kb:central_name)
+    in
     let* () = memory_base_allowed t ~token b in
     let gen = Option.value b.active_generation ~default:0 in
     let* docs =
@@ -2475,6 +2586,21 @@ module Make (S : Store_sig.S) = struct
         (fun (d : Store_sig.search_doc) ->
           match memory_turn_handle d.path with Some _ -> true | None -> false)
         docs
+    in
+    (* In the central sessions base, prefer this session's project: the wake
+       is about the project the agent is working on. Fall back to the whole
+       base when the project has no turns yet. *)
+    let docs =
+      match (central, selected) with
+      | Some _, Some p -> (
+          let mine =
+            List.filter
+              (fun (d : Store_sig.search_doc) ->
+                Json.string_opt "project" d.metadata = Some p.slug)
+              docs
+          in
+          if mine = [] then docs else mine)
+      | _ -> docs
     in
     let sorted =
       List.sort
@@ -2571,7 +2697,16 @@ module Make (S : Store_sig.S) = struct
          [
            ("class", `String "memory");
            ("kind", `String "memory-wake");
-           ("project", `Assoc [ ("id", `String selected.id); ("slug", `String selected.slug); ("root", `String selected.root_path) ]);
+           ( "project",
+             match selected with
+             | Some p ->
+                 `Assoc
+                   [
+                     ("id", `String p.id);
+                     ("slug", `String p.slug);
+                     ("root", `String p.root_path);
+                   ]
+             | None -> `Null );
            ("base", `String b.name);
            ("generation", `Int gen);
            ("totalTurns", `Int total);
@@ -3283,11 +3418,13 @@ module To_api (S : Store_sig.S) = struct
     read_ref =
       (fun ~ctx ~ref_ ~max_bytes -> read_ref svc ~token:(tok ctx) ~ref_ ~max_bytes);
     search =
-      (fun ~ctx ~kb ~q ~limit ->
+      (fun ~ctx ~kb ~q ~limit ~project ~engine ~origin ->
         search_one svc ~token:(tok ctx) ~kb ~query:q
-          ~limit:(Option.value limit ~default:20));
+          ~limit:(Option.value limit ~default:20)
+          ~filter:{ f_project = project; f_engine = engine; f_origin = origin } ());
     search_all =
-      (fun ~ctx ~q ~limit ~per_kb_limit ~boundary_type ~source_mode ->
+      (fun ~ctx ~q ~limit ~per_kb_limit ~boundary_type ~source_mode ~project
+           ~engine ~origin ->
         let mem =
           boundary_type = Some "personal" || source_mode = Some "session"
         in
@@ -3295,7 +3432,8 @@ module To_api (S : Store_sig.S) = struct
           ~limit:(Option.value limit ~default:(if mem then 60 else 50))
           ~per_kb_limit:
             (Option.value per_kb_limit ~default:(if mem then 8 else 5))
-          ~boundary_type ~source_mode);
+          ~boundary_type ~source_mode
+          ~filter:{ f_project = project; f_engine = engine; f_origin = origin } ());
     discovery =
       (fun ~ctx ~kb ~refresh ~reindex ->
         discovery svc ~token:(tok ctx) ~kb ~refresh ~reindex);

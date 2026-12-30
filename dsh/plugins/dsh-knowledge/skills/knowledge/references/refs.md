@@ -60,7 +60,7 @@ Resolution failures use named reasons: `not-found`, `out-of-scope`,
 
 ## Memory handles
 
-Memory is history, not knowledge: `<project>-sessions` bases hold past
+Memory is history, not knowledge: the central `sessions` base holds past
 session turns, personal and provisional. Search memory only when the user
 asks about past sessions or history is explicitly relevant — the service
 never includes memory in an ambient search (`knowledge_search_all` includes

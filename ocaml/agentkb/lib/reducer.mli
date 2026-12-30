@@ -47,12 +47,14 @@ type turn = {
   transcript : string;               (* source key *)
 }
 
-val turn_doc : transcript:string -> turn -> Store_sig.turn_doc
+val turn_doc : ?project:string option -> transcript:string -> turn -> Store_sig.turn_doc
 (** Document ["## Request\n\n…\n\n## Response\n\n…\n"] at
     [threads/<threadId>/turn-<n>]; [content_hash] is
     ["sha256:<hex>"] of the content; metadata carries threadId, index,
-    engine, origin, model, provider, cwd, startedAt, completedAt,
-    redactions, parentThreadId, title, headerTitle, transcript. *)
+    engine, origin, model, provider, cwd, project, startedAt, completedAt,
+    redactions, parentThreadId, title, headerTitle, transcript. [project] is
+    the project slug when the session's cwd mapped to a registered project
+    (null otherwise); it is a filter dimension, not a base selector. *)
 
 val reduce :
   engine:S.engine -> origin:S.origin -> transcript:string ->
@@ -67,4 +69,5 @@ val reduce :
 
 val turn_docs :
   engine:S.engine -> origin:S.origin -> transcript:string ->
+  ?project:string option ->
   ?limits:limits -> S.event Seq.t -> Store_sig.turn_doc list

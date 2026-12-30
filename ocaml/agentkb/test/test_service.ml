@@ -37,6 +37,29 @@ let commit root msg =
 
 let cfg = Config.default ()
 
+let empty_mem_cfg () : Memory_source.config =
+  {
+    Memory_source.env =
+      {
+        Harness_sig.home = "/nonexistent-home";
+        dsh_home = "/nonexistent-dsh";
+        codex_home = "/nonexistent-codex";
+        pi_home = "/nonexistent-pi";
+        omp_home = "/nonexistent-omp";
+        extra_roots = [];
+      };
+    harnesses = [];
+    since = 0.;
+    max_files = 10;
+    limits = Reducer.default_limits;
+    automated_roots = [];
+    sessions_base = "sessions";
+    sessions_owner = Some "human:alice";
+    now = 1000.;
+  }
+
+
+
 let admin_token () : Store_sig.token =
   {
     token_id = "tok-admin";
@@ -126,7 +149,7 @@ let () =
               let _ = register_demo root svc in
               let j = ok_json (Service.Fake.sync_library svc ~token:(admin_token ()) ~kb:"demo" ~force:true) in
               check bool "synced" true (jbool "synced" j);
-              let r = ok_json (Service.Fake.search_one svc ~token:(reader_token ()) ~kb:"demo" ~query:"compilers" ~limit:10) in
+              let r = ok_json (Service.Fake.search_one svc ~token:(reader_token ()) ~kb:"demo" ~query:"compilers" ~limit:10 ()) in
               check int "one hit" 1 (List.length (jlist "results" r));
               let hit = List.hd (jlist "results" r) in
               check string "hit path" "a.md" (jstr "path" hit);
@@ -245,9 +268,9 @@ let () =
               let _ = register_demo root svc in
               ignore (ok_json (Service.Fake.sync_library svc ~token:(admin_token ()) ~kb:"demo" ~force:true));
               expect_err (Err.code_name (Err.Capability_required "read"))
-                (Service.Fake.search_one svc ~token:(reader_token ~caps:[] ()) ~kb:"demo" ~query:"alpha" ~limit:5);
+                (Service.Fake.search_one svc ~token:(reader_token ~caps:[] ()) ~kb:"demo" ~query:"alpha" ~limit:5 ());
               expect_err (Err.code_name Err.Memory_not_permitted)
-                (Service.Fake.search_one svc ~token:(reader_token ()) ~kb:"demo-sessions" ~query:"alpha" ~limit:5) );
+                (Service.Fake.search_one svc ~token:(reader_token ()) ~kb:"demo-sessions" ~query:"alpha" ~limit:5 ()) );
           (
             "project scope filters tokens", `Quick, fun () ->
               let root = git_root () in
@@ -257,12 +280,58 @@ let () =
               let _ = register_demo root svc in
               ignore (ok_json (Service.Fake.sync_library svc ~token:(admin_token ()) ~kb:"demo" ~force:true));
               let t = reader_token ~scope:(Some [ "other" ]) () in
-              let j = ok_json (Service.Fake.search_all svc ~token:t ~query:"alpha" ~limit:10 ~per_kb_limit:5 ~boundary_type:None ~source_mode:None) in
+              let j = ok_json (Service.Fake.search_all svc ~token:t ~query:"alpha" ~limit:10 ~per_kb_limit:5 ~boundary_type:None ~source_mode:None ()) in
               check int "no group for out-of-scope base" 0 (List.length (jlist "groups" j));
               check bool "partial failure reported" true (jlist "partialFailures" j <> []) );
         ] );
       ( "memory",
         [
+          (
+            "memory sync creates the central sessions base", `Quick, fun () ->
+              let store, svc = setup_store () in
+              let _ = ok_json (Service.Fake.memory_sync svc ~config:(empty_mem_cfg ()) ()) in
+              let b = ok_json (Store_fake.get_base store "sessions") in
+              check string "base name" "sessions" b.Store_sig.name;
+              check bool "no project" true (b.Store_sig.project_id = None);
+              check bool "owner set" true (b.Store_sig.owner_principal <> None) );
+          (
+            "memory sync puts unmapped sessions in the central base with project null", `Quick, fun () ->
+              (* a fake harness whose only source has a cwd under no registered project *)
+              let store, svc = setup_store () in
+              let _ = ok_json (Service.Fake.memory_sync svc ~config:(empty_mem_cfg ()) ()) in
+              let b = ok_json (Store_fake.get_base store "sessions") in
+              let gen = Option.value b.Store_sig.active_generation ~default:1 in
+              (* simulate what the indexer writes: a turn with project null *)
+              let content = "## Request\n\nhello\n\n## Response\n\nworld\n" in
+              ignore (Store_fake.upsert_turn store ~base_id:b.id ~generation:gen
+                        { path = "threads/t-unmapped/turn-1"; title = "hello"; content;
+                          content_hash = Content_address.digest_bytes content;
+                          metadata = `Assoc [ ("project", `Null); ("engine", `String "dsh"); ("origin", `String "interactive") ] });
+              let tok = { (reader_token ~caps:[ Store_sig.Read; Store_sig.Memory ] ()) with principal_id = "human:alice"; memory_owner = Some "human:alice" } in
+              let _ = ok_json (Service.Fake.memory_sync svc ~config:(empty_mem_cfg ()) ()) in
+              let r = ok_json (Service.Fake.search_one svc ~token:tok ~kb:"sessions" ~query:"hello" ~limit:5 ()) in
+              check int "one hit" 1 (List.length (jlist "results" r));
+              let r2 = ok_json (Service.Fake.search_one svc ~token:tok ~kb:"sessions" ~query:"hello" ~limit:5
+                                  ~filter:{ f_project = Some "demo"; f_engine = None; f_origin = None } ()) in
+              check int "filter project excludes the null-project turn" 0 (List.length (jlist "results" r2));
+              let r3 = ok_json (Service.Fake.search_one svc ~token:tok ~kb:"sessions" ~query:"hello" ~limit:5
+                                  ~filter:{ f_project = None; f_engine = Some "dsh"; f_origin = None } ()) in
+              check int "filter engine includes it" 1 (List.length (jlist "results" r3)) );
+          (
+            "memory wake falls back to the central sessions base", `Quick, fun () ->
+              let store, svc = setup_store () in
+              let _ = ok_json (Service.Fake.memory_sync svc ~config:(empty_mem_cfg ()) ()) in
+              let b = ok_json (Store_fake.get_base store "sessions") in
+              let gen = Option.value b.Store_sig.active_generation ~default:1 in
+              let content = "## Request\n\ncentral question\n\n## Response\n\nanswer\n" in
+              ignore (Store_fake.upsert_turn store ~base_id:b.id ~generation:gen
+                        { path = "threads/t1/turn-1"; title = "central question"; content;
+                          content_hash = Content_address.digest_bytes content;
+                          metadata = `Assoc [ ("project", `Null) ] });
+              let tok = { (reader_token ~caps:[ Store_sig.Read; Store_sig.Memory ] ()) with principal_id = "human:alice"; memory_owner = Some "human:alice" } in
+              let wake = ok_json (Service.Fake.memory_wake svc ~token:tok ~project:None ~cwd:(Some "/tmp/not-a-project") ~max_lines:(Some 5) ~max_bytes:None ~verbatim_lines:None) in
+              check string "central base" "sessions" (jstr "base" wake);
+              check int "one turn" 1 (jint "returned" wake) );
           (
             "memory base excluded from search_all unless asked and capability held", `Quick, fun () ->
               let root = git_root () in
@@ -277,10 +346,10 @@ let () =
               ignore (Store_fake.upsert_turn store ~base_id:mem.id ~generation:1
                         { path = "threads/t1/turn-1"; title = "Alpha turn"; content = "alpha library question"; content_hash = Content_address.digest_bytes "alpha library question"; metadata = `Assoc [] });
               let _ = base_id in
-              let j = ok_json (Service.Fake.search_all svc ~token:(reader_token ~caps:[ Store_sig.Read ] ()) ~query:"alpha" ~limit:10 ~per_kb_limit:5 ~boundary_type:None ~source_mode:None) in
+              let j = ok_json (Service.Fake.search_all svc ~token:(reader_token ~caps:[ Store_sig.Read ] ()) ~query:"alpha" ~limit:10 ~per_kb_limit:5 ~boundary_type:None ~source_mode:None ()) in
               check int "no memory groups by default" 0 (List.length (jlist "groups" j));
               let owner_tok = { (reader_token ~caps:[ Store_sig.Read; Store_sig.Memory ] ()) with principal_id = "human:alice"; memory_owner = Some "human:alice" } in
-              let j2 = ok_json (Service.Fake.search_all svc ~token:owner_tok ~query:"alpha" ~limit:10 ~per_kb_limit:5 ~boundary_type:(Some "personal") ~source_mode:None) in
+              let j2 = ok_json (Service.Fake.search_all svc ~token:owner_tok ~query:"alpha" ~limit:10 ~per_kb_limit:5 ~boundary_type:(Some "personal") ~source_mode:None ()) in
               check int "memory group when asked" 1 (List.length (jlist "groups" j2)) );
           (
             "memory wake returns a bounded deterministic cover", `Quick, fun () ->
@@ -351,7 +420,7 @@ let () =
               check bool "has active gen 2" true (List.exists (fun s -> s = Store_sig.Active) statuses);
               let b = ok_json (Store_fake.get_base_by_id store base_id) in
               check (option int) "active pointer" (Some 2) b.active_generation;
-              let s = ok_json (Service.Fake.search_one svc ~token:(reader_token ()) ~kb:"demo" ~query:"alpha" ~limit:5) in
+              let s = ok_json (Service.Fake.search_one svc ~token:(reader_token ()) ~kb:"demo" ~query:"alpha" ~limit:5 ()) in
               check bool "search works after rebuild" true (List.length (jlist "results" s) > 0) );
           (
             "graph and links work after rebuild", `Quick, fun () ->

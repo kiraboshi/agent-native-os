@@ -43,11 +43,13 @@ module Api = struct
       (Yojson.Safe.t, Err.t) result;
     search :
       ctx:ctx -> kb:string -> q:string -> limit:int option ->
+      project:string option -> engine:string option -> origin:string option ->
       (Yojson.Safe.t, Err.t) result;
     search_all :
       ctx:ctx -> q:string -> limit:int option ->
       per_kb_limit:int option -> boundary_type:string option ->
-      source_mode:string option -> (Yojson.Safe.t, Err.t) result;
+      source_mode:string option -> project:string option -> engine:string option ->
+      origin:string option -> (Yojson.Safe.t, Err.t) result;
     discovery :
       ctx:ctx -> kb:string -> refresh:bool -> reindex:bool ->
       (Yojson.Safe.t, Err.t) result;
@@ -448,13 +450,22 @@ let route_authed (meta : meta) ~(principal : ctx) ~meth ~path ~query ~body :
           | [ kb; "search" ] when meth = `GET ->
               let kb = Uri.pct_decode kb in
               with_query "knowledge_search"
-                [ Val.string ~required:true "q"; Val.int ~min:1 ~max:100 "limit" ]
+                [
+                  Val.string ~required:true "q";
+                  Val.int ~min:1 ~max:100 "limit";
+                  Val.string "project";
+                  Val.string "engine";
+                  Val.string "origin";
+                ]
                 (fun args ->
                   match req_str "knowledge_search" "q" args with
                   | Error e -> Error e
                   | Ok q ->
                       api.search ~ctx:principal ~kb ~q
-                        ~limit:(opt_int "limit" args))
+                        ~limit:(opt_int "limit" args)
+                        ~project:(opt_str "project" args)
+                        ~engine:(opt_str "engine" args)
+                        ~origin:(opt_str "origin" args))
           | [ kb; "discovery" ] when meth = `GET ->
               let kb = Uri.pct_decode kb in
               with_query "knowledge_discovery"
@@ -560,6 +571,9 @@ let route_authed (meta : meta) ~(principal : ctx) ~meth ~path ~query ~body :
                   Val.int ~min:1 ~max:50 "perKbLimit";
                   Val.string "boundaryType";
                   Val.string "sourceMode";
+                  Val.string "project";
+                  Val.string "engine";
+                  Val.string "origin";
                 ]
                 (fun args ->
                   match req_str "knowledge_search_all" "q" args with
@@ -569,7 +583,10 @@ let route_authed (meta : meta) ~(principal : ctx) ~meth ~path ~query ~body :
                         ~limit:(opt_int "limit" args)
                         ~per_kb_limit:(opt_int "perKbLimit" args)
                         ~boundary_type:(opt_str "boundaryType" args)
-                        ~source_mode:(opt_str "sourceMode" args))
+                        ~source_mode:(opt_str "sourceMode" args)
+                        ~project:(opt_str "project" args)
+                        ~engine:(opt_str "engine" args)
+                        ~origin:(opt_str "origin" args))
           | `GET, "/kb/v1/discovery" ->
               with_query "knowledge_discovery_all"
                 [ Val.string "boundaryType"; Val.string "sourceMode"; Val.bool "refresh" ]

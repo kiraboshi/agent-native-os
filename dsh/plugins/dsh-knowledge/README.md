@@ -58,7 +58,7 @@ context compaction:
 
 ## Memory gating
 
-Memory calls — a base named `<project>-sessions`, a `thread:` / memory URI
+Memory calls — the central `sessions` base, a `thread:` / memory URI
 ref, `boundaryType: "personal"`, `sourceMode: "session"`, or discovery
 `refresh`/`reindex` (writes, admin) — are refused unless `memory.enabled` is
 true **and** the memory token env var (`memory.tokenEnv`, default

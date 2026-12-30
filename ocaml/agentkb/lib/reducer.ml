@@ -163,7 +163,7 @@ type turn = {
 let json_opt = function None -> `Null | Some s -> `String s
 
 (** The stored document: [## Request\n\n…\n\n## Response\n\n…\n]. *)
-let turn_doc ~(transcript : string) (t : turn) : Store_sig.turn_doc =
+let turn_doc ?(project : string option = None) ~(transcript : string) (t : turn) : Store_sig.turn_doc =
   let content = "## Request\n\n" ^ t.request ^ "\n\n## Response\n\n" ^ t.response ^ "\n" in
   (* search_doc.content_hash is the bare hex digest (K17: the address is
      "sha256:<hex>" built by Content_address.address_of_hash from this hex). *)
@@ -178,6 +178,7 @@ let turn_doc ~(transcript : string) (t : turn) : Store_sig.turn_doc =
         ("model", json_opt t.model);
         ("provider", json_opt t.provider);
         ("cwd", json_opt t.cwd);
+        ("project", json_opt project);
         ("startedAt", json_opt t.started_at);
         ("completedAt", json_opt t.completed_at);
         ("redactions", `Assoc (List.map (fun (k, n) -> (k, `Int n)) t.redactions));
@@ -353,5 +354,6 @@ let reduce ~(engine : S.engine) ~(origin : S.origin) ~(transcript : string)
 
 (** Turn docs for one thread (paths [threads/<threadId>/turn-<n>]). *)
 let turn_docs ~(engine : S.engine) ~(origin : S.origin) ~(transcript : string)
+    ?(project : string option = None)
     ?(limits : limits = default_limits) (events : S.event Seq.t) : Store_sig.turn_doc list =
-  List.map (turn_doc ~transcript) (reduce ~engine ~origin ~transcript ~limits events)
+  List.map (turn_doc ~project ~transcript) (reduce ~engine ~origin ~transcript ~limits events)

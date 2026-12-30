@@ -79,8 +79,8 @@ let fake_api () : Http.Api.t =
         ignore max_bytes;
         Ok (`Assoc [ ("ref", `String ref_); ("content", `String "x") ]));
     search =
-      (fun ~ctx:_ ~kb ~q ~limit ->
-        ignore (kb, limit);
+      (fun ~ctx:_ ~kb ~q ~limit ~project ~engine ~origin ->
+        ignore (kb, limit, project, engine, origin);
         if q = "" then Error (Err.make Err.Missing_required "knowledge_search requires \"q\"")
         else
           Ok
@@ -92,8 +92,8 @@ let fake_api () : Http.Api.t =
                  ("results", `List []);
                ]));
     search_all =
-      (fun ~ctx:_ ~q ~limit ~per_kb_limit ~boundary_type ~source_mode ->
-        ignore (q, limit, per_kb_limit, boundary_type, source_mode);
+      (fun ~ctx:_ ~q ~limit ~per_kb_limit ~boundary_type ~source_mode ~project ~engine ~origin ->
+        ignore (q, limit, per_kb_limit, boundary_type, source_mode, project, engine, origin);
         Ok (`Assoc [ ("query", `String q); ("searched", `Int 0); ("total", `Int 0); ("groups", `List []) ]));
     discovery = (fun ~ctx:_ ~kb ~refresh ~reindex -> ignore (kb, refresh, reindex); Ok (`Assoc []));
     discovery_all = (fun ~ctx:_ ~boundary_type ~source_mode ~refresh -> ignore (boundary_type, source_mode, refresh); Ok (`Assoc []));

@@ -9,7 +9,7 @@ The agentos knowledge service holds two kinds of base:
 
 - **Library** (`<project>`): curated docs of a Git repository — plans,
   decisions, evaluations, docs. Shared, authoritative within its scope.
-- **Memory** (`<project>-sessions`): what was said in past sessions of the
+- **Memory** (`sessions`, the central base; project/engine/origin are filter dimensions): what was said in past sessions of the
   project. Personal, provisional, never authority.
 
 References: `agentos://knowledge/<kb>/pages/<path>[~sha256:<hex>][#anchor]`,
