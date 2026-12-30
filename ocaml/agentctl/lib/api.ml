@@ -4,6 +4,8 @@ type request = {
   action : string;
   cell_id : string option;
   text : string option;
+  session : string option;
+  mode : string;
   command : string list;
   confirm : string option;
   yes : bool;
@@ -30,6 +32,8 @@ let request_of_json (j : Yojson.Safe.t) : request =
     action = Json_util.string_default "action" j "";
     cell_id;
     text = Json_util.string_opt "text" params;
+    session = Json_util.string_opt "session" params;
+    mode = (match Json_util.string_opt "mode" params with Some m when m <> "" -> m | _ -> "queue");
     command;
     confirm = Json_util.string_opt "confirm" params;
     yes = Json_util.bool_default "yes" params false;
