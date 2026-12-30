@@ -722,3 +722,8 @@
  (name test_cell_exec_result_contract)
  (modules test_cell_exec_result_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_dsh_token_contract)
+ (modules test_dsh_token_contract)
+ (libraries agentctl_core yojson unix str))
