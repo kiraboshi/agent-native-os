@@ -302,3 +302,8 @@
  (name test_cell_lifecycle_commands)
  (modules test_cell_lifecycle_commands)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_status_contract)
+ (modules test_cell_status_contract)
+ (libraries agentctl_core yojson unix))
