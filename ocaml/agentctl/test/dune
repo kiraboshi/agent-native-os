@@ -975,3 +975,9 @@
  (name test_service_account_preflight)
  (modules test_service_account_preflight)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_create_service)
+ (modules test_session_create_service)
+ (libraries agentctl_core yojson unix str))
