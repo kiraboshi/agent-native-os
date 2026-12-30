@@ -3,5 +3,4 @@
 - insert:
     - id: tool-cell
       name: '@local/dsh-cell-agentctl'
-      config:
-        agentctl: agentctl
+      config: {}
