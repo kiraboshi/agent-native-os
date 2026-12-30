@@ -4,6 +4,17 @@ let check_mode ~check ~uninstall ~apply = check || uninstall || apply
 let effective_check ~check ~uninstall ~apply = if check then true else if uninstall || apply then false else true
 let script_missing_error ~script = Json_util.error "provision_failed" ("provision script missing: " ^ script)
 let check_response ~cell_id ~check ~rc ~stdout ~stderr = `Assoc [ ("cell", `String cell_id); ("check", `Bool check); ("rc", `Int rc); ("stdout", `String stdout); ("stderr", `String stderr) ]
+let check_response_with_access ~cell_id ~check ~rc ~stdout ~stderr ~access_fields =
+  let base =
+    [
+      ("cell", `String cell_id);
+      ("check", `Bool check);
+      ("rc", `Int rc);
+      ("stdout", `String stdout);
+      ("stderr", `String stderr);
+    ]
+  in
+  `Assoc (base @ access_fields)
 let apply_response ~cell_id ~applied ~rc ~stdout ~stderr = `Assoc [ ("cell", `String cell_id); ("applied", `Bool applied); ("rc", `Int rc); ("stdout", `String stdout); ("stderr", `String stderr) ]
 let check_flag = "--check"
 let apply_flag = "--apply"
