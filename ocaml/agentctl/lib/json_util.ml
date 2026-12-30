@@ -50,3 +50,13 @@ let rec canonical_json (j : Yojson.Safe.t) : string =
   | `Float f -> Yojson.Safe.to_string (`Float f)
   | `Bool b -> if b then "true" else "false"
   | `Null -> "null"
+
+let sorted_json (j : Yojson.Safe.t) : string =
+  let rec go = function
+    | `Assoc fields ->
+        let fields = List.sort (fun (a, _) (b, _) -> String.compare a b) fields in
+        "{" ^ String.concat ", " (List.map (fun (k, v) -> Yojson.Safe.to_string (`String k) ^ ": " ^ go v) fields) ^ "}"
+    | `List xs -> "[" ^ String.concat ", " (List.map go xs) ^ "]"
+    | other -> Yojson.Safe.to_string other
+  in
+  go j
