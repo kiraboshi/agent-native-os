@@ -429,3 +429,20 @@ Still open (tracked here):
   VM over SSH and skips when no VM is reachable.
   `scripts/test-shared-vhost-vm.sh` starts the VM if needed, runs all three
   classes, and stops it again (`--keep-running` to leave it up).
+
+Closed in this cycle (VM-verified as root; host unprivileged keeps the
+loopback-only netns):
+
+- **Egress allowlist is now used by the cell process** — when root
+  provisioning applied a cell's `network.egress` allowlist
+  (`egress_state == "applied"`) and the named netns `cell-<id>` exists, the
+  controller no longer wraps the cell in bwrap `--unshare-net`; it enters the
+  named netns (`nsenter --net=/run/netns/cell-<id>`) instead, so the veth to
+  `agentctl-cells0` and the per-cell nftables output allowlist actually apply
+  to the supervisor and every cell service (DSH, quota proxy). Without a
+  provisioned allowlist (tier-1, unprivileged) the cell keeps bwrap's private
+  loopback-only netns. Verified on the VM: the supervisor's netns inode
+  equals `/run/netns/cell-<id>`, `nft list table inet agentctl-cell-<id>`
+  shows `policy drop` + the allowlisted rule, 443 to 1.1.1.1 connects and 80
+  times out. Note: the allowlist has no resolver by default (spec §3), so an
+  LLM upstream must be allowlisted by IP (or add `udp 53` to a resolver).

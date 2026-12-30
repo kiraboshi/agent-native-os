@@ -1127,6 +1127,35 @@ def _setpriv_args(uid: int, gid: int) -> list[str]:
     ]
 
 
+def _cell_netns_path(cell: dict[str, Any]) -> Path:
+    """The root-provisioned named netns for the cell (provision-cell.sh)."""
+    return Path("/run/netns") / f"cell-{cell['id']}"
+
+
+def _egress_netns_ready(cell: dict[str, Any]) -> bool:
+    """True when the cell has an allowlisted egress path to join.
+
+    `network.egress` entries are materialised by the root-owned
+    provision-cell.sh (veth to bridge agentctl-cells0 + per-cell nftables
+    output allowlist inside the named netns cell-<id>).  The cell process
+    only uses that netns when the allowlist was actually applied AND the
+    named netns exists.  Without root (the tier-1 default) there is no
+    named netns: the cell keeps bwrap's private loopback-only netns.
+    """
+    net = cell.get("network") or {}
+    if not net.get("egress"):
+        return False
+    if net.get("egress_state") != "applied":
+        return False
+    return _cell_netns_path(cell).exists()
+
+
+def _netns_enter_argv(cell: dict[str, Any], argv: list[str]) -> list[str]:
+    """Run argv inside the cell's root-provisioned named netns."""
+    nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+    return [nsenter, f"--net={_cell_netns_path(cell)}", "--", *argv]
+
+
 def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
     """bubblewrap arguments for a cell process: private mount, pid, ipc, uts
     and network namespaces.
@@ -1149,8 +1178,12 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
     # NOTE: no --die-with-parent: the supervisor must outlive the short-lived
     # agentctl invocation that started it (it is stopped explicitly via its
     # pidfile / `cell stop` / `cell destroy`).
-    args = ["--unshare-pid", "--unshare-ipc", "--unshare-uts",
-            "--unshare-net", "--new-session"]
+    # With a provisioned egress allowlist the process joins the named netns
+    # cell-<id> (veth + nft allowlist) instead of a fresh loopback-only one.
+    args = ["--unshare-pid", "--unshare-ipc", "--unshare-uts"]
+    if not _egress_netns_ready(cell):
+        args.append("--unshare-net")
+    args.append("--new-session")
     if unprivileged:
         args.insert(0, "--unshare-user")
     args += ["--ro-bind", "/", "/"]
@@ -1255,7 +1288,10 @@ def _wrap_cell_argv(cell: dict[str, Any], argv: list[str],
     args = _bwrap_isolation_args(cell)
     if seccomp_fd is not None:
         args += ["--seccomp", str(seccomp_fd)]
-    return [bwrap, *args, "--", *inner]
+    wrapped = [bwrap, *args, "--", *inner]
+    if _egress_netns_ready(cell):
+        return _netns_enter_argv(cell, wrapped)
+    return wrapped
 
 
 def _isolation_active_ports(cell: dict[str, Any]) -> bool:

@@ -95,6 +95,39 @@ class IsolationArgvTests(unittest.TestCase):
         sep = wrapped2.index("--")
         self.assertIn("setpriv", wrapped2[sep:])
 
+    def test_egress_netns_joins_provisioned_netns(self):
+        # A cell whose allowlist was applied by root provisioning joins the
+        # named netns cell-<id> instead of bwrap's private --unshare-net.
+        ns = self.tmp / "netns"
+        ns.mkdir(exist_ok=True)
+        cell = {**self.cell_obj, "network": {
+            "policy": "loopback-only",
+            "egress": ["1.1.1.1 tcp 443"],
+            "egress_state": "applied"}}
+        real = self.cell._cell_netns_path
+        self.cell._cell_netns_path = lambda c: ns / ("cell-" + c["id"])
+        try:
+            (ns / "cell-c-00000001").write_text("")
+            self.assertTrue(self.cell._egress_netns_ready(cell))
+            a = self.cell._bwrap_isolation_args(cell)
+            self.assertNotIn("--unshare-net", a)
+            wrapped = self.cell._wrap_cell_argv(cell, ["prosody"])
+            self.assertEqual(Path(wrapped[0]).name, "nsenter")
+            self.assertIn(f"--net={ns}/cell-c-00000001", wrapped)
+            # not ready: no entries, not applied, or no netns file
+            for bad in ({**cell, "network": {"policy": "loopback-only"}},
+                        {**cell, "network": {**cell["network"],
+                                             "egress_state": "degraded-no-egress"}},
+                        {**cell, "network": {**cell["network"],
+                                             "egress_state": None}}):
+                self.assertFalse(self.cell._egress_netns_ready(bad))
+            (ns / "cell-c-00000001").unlink()
+            self.assertFalse(self.cell._egress_netns_ready(cell))
+            self.assertIn("--unshare-net",
+                          self.cell._bwrap_isolation_args(cell))
+        finally:
+            self.cell._cell_netns_path = real
+
     def test_policy_none_disables_isolation(self):
         c = {**self.cell_obj, "network": {"policy": "none"}}
         self.assertEqual(self.cell._wrap_cell_argv(c, ["x"]), ["x"])
