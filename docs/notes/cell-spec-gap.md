@@ -446,3 +446,26 @@ loopback-only netns):
   shows `policy drop` + the allowlisted rule, 443 to 1.1.1.1 connects and 80
   times out. Note: the allowlist has no resolver by default (spec §3), so an
   LLM upstream must be allowlisted by IP (or add `udp 53` to a resolver).
+
+Closed in this cycle (cells use the shared in-house llmproxy gateway):
+
+- **Shared llmproxy gateway mode for cells** — when the controller has
+  `AGENTCTL_LLMPROXY_URL` (e.g. `http://10.200.0.1:18080`, the cell bridge
+  address) and `AGENTCTL_LLMPROXY_STATE` (the gateway's state dir) set, a
+  cell no longer runs its own per-cell quota proxy: `quota_setup` issues a
+  per-cell key on the shared gateway (`principal cell-<id>`, the cell's
+  `tokens_per_hour`), the cell profile's provider `baseURL` is rewritten to
+  `<gateway>/p/<provider>` with `apiKeyEnv: CELL_QUOTA_KEY` (the key is
+  written to `dsh-home/quota-key.txt` 0600 and injected into the cell DSH
+  env), `quota_proxy_start` is skipped, and the gateway host:port is added
+  to the cell's `network.egress` allowlist.  The rewrite is re-applied after
+  `dsh init` renders the profile (the template carries the direct provider
+  URL, which `dsh init` would otherwise restore).
+  `llmproxy serve --host` now actually binds the given IPv4 address and
+  accepts a comma-separated list (`--host 127.0.0.1,10.200.0.1`), so one
+  gateway serves host DSH on loopback and cells on the `agentctl-cells0`
+  bridge.  Unset -> the spec §7 per-cell proxy as before.
+  VM-verified: a cell with `egress = ["10.200.0.1 tcp 18080"]` reaches the
+  gateway `/health` through its veth, a per-cell key is issued on the shared
+  state, and the rendered profile shows
+  `baseURL: http://10.200.0.1:18080/p/trymorse` + `apiKeyEnv: CELL_QUOTA_KEY`.

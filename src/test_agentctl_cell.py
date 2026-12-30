@@ -1533,6 +1533,89 @@ class DshControlClientTests(CliLifecycleTests):
         self.assertIn("prompt_missing", r.stdout + r.stderr)
 
 
+class SharedGatewayModeTests(unittest.TestCase):
+    """Cells route LLM traffic through the shared llmproxy gateway.
+
+    With AGENTCTL_LLMPROXY_URL set the cell's profile points at
+    <gateway>/p/<provider>, the per-cell gateway key is issued on the shared
+    gateway state, the per-cell proxy is skipped, and the cell's egress
+    allowlist gets the gateway host:port.
+    """
+
+    def setUp(self):
+        self.ac = load_agentctl()
+        self.cell = load_cell()
+        self.tmp = Path(tempfile.mkdtemp(prefix="gwtest-"))
+        self.ac.configure_host(root_arg=str(self.tmp), host_id=None)
+        self.cell.G = {**self.ac.__dict__, "_CHECKOUT": ROOT}
+        cdir = self.tmp / "cells" / "c-00000002"
+        (cdir / "dsh-home" / "profiles" / "cell").mkdir(parents=True)
+        (cdir / "dsh-home" / "profiles" / "cell" / "cordis.patch.yml").write_text(
+            "providers:\n  trymorse:\n    baseURL: https://inference.trymorse.ai/v1\n"
+            "    apiKeyEnv: TRYMORSE_API_KEY\n")
+        self.cdir = cdir
+        self.cell_obj = {
+            "id": "c-00000002", "tier": "same-uid", "uid": os.geteuid(),
+            "gid": os.getegid(), "quota": {"tokens_per_hour": 500, "port": 19331},
+            "dsh": {"profile": "cell"},
+            "network": {"policy": "loopback-only", "egress": []},
+        }
+        self.gwstate = self.tmp / "gwstate"
+        self.gwstate.mkdir()
+
+    def tearDown(self):
+        os.environ.pop("AGENTCTL_LLMPROXY_URL", None)
+        os.environ.pop("AGENTCTL_LLMPROXY_STATE", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_gateway_url_and_egress_entry(self):
+        self.assertIsNone(self.cell._llmproxy_gateway_url())
+        os.environ["AGENTCTL_LLMPROXY_URL"] = "http://10.200.0.1:18080/"
+        self.assertEqual(self.cell._llmproxy_gateway_url(),
+                         "http://10.200.0.1:18080")
+        self.assertTrue(self.cell._ensure_gateway_egress(self.cell_obj))
+        self.assertIn("10.200.0.1 tcp 18080",
+                      self.cell_obj["network"]["egress"])
+        # idempotent
+        self.assertFalse(self.cell._ensure_gateway_egress(self.cell_obj))
+
+    def test_profile_points_at_gateway_and_proxy_skipped(self):
+        os.environ["AGENTCTL_LLMPROXY_URL"] = "http://10.200.0.1:18080"
+        os.environ["AGENTCTL_LLMPROXY_STATE"] = str(self.gwstate)
+        # a stub llmproxy CLI on PATH answers `key issue`
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "llmproxy"
+        stub.write_text(
+            "#!/bin/sh\n"
+            "echo '{\"id\": \"k-test\", \"key\": \"sk-cell-test\"}'\n")
+        stub.chmod(0o755)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{bin_dir}:{old_path}"
+        self.cell.G["_quota_proxy_bin"] = lambda isolated=False: [str(stub)]
+        try:
+            q = self.cell.quota_setup(self.cell_obj)
+            self.assertEqual(q.get("mode"), "shared-gateway")
+            self.assertTrue(q.get("has_key"), q)
+            self.cell._rewrite_profile_for_quota(
+                self.cell_obj, "sk-cell-test", 19331)
+            text = (self.cdir / "dsh-home" / "profiles" / "cell" /
+                    "cordis.patch.yml").read_text()
+            self.assertIn("baseURL: http://10.200.0.1:18080/p/trymorse", text)
+            self.assertIn("apiKeyEnv: CELL_QUOTA_KEY", text)
+            self.assertNotIn("inference.trymorse.ai", text)
+            st = self.cell.quota_proxy_start(self.cell_obj)
+            self.assertEqual(st.get("skipped"), "shared-gateway")
+        finally:
+            os.environ["PATH"] = old_path
+
+    def test_missing_gateway_state_reports_error(self):
+        os.environ["AGENTCTL_LLMPROXY_URL"] = "http://10.200.0.1:18080"
+        q = self.cell.quota_setup(self.cell_obj)
+        self.assertEqual(q.get("mode"), "shared-gateway")
+        self.assertIn("AGENTCTL_LLMPROXY_STATE", q.get("error", ""))
+
+
 class CellApiTests(unittest.TestCase):
     """The direct (in-process) cell API used by the DSH cell tool."""
 

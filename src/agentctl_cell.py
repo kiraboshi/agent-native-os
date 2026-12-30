@@ -2294,6 +2294,15 @@ def dsh_init(args) -> int:
 
     cell["dsh"]["profile_digest"] = digest
     _write_cell(cid, cell)
+    # Re-apply the quota rewrite after rendering: the template carries the
+    # direct provider baseURL/apiKeyEnv, and the proxy/gateway rewrite must
+    # win (a re-render from `dsh init` would otherwise clobber it).
+    try:
+        key_file = cdir / "dsh-home" / "quota-key.txt"
+        key = key_file.read_text().strip() if key_file.exists() else None
+        _rewrite_profile_for_quota(cell, key, cell["quota"]["port"])
+    except Exception:
+        pass
     _audit(cid, "dsh.profile.init", {"profile": cell["dsh"]["profile"],
                                          "digest": digest})
     out = {"ok": True, "profile_dir": str(prof_dir), "digest": digest}
@@ -2524,9 +2533,12 @@ def cell_bootstrap(args) -> int:
     if want("quota"):
         cell = _read_cell(cid)
         qs = quota_proxy_start(cell)
-        if not qs.get("started") and not qs.get("already_running"):
+        if qs.get("skipped") == "shared-gateway":
+            ok("quota_gateway", {"gateway": qs.get("gateway")})
+        elif not qs.get("started") and not qs.get("already_running"):
             return fail("quota", qs.get("error", "quota proxy did not start"))
-        ok("quota_proxy", {"port": cell["quota"]["port"]})
+        else:
+            ok("quota_proxy", {"port": cell["quota"]["port"]})
     # 3. seed task (root agent must post cell.online within 60 s)
     if want("seed"):
         cell = _read_cell(cid)
@@ -3430,6 +3442,60 @@ def _quota_proxy_health(cell: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
+def _quota_provider(cell: dict[str, Any]) -> str:
+    """Upstream provider name used for the cell's LLM traffic."""
+    return str((cell.get("quota") or {}).get("provider") or "trymorse")
+
+
+def _llmproxy_gateway_url() -> str | None:
+    """The shared llmproxy gateway base URL, when one is configured.
+
+    `AGENTCTL_LLMPROXY_URL` (e.g. http://10.200.0.1:18080) switches cells
+    from a per-cell quota proxy to the shared in-house llmproxy gateway: the
+    cell's DSH profile points at `<gateway>/p/<provider>` with a per-cell
+    gateway key (`principal cell-<id>`), and the gateway's own ledger meters
+    the cell's tokens.  Unset -> per-cell proxy (spec §7 default).
+    """
+    url = (os.environ.get("AGENTCTL_LLMPROXY_URL") or "").strip().rstrip("/")
+    return url or None
+
+
+def _llmproxy_gateway_state() -> Path | None:
+    """State dir of the shared gateway (for issuing per-cell keys)."""
+    st = (os.environ.get("AGENTCTL_LLMPROXY_STATE") or "").strip()
+    if not st:
+        return None
+    p = Path(st)
+    return p if p.is_dir() else None
+
+
+def _gateway_host_port(url: str) -> tuple[str, int]:
+    """host, port of an http://host:port URL (default port 80)."""
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    return (u.hostname or "127.0.0.1"), (u.port or 80)
+
+
+def _ensure_gateway_egress(cell: dict[str, Any]) -> bool:
+    """Add the shared gateway's host:port to the cell's egress allowlist.
+
+    The cell reaches the gateway through the egress veth (bridge gateway
+    address); the allowlist must name it.  Returns True when an entry was
+    added (the caller re-writes cell.json).
+    """
+    url = _llmproxy_gateway_url()
+    if not url:
+        return False
+    host, port = _gateway_host_port(url)
+    entry = f"{host} tcp {port}"
+    net = cell.setdefault("network", {})
+    eg = net.setdefault("egress", [])
+    if entry in eg:
+        return False
+    eg.append(entry)
+    return True
+
+
 def quota_setup(cell: dict[str, Any], *, provider: str = "trymorse",
                 base_url: str = "https://inference.trymorse.ai/v1",
                 api_key_env: str = "TRYMORSE_API_KEY") -> dict[str, Any]:
@@ -3443,6 +3509,9 @@ def quota_setup(cell: dict[str, Any], *, provider: str = "trymorse",
     """
     cid = cell["id"]
     cdir = _cell_dir(cid)
+    gw = _llmproxy_gateway_url()
+    if gw:
+        return _quota_setup_gateway(cell, gw, provider)
     state = _quota_state_dir(cdir)
     out: dict[str, Any] = {"state": str(state)}
     real = _read_credential(api_key_env)
@@ -3502,6 +3571,9 @@ def quota_proxy_start(cell: dict[str, Any]) -> dict[str, Any]:
     """
     cid = cell["id"]
     cdir = _cell_dir(cid)
+    if _llmproxy_gateway_url():
+        return {"started": False, "skipped": "shared-gateway",
+                "gateway": _llmproxy_gateway_url()}
     state = _quota_state_dir(cdir)
     port = cell["quota"]["port"]
     iso = _isolation_active(cell)
@@ -3552,6 +3624,52 @@ def quota_proxy_stop(cell: dict[str, Any]) -> bool:
     return stopped
 
 
+def _quota_setup_gateway(cell: dict[str, Any], gateway: str,
+                         provider: str) -> dict[str, Any]:
+    """Shared llmproxy gateway mode: issue a per-cell gateway key.
+
+    The key is issued on the gateway's state dir (controller-owned, 0600),
+    bound to `principal cell-<id>` with the cell's tokens_per_hour, and kept
+    in the cell's `quota-key.txt` (env CELL_QUOTA_KEY).  No per-cell proxy
+    is started; the cell's profile points at `<gateway>/p/<provider>`.
+    """
+    cid = cell["id"]
+    cdir = _cell_dir(cid)
+    out: dict[str, Any] = {"gateway": gateway, "mode": "shared-gateway"}
+    state = _llmproxy_gateway_state()
+    key_file = cdir / "dsh-home" / "quota-key.txt"
+    if state is None:
+        out["error"] = ("AGENTCTL_LLMPROXY_STATE not set/not a dir; cannot "
+                        "issue a per-cell gateway key")
+        out["has_key"] = key_file.exists()
+        return out
+    key = None
+    if key_file.exists():
+        try:
+            key = key_file.read_text().strip() or None
+        except OSError:
+            key = None
+    if not key:
+        r = _quota_run(None, state, "key", "issue", "--principal",
+                       f"cell-{cid}", "--provider", provider,
+                       "--max-tokens-per-hour",
+                       str(cell["quota"]["tokens_per_hour"]))
+        if r.returncode == 0:
+            try:
+                data = _parse_cli_json(r.stdout)
+                key = data.get("key")
+                key_file.parent.mkdir(parents=True, exist_ok=True)
+                key_file.write_text(key or "")
+                os.chmod(key_file, 0o600)
+                out["key_id"] = data.get("id")
+            except Exception as e:
+                out["key_error"] = str(e)
+        else:
+            out["key_error"] = (r.stderr or r.stdout).strip()[-300:]
+    out["has_key"] = bool(key)
+    return out
+
+
 def _rewrite_profile_for_quota(cell: dict[str, Any], proxy_key: str | None,
                                port: int) -> None:
     """Point the cell profile's provider baseURL at the cell quota proxy and
@@ -3568,8 +3686,14 @@ def _rewrite_profile_for_quota(cell: dict[str, Any], proxy_key: str | None,
     if not patch.exists():
         return
     text = patch.read_text()
-    text = re.sub(r"(baseURL:\s*)\S+", rf"\g<1>http://127.0.0.1:{port}/v1",
-                  text)
+    gw = _llmproxy_gateway_url()
+    if gw:
+        # shared in-house gateway: the /p/<provider> path selects the
+        # upstream (trymorse), the per-cell gateway key authenticates.
+        base = f"{gw}/p/{_quota_provider(cell)}"
+    else:
+        base = f"http://127.0.0.1:{port}/v1"
+    text = re.sub(r"(baseURL:\s*)\S+", lambda m: m.group(1) + base, text)
     text = re.sub(r"(apiKeyEnv:\s*)\S+", r"\1CELL_QUOTA_KEY", text)
     patch.write_text(text)
     if proxy_key:
@@ -3588,6 +3712,9 @@ def cell_start(args) -> int:
     cell = _read_cell(cid)
     if cell["status"] == "QUARANTINED":
         return _err("cell is QUARANTINED; cannot start", "quarantined")
+    if _ensure_gateway_egress(cell):
+        _write_cell(cid, cell)
+        cell = _read_cell(cid)
     q = quota_setup(cell)
     key = None
     kf = _quota_state_dir(_cell_dir(cid)) / "cell-key.json"

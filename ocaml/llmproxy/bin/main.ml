@@ -278,7 +278,6 @@ let ledger_verify store =
 (* ---- serve ------------------------------------------------------------ *)
 
 let serve store host port workers =
-  ignore host;
   let cfg_store = Store.create store in
   let meter = Meter.create cfg_store in
   let run () =

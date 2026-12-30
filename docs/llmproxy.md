@@ -116,7 +116,7 @@ is discarded with a single retry on a fresh connection.
 ## CLI
 
 ```
-llmproxy [--state DIR] serve [--host 127.0.0.1] [--port 18080] [--workers N]
+llmproxy [--state DIR] serve [--host 127.0.0.1[,ADDR…]] [--port 18080] [--workers N]
 llmproxy [--state DIR] provider add NAME --base-url URL (--api-key-env E | --api-key-file F)
         [--models-url URL] [--discover] [--force]
 llmproxy [--state DIR] provider list|show|remove|refresh NAME
@@ -132,6 +132,10 @@ llmproxy [--state DIR] doctor
 
 State dir default: `$LLMPROXY_STATE` or `/var/lib/agent-native-os/llmproxy`
 (controller-owned, 0700).
+
+`--host` takes a comma-separated list of IPv4 addresses; the gateway binds
+every one (e.g. `--host 127.0.0.1,10.200.0.1` to serve host DSH on loopback
+and agentctl cells on the `agentctl-cells0` bridge).
 
 ## Reuse
 

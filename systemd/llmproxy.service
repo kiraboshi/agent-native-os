@@ -7,6 +7,9 @@ Type=simple
 # The nix-built binary (packages.x86_64-linux.llmproxy), published by
 # provision-service-account.sh as $STAGE_DIR/llmproxy. install_unit rewrites
 # /var/lib/agentctl-service to the stage dir.
+# --host may list several IPv4 addresses: add the cell bridge 10.200.0.1 so
+# agentctl cells reach the gateway through their egress veth
+# (AGENTCTL_LLMPROXY_URL=http://10.200.0.1:18080, AGENTCTL_LLMPROXY_STATE=<state>).
 ExecStart=/var/lib/agentctl-service/llmproxy/bin/llmproxy --state /var/lib/agent-native-os/llmproxy serve --host 127.0.0.1 --port 18080 --workers 8
 Restart=on-failure
 RestartSec=2
