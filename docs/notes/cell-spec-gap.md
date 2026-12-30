@@ -389,6 +389,19 @@ Closed in this cycle (DSH integration, spec §6):
   JSON parsing; `cell doctor` checks the binary. Verified on the host: proxy
   starts inside the cell netns and `/health` is ok.
 
+Closed in this cycle (DSH integration, spec §6):
+
+- **Controller-side `session/prompt` client** — `cell dsh session <id>` and
+  `cell dsh prompt <id> --text ... [--session S] [--mode queue|steer]` drive
+  the cell's DSH web API from the controller: the launch token is parsed from
+  the cell's `run/dsh.log` and held in `dsh-token` (0600), exchanged via
+  `GET /connect?token=..&interactions=none` for the signed API cookie, then
+  `POST /api/session/create` (records `dsh.root_session_id`) and
+  `POST /api/session/prompt` with the `{type:'client-request', rpcId, method,
+  payload:{args:{request:...}}}` envelope. Verified live against DSH
+  0.3.0-rc.5 (`session/create` -> session id, `session/prompt` ->
+  `{accepted:true}`); host tests use a fake DSH web server.
+
 Still open (tracked here):
 
 - The in-daemon account quota covers in-band registration (`user-registering`)

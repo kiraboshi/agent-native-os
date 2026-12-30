@@ -3987,6 +3987,246 @@ def cell_exec(args) -> int:
     return 0 if r.returncode == 0 else 1
 
 
+# --- parent -> cell control (spec §6): DSH web API session/prompt -----------
+
+_DSH_WEB_LINE = re.compile(r"dsh web:\s+http://\S+?[?&]token=([A-Za-z0-9_-]+)")
+
+
+def _dsh_web_port(cell: dict[str, Any]) -> int:
+    return (PORT_DSH_WEB + 3080) if _isolation_active_ports(cell) else \
+        cell["ports"]["dsh_web"]
+
+
+def _dsh_token_path(cell: dict[str, Any]) -> Path:
+    return _cell_dir(cell["id"]) / "dsh-token"
+
+
+def _dsh_launch_token(cell: dict[str, Any]) -> str | None:
+    """The cell DSH process launch token, held controller-side (0600).
+
+    DSH prints `dsh web: http://127.0.0.1:<port>/?token=<token>` at startup;
+    the controller records it in `dsh-token` and uses it for the /connect
+    exchange (spec §6: the token stays controller-side, never in the cell
+    profile).
+    """
+    tp = _dsh_token_path(cell)
+    try:
+        tok = tp.read_text().strip()
+        if tok:
+            return tok
+    except OSError:
+        pass
+    log = _cell_dir(cell["id"]) / "run" / "dsh.log"
+    try:
+        text = log.read_text(errors="replace")
+    except OSError:
+        return None
+    m = None
+    for m in _DSH_WEB_LINE.finditer(text):
+        pass
+    if not m:
+        return None
+    tok = m.group(1)
+    tp.parent.mkdir(parents=True, exist_ok=True)
+    tp.write_text(tok)
+    try:
+        os.chmod(tp, 0o600)
+    except OSError:
+        pass
+    return tok
+
+
+def _dsh_http(cell: dict[str, Any], method: str, path: str,
+              body: dict[str, Any] | None = None,
+              headers: dict[str, str] | None = None,
+              timeout: float = 10.0) -> tuple[int, dict[str, str], str]:
+    """One HTTP request to the cell's DSH web port, inside the cell netns.
+
+    Returns (status, lower-cased headers, body text). Runs through the
+    supervisor probe so it reaches a DSH listening in the cell's own
+    loopback-only netns (or the controller netns when not isolated).
+    """
+    port = _dsh_web_port(cell)
+    hdrs = dict(headers or {})
+    if not _isolation_active(cell):
+        # Non-isolated cell: DSH listens on the controller's loopback.
+        import urllib.error
+        import urllib.request
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}", data=data, headers=hdrs,
+            method=method)
+        # Do not follow redirects: /connect answers 302 with the API cookie
+        # (and the redirect target would 401 without it).
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(_NoRedirect)
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                return r.status, {k.lower(): v for k, v in r.headers.items()}, \
+                    r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, {k.lower(): v for k, v in e.headers.items()}, \
+                e.read().decode("utf-8", "replace")
+    script = (
+        "import json,sys,urllib.request,urllib.error\n"
+        f"url='http://127.0.0.1:{port}{path}'\n"
+        f"data={json.dumps(body).encode() if body is not None else None!r}\n"
+        f"hdr={hdrs!r}\n"
+        f"req=urllib.request.Request(url,data=data,headers=hdr,"
+        f"method={method!r})\n"
+        "class _NR(urllib.request.HTTPRedirectHandler):\n"
+        "    def redirect_request(self, *a, **k): return None\n"
+        "op=urllib.request.build_opener(_NR)\n"
+        "try:\n"
+        f"    r=op.open(req,timeout={timeout})\n"
+        "    code=r.status; h=dict(r.headers.items()); text=r.read().decode('utf-8','replace')\n"
+        "except urllib.error.HTTPError as e:\n"
+        "    code=e.code; h=dict(e.headers.items()); text=e.read().decode('utf-8','replace')\n"
+        "sys.stdout.write(json.dumps({'code':code,'headers':h,'body':text}))\n"
+    )
+    r = _cell_service_probe(cell, script, timeout=timeout + 5)
+    if r.returncode != 0:
+        raise RuntimeError((r.stdout or r.stderr or "").strip()[-300:])
+    d = json.loads(r.stdout)
+    return int(d["code"]), {k.lower(): v for k, v in d["headers"].items()}, \
+        d["body"]
+
+
+def _dsh_connect(cell: dict[str, Any], timeout: float = 10.0) -> str:
+    """Exchange the launch token for an API cookie via GET /connect."""
+    tok = _dsh_launch_token(cell)
+    if not tok:
+        raise RuntimeError("no DSH launch token (is the cell DSH running? "
+                           "see run/dsh.log)")
+    code, hdrs, body = _dsh_http(
+        cell, "GET", f"/connect?token={tok}&interactions=none",
+        timeout=timeout)
+    if code not in (200, 302):
+        raise RuntimeError(f"/connect returned {code}: {body[:200]}")
+    sc = hdrs.get("set-cookie")
+    if not sc:
+        raise RuntimeError("/connect returned no Set-Cookie")
+    return sc.split(";", 1)[0]
+
+
+def _dsh_rpc(cell: dict[str, Any], endpoint: str,
+             args: dict[str, Any], cookie: str,
+             timeout: float = 30.0) -> dict[str, Any]:
+    """Call one Typert Remote endpoint on the cell's DSH web API.
+
+    Wire format (verified against DSH 0.3.0-rc.5):
+      POST /api/<endpoint>  {type:'client-request', rpcId, method, payload:{args}}
+      -> {type:'server-response', rpcId, result:{ok:true,value} | {ok:false,error}}
+    """
+    rpc_id = secrets.token_hex(8)
+    body = {"type": "client-request", "rpcId": rpc_id,
+            "method": endpoint, "payload": {"args": args}}
+    code, _, text = _dsh_http(
+        cell, "POST", f"/api/{endpoint}", body=body,
+        headers={"Content-Type": "application/json", "Cookie": cookie},
+        timeout=timeout)
+    if code != 200:
+        raise RuntimeError(f"{endpoint} HTTP {code}: {text[:200]}")
+    try:
+        env = json.loads(text)
+    except Exception:
+        raise RuntimeError(f"{endpoint} non-JSON response: {text[:200]}")
+    if env.get("type") != "server-response":
+        raise RuntimeError(f"{endpoint} bad envelope: {text[:200]}")
+    if env.get("rpcId") != rpc_id:
+        raise RuntimeError(f"{endpoint} rpcId mismatch")
+    result = env.get("result") or {}
+    if not result.get("ok"):
+        err = result.get("error") or {}
+        raise RuntimeError(f"{endpoint} failed: "
+                           f"{err.get('code')}: {err.get('message')}")
+    return result.get("value") or {}
+
+
+def _dsh_ensure_session(cell: dict[str, Any], cookie: str) -> str:
+    """Return the cell's root DSH session id, creating it when missing."""
+    sid = (cell.get("dsh") or {}).get("root_session_id")
+    if sid:
+        return sid
+    cdir = _cell_dir(cell["id"])
+    workspace = cdir / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    val = _dsh_rpc(cell, "session/create",
+                   {"request": {"cwd": str(workspace)}}, cookie)
+    sid = val.get("sessionId")
+    if not sid:
+        raise RuntimeError("session/create returned no sessionId")
+    cell.setdefault("dsh", {})["root_session_id"] = sid
+    _write_cell(cell["id"], cell)
+    return sid
+
+
+def _dsh_prompt(cell: dict[str, Any], text: str,
+                session_id: str | None = None,
+                mode: str = "queue", timeout: float = 30.0) -> dict[str, Any]:
+    """Send a prompt to the cell's DSH root session (the acknowledged path)."""
+    cookie = _dsh_connect(cell)
+    sid = session_id or _dsh_ensure_session(cell, cookie)
+    request_id = f"cell-{secrets.token_hex(8)}"
+    val = _dsh_rpc(cell, "session/prompt", {
+        "request": {
+            "requestId": request_id,
+            "sessionId": sid,
+            "mode": mode,
+            "content": [{"type": "text", "text": text}],
+        },
+    }, cookie, timeout=timeout)
+    return {"accepted": bool(val.get("accepted")), "session_id": sid,
+            "request_id": request_id}
+
+
+def dsh_prompt(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    text = getattr(args, "text", None)
+    if text is None:
+        # positional fallback, but never treat the cell id as the prompt
+        for cand in (getattr(args, "cell_sub2", None),
+                     getattr(args, "cell_sub", None)):
+            if not cand:
+                continue
+            cs = str(cand)
+            if _CID_RE.match(cs) or cs in ("prompt", "session", "init",
+                                           "start", "stop"):
+                continue
+            text = cs
+            break
+    if not text:
+        return _err("cell dsh prompt needs --text <prompt>", "prompt_missing")
+    try:
+        out = _dsh_prompt(cell, text,
+                          session_id=getattr(args, "session", None),
+                          mode=getattr(args, "mode", None) or "queue")
+    except Exception as e:
+        return _err(str(e), "dsh_prompt_failed")
+    _audit(cid, "dsh.prompt", {"session_id": out["session_id"],
+                               "request_id": out["request_id"],
+                               "accepted": out["accepted"]})
+    print(json.dumps({"ok": True, "cell": cid, **out}, indent=2))
+    return 0
+
+
+def dsh_session(args) -> int:
+    """Create/reuse the cell's root DSH session and record its id."""
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    try:
+        cookie = _dsh_connect(cell)
+        sid = _dsh_ensure_session(cell, cookie)
+    except Exception as e:
+        return _err(str(e), "dsh_session_failed")
+    _audit(cid, "dsh.session", {"session_id": sid})
+    print(json.dumps({"ok": True, "cell": cid, "session_id": sid}, indent=2))
+    return 0
+
+
 def cmd_cell(args, g: dict[str, Any]) -> int:
     global G
     G = g
@@ -4031,7 +4271,11 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
             return dsh_start(args)
         if sub == "stop":
             return dsh_stop(args)
-        raise SystemExit("agentctl cell dsh: init|start|stop")
+        if sub == "prompt":
+            return dsh_prompt(args)
+        if sub == "session":
+            return dsh_session(args)
+        raise SystemExit("agentctl cell dsh: init|start|stop|prompt|session")
     if action == "exec":
         return cell_exec(args)
     if action == "bootstrap":

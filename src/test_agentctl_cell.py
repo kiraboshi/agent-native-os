@@ -234,7 +234,6 @@ class CliLifecycleTests(unittest.TestCase):
         b = self._json(run_cli(self.root, "cell", "show", c2))
         self.assertNotEqual(a["index"], b["index"])
         self.assertNotEqual(a["port_base"], b["port_base"])
-        self.assertEqual if False else None
         self.assertTrue(19300 <= a["port_base"] < 29300)
         self.assertEqual(a["ports"]["quota"], a["port_base"] + 31)
 
@@ -1365,3 +1364,134 @@ class CellExecTests(CliLifecycleTests):
         r = run_cli(self.root, "cell", "exec", cid)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("exec_missing", r.stdout + r.stderr)
+
+
+class DshControlClientTests(CliLifecycleTests):
+    """Controller-side DSH web API client (spec §6 parent->cell control).
+
+    Uses a fake DSH web server on loopback implementing the verified wire
+    protocol: GET /connect?token=..&interactions=none -> 302 + Set-Cookie,
+    POST /api/session/create and /api/session/prompt with the
+    {type:'client-request', rpcId, method, payload:{args}} envelope.
+    """
+
+    def setUp(self):
+        super().setUp()
+        import http.server
+        import threading
+        self.seen = []
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                outer.seen.append(("GET", self.path, dict(self.headers)))
+                if self.path.startswith("/connect"):
+                    if "token=" not in self.path:
+                        self.send_response(401)
+                        self.end_headers()
+                        return
+                    self.send_response(302)
+                    self.send_header("Set-Cookie",
+                                     "dsh-auth-test=v2.fake; Path=/")
+                    self.send_header("Location", "./api/remote.mux")
+                    self.end_headers()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                outer.seen.append(("POST", self.path, body,
+                                   self.headers.get("Cookie")))
+                cookie = self.headers.get("Cookie") or ""
+                if "dsh-auth-test" not in cookie:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                env = {"type": "server-response", "rpcId": body.get("rpcId"),
+                       "result": {"ok": True, "value": {}}}
+                if self.path == "/api/session/create":
+                    env["result"]["value"] = {"sessionId": "session-fake-1",
+                                              "agentPreset": "standard"}
+                elif self.path == "/api/session/prompt":
+                    env["result"]["value"] = {"accepted": True}
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(env).encode())
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        super().tearDown()
+
+    def _cell(self, policy="none"):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c["network"]["policy"] = policy
+        c["ports"]["dsh_web"] = self.port
+        c.setdefault("dsh", {})["web_port"] = self.port
+        p.write_text(json.dumps(c, indent=2))
+        run = self.root / "cells" / cid / "run"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "dsh.log").write_text(
+            f"dsh web: http://127.0.0.1:{self.port}/?token=faketoken123\n")
+        return cid
+
+    def test_connect_exchanges_token_for_cookie(self):
+        cid = self._cell()
+        r = run_cli(self.root, "cell", "dsh", "session", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertEqual(d["session_id"], "session-fake-1")
+        # the token was persisted 0600 controller-side, not in the profile
+        tok = self.root / "cells" / cid / "dsh-token"
+        self.assertEqual(tok.read_text(), "faketoken123")
+        self.assertEqual(tok.stat().st_mode & 0o777, 0o600)
+        gets = [s for s in self.seen if s[0] == "GET"]
+        self.assertTrue(any("/connect?token=faketoken123" in s[1] for s in gets))
+
+    def test_prompt_creates_session_then_sends_prompt(self):
+        cid = self._cell()
+        r = run_cli(self.root, "cell", "dsh", "prompt", cid, "--text", "hi")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertTrue(d["accepted"])
+        self.assertEqual(d["session_id"], "session-fake-1")
+        posts = [s for s in self.seen if s[0] == "POST"]
+        paths = [s[1] for s in posts]
+        self.assertIn("/api/session/create", paths)
+        self.assertIn("/api/session/prompt", paths)
+        prompt = [s for s in posts if s[1] == "/api/session/prompt"][0]
+        body = prompt[2]
+        self.assertEqual(body["type"], "client-request")
+        self.assertEqual(body["method"], "session/prompt")
+        req = body["payload"]["args"]["request"]
+        self.assertEqual(req["sessionId"], "session-fake-1")
+        self.assertEqual(req["content"][0]["text"], "hi")
+        self.assertEqual(req["mode"], "queue")
+
+    def test_prompt_reuses_recorded_root_session(self):
+        cid = self._cell()
+        self.assertEqual(run_cli(self.root, "cell", "dsh", "session",
+                                 cid).returncode, 0)
+        n_before = sum(1 for s in self.seen if s[0] == "POST")
+        r = run_cli(self.root, "cell", "dsh", "prompt", cid, "--text", "again")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        posts = [s for s in self.seen if s[0] == "POST"][n_before:]
+        self.assertEqual([s[1] for s in posts], ["/api/session/prompt"])
+
+    def test_prompt_requires_text(self):
+        cid = self._cell()
+        r = run_cli(self.root, "cell", "dsh", "prompt", cid)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("prompt_missing", r.stdout + r.stderr)
