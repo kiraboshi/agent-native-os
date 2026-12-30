@@ -9,6 +9,7 @@ open Scope
 
 type finding = {
   item : string;
+  scope : string option;
   rule : string option;
   outcome : string;             (* conforms | violates | needs_decision | excepted *)
   kind : string option;
@@ -135,6 +136,7 @@ let active_exception (m : meta) : string option =
 let finding_to_json (f : finding) : Yojson.Safe.t =
   let fields =
     [ ("item", `String f.item) ]
+    @ (match f.scope with Some s -> [ ("scope", `String s) ] | None -> [])
     @ (match f.rule with Some r -> [ ("rule", `String r) ] | None -> [])
     @ [ ("outcome", `String f.outcome) ]
     @ (match f.kind with Some k -> [ ("kind", `String k) ] | None -> [])
@@ -149,6 +151,15 @@ let finding_to_json (f : finding) : Yojson.Safe.t =
   `Assoc fields
 
 let verdict_to_json (v : verdict) : Yojson.Safe.t =
+  if v.result = "error" then
+    `Assoc
+      [
+        ("result", `String v.result);
+        ("error", (match v.error with Some e -> `String e | None -> `String ""));
+        ("findings", `List []);
+        ("obligations", `List []);
+      ]
+  else
   let fields =
     [
       ("scope", `String v.scope);
@@ -160,7 +171,7 @@ let verdict_to_json (v : verdict) : Yojson.Safe.t =
       ("result", `String v.result);
       ("findings", `List (List.map finding_to_json v.findings));
       ("obligations", `List (List.map (fun s -> `String s) v.obligations));
-      ("overridden", `List (List.map (fun o -> `Assoc ([ ("item", `String o.item) ] @ (match o.by with Some b -> [ ("by", `String b) ] | None -> []))) v.overridden));
+      ("overridden", `List (List.map (fun o -> `Assoc ([ ("item", `String o.item); ("outcome", `String "overridden") ] @ (match o.by with Some b -> [ ("by", `String b) ] | None -> []))) v.overridden));
     ]
     @ (match v.error with Some e -> [ ("error", `String e) ] | None -> [])
   in
@@ -208,7 +219,7 @@ let conform (rulings_dir : string) (o : options) : verdict =
           | None ->
               if m.type_ = "law" || m.type_ = "amendment" then
                 findings :=
-                  { item = m.name; rule = None; outcome = "needs_decision"; kind = Some "ruleless-law";
+                  { item = m.name; scope = Some m.scope; rule = None; outcome = "needs_decision"; kind = Some "ruleless-law";
                     question = Some (Printf.sprintf "Law %s has no rules; a human must judge whether this change conforms." m.name);
                     message = None; reason = None; errors = []; predicate = None; evidence = None; exception_ = None }
                   :: !findings
@@ -216,7 +227,7 @@ let conform (rulings_dir : string) (o : options) : verdict =
               let parsed = Rules.parse_rules_text ~version:(if m.rules_version = 0 then Rules.rules_version else m.rules_version) text in
               if parsed.errors <> [] then
                 findings :=
-                  { item = m.name; rule = None; outcome = "needs_decision"; kind = Some "rule-error"; errors = parsed.errors;
+                  { item = m.name; scope = None; rule = None; outcome = "needs_decision"; kind = Some "rule-error"; errors = parsed.errors;
                     message = None; question = None; reason = None; predicate = None; evidence = None; exception_ = None }
                   :: !findings
               else
@@ -227,7 +238,7 @@ let conform (rulings_dir : string) (o : options) : verdict =
                     | Rules.Fail -> () (* not applicable *)
                     | Rules.Unknown ->
                         findings :=
-                          { item = m.name; rule = Some rule.name; outcome = "needs_decision"; kind = None;
+                          { item = m.name; scope = None; rule = Some rule.name; outcome = "needs_decision"; kind = None;
                             reason = Some (Printf.sprintf "when condition could not be decided: %s" (String.trim (Option.value rule.when_ ~default:"")));
                             message = None; question = None; errors = []; predicate = None; evidence = None; exception_ = None }
                           :: !findings
@@ -238,7 +249,7 @@ let conform (rulings_dir : string) (o : options) : verdict =
                         let ex = if outcome = "violates" then active_exception m else None in
                         let outcome, exception_ = match ex with Some id -> ("excepted", Some id) | None -> (outcome, None) in
                         findings :=
-                          { item = m.name; rule = Some rule.name; outcome; kind = None; message = rule.message; question = None; reason = None;
+                          { item = m.name; scope = None; rule = Some rule.name; outcome; kind = None; message = rule.message; question = None; reason = None;
                             errors = []; predicate; evidence = ev_text; exception_ }
                           :: !findings;
                         if outcome = "violates" then
@@ -248,7 +259,7 @@ let conform (rulings_dir : string) (o : options) : verdict =
       List.iter
         (fun c ->
           findings :=
-            { item = String.concat " / " c.ids; rule = None; outcome = "needs_decision"; kind = Some "conflict"; question = Some c.reason;
+            { item = String.concat " / " c.ids; scope = None; rule = None; outcome = "needs_decision"; kind = Some "conflict"; question = Some c.reason;
               message = None; reason = None; errors = []; predicate = None; evidence = None; exception_ = None }
             :: !findings)
         eff.conflicts;
@@ -294,7 +305,6 @@ let format_verdict (v : verdict) : string =
       (match f.message with Some m -> Buffer.add_string b (" — " ^ m) | None -> ());
       (match f.evidence with Some e -> Buffer.add_string b (" [" ^ e ^ "]") | None -> ());
       (match f.question with Some q -> Buffer.add_string b (" — " ^ q) | None -> ());
-      (match f.reason with Some r -> Buffer.add_string b (" — " ^ r) | None -> ());
       Buffer.add_char b '\n')
     v.findings;
   List.iter (fun o -> Buffer.add_string b (Printf.sprintf "  obligation: %s\n" o)) v.obligations;

@@ -306,6 +306,40 @@ let test_mcp () =
   let t = send [ Yojson.Safe.to_string (`Assoc [ ("jsonrpc", `String "2.0"); ("id", `Int 2); ("method", `String "tools/list") ]) ] in
   check (Util.contains t "rulings_conform") "tools list"
 
+
+let test_cli_parity () =
+  let d = repo () in
+  ignore (cli d [ "scope"; "add"; "root"; "--parent"; "null"; "--owner"; "alice" ]);
+  ignore (cli d [ "scope"; "add"; "org:acme"; "--parent"; "root"; "--owner"; "alice" ]);
+  ignore (cli d [ "scope"; "add"; "domain:auth"; "--parent"; "org:acme"; "--owner"; "bob" ]);
+  let rc, rout, rerr = record d (rec_ (fun r -> { r with words = "Postgres only" })) [ "--scope"; "org:acme"; "--policy"; "narrowable" ] in
+  check (rc = 0) ("record: " ^ rerr);
+  let id = (match Json.of_string (Util.trim rout) with Ok j -> (match Json.string_opt "id" j with Some x -> x | None -> failwith "no id") | Error m -> failwith m) in
+  let ec, eout, eerr = cli d [ "scope"; "effective"; "--scope"; "domain:auth"; "--json" ] in
+  check (ec = 0) eerr;
+  let v = match Json.of_string (Util.trim eout) with Ok j -> j | Error m -> failwith m in
+  check (Json.string_opt "scope" v = Some "domain:auth") "effective scope";
+  check (match Json.list_opt "chain" v with Some [ `String "root"; `String "org:acme"; `String "domain:auth" ] -> true | _ -> false) "effective chain";
+  check (match Json.list_opt "effective" v with Some [ `Assoc m ] -> Json.string_opt "id" (`Assoc m) = Some id | _ -> false) "effective shape";
+  let rc2, _, _ = record d (rec_ (fun r -> { r with words = "Use Redis for queues" })) [ "--scope"; "domain:auth"; "--overrides"; id ] in
+  check (rc2 <> 0) "overrides narrowable refused";
+  let rc3, _, rerr3 = record d (rec_ (fun r -> { r with words = "Postgres only and no Redis" })) [ "--scope"; "domain:auth"; "--narrows"; id ] in
+  check (rc3 = 0) rerr3;
+  let cc, cout, cerr = cli d [ "check" ] in
+  check (cc = 0) cerr;
+  check (Util.contains cout "check: ok" || Util.contains cout "ok") "check ok";
+  let lc, lout, lerr = record d (rec_ (fun r -> { r with decider = Some "alice"; words = "Keep the kernel small" })) [ "--scope"; "root"; "--type"; "law"; "--policy"; "immutable" ] in
+  check (lc = 0) lerr;
+  let law_id = (match Json.of_string (Util.trim lout) with Ok j -> (match Json.string_opt "id" j with Some x -> x | None -> failwith "no id") | Error m -> failwith m) in
+  let childc, _, _ = record d (rec_ (fun r -> { r with decider = Some "bob"; words = "child" })) [ "--scope"; "domain:auth"; "--overrides"; law_id ] in
+  check (childc <> 0) "child cannot override immutable law";
+  let dupc, _, _ = record d (rec_ (fun r -> { r with words = "Postgres only" })) [ "--scope"; "org:acme"; "--policy"; "narrowable" ] in
+  check (dupc <> 0) "duplicate id behavior";
+  let evc, evout, everr = cli d [ "evidence"; "record"; "--revision"; "HEAD" ] in
+  check (evc = 0) everr;
+  check (Util.contains evout "evidence recorded at evidence/conformance/") "evidence message"
+
+
 let () =
   bin := (try Sys.getenv "RULINGS_BIN" with Not_found -> failwith "set RULINGS_BIN");
   let tests =
@@ -317,7 +351,8 @@ let () =
       ("conform: violates, needs_decision (evidence missing), conforms", test_conform);
       ("conform: ruleless law needs a human; CLI exit codes", test_ruleless_and_exit);
       ("conform: unknown scope is an error", test_unknown_scope);
-      ("MCP: rulings_conform returns the verdict", test_mcp) ]
+      ("MCP: rulings_conform returns the verdict", test_mcp);
+      ("CLI parity: scope effective shape, guards, evidence", test_cli_parity) ]
   in
   let failed = ref 0 in
   List.iter

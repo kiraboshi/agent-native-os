@@ -364,7 +364,7 @@ let all_metas (rulings_dir : string) : meta list =
 
 let is_binding_status (status : string) : bool =
   let s = trim status in
-  s = "in force" || s = ""
+  s = "in force" || s = "conditional" || s = ""
 
 let is_retired_status (status : string) : bool =
   let s = trim status in
@@ -476,3 +476,28 @@ let law_errors (metas : meta list) (tree : tree) (m : meta) : string list =
 
 let owner_of (tree : tree) (scope : string) : string option =
   match entry_of tree scope with Some e -> Some e.owner | None -> None
+
+
+(** Checks that do not depend on the new ruling's own metadata: amendments
+    must name their law, amendments live in the law's own scope, depends-on
+    must point at known scopes. Mirrors rulings.mjs check(). *)
+let ruling_errors (metas : meta list) (tree : tree) (m : meta) : string list =
+  let errors = ref [] in
+  let add s = errors := s :: !errors in
+  if m.type_ = "amendment" then (
+    let law_ids = List.map (fun (x : list_item) -> x.id) m.constrained_by in
+    if law_ids = [] then add (Printf.sprintf "%s: an amendment must name the law it amends in ## Constrained by" m.name);
+    List.iter
+      (fun id ->
+        match List.find_opt (fun (x : meta) -> x.name = id) metas with
+        | Some law when law.scope <> m.scope ->
+            add (Printf.sprintf "%s: amendment of %s must be in the law's own scope (%s)" m.name id law.scope)
+        | _ -> ())
+      law_ids);
+  List.iter
+    (fun dep ->
+      match List.find_opt (fun (x : meta) -> x.name = dep) metas with
+      | Some t when entry_of tree t.scope = None -> add (Printf.sprintf "%s: depends on unknown scope" m.name)
+      | _ -> ())
+    m.depends_on;
+  List.rev !errors
