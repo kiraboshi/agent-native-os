@@ -8,7 +8,9 @@ let test_mirror () =
       let rec_ = `Assoc [ ("seq", `Int 1); ("hash", `String "h"); ("action", `String "cell.create"); ("detail", `Assoc []) ] in
       let m = Mirror_store.append_mirror_record ~runtime ~cid ~cell_rec:rec_ in
       check (Json_util.int_default "mirror_seq" m 0 = 1) "mseq";
+      check (match Json_util.member "ts" m with Some (`String s) -> s <> "1970-01-01T00:00:00Z" | _ -> false) "timestamp";
       check (Sys.file_exists (Mirror_store.mirror_chain_path runtime cid)) "chain";
+      check (Sys.file_exists (Mirror_store.mirror_chain_path runtime cid ^ ".lock")) "lock";
       check (Mirror_store.bridge_seq_seen ~last_seq:0 ~seq:1) "seq";
       check (not (Mirror_store.bridge_seq_seen ~last_seq:1 ~seq:1)) "dup";
       check (Mirror_store.bridge_gap_due ~last_hb:[ ("c-1", 1.0) ] ~flagged:[] ~now:10.0 ~gap_timeout:2.0 = [ "c-1" ]) "gap")

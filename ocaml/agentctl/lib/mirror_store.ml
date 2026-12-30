@@ -33,6 +33,9 @@ let append_mirror_record ~runtime ~cid ~cell_rec =
   write_spool_record ~runtime ~cid ~cell_rec;
   let path = mirror_chain_path runtime cid in
   State_store.rec_mkdir (Filename.dirname path);
+  let lock_path = path ^ ".lock" in
+  let lock_fd = Unix.openfile lock_path [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 in
+  Unix.lockf lock_fd Unix.F_LOCK 0;
   let mseq, prev = last_mirror_seq path in
   let rec_ =
     `Assoc
@@ -42,15 +45,18 @@ let append_mirror_record ~runtime ~cid ~cell_rec =
         ("cell_seq", `Int (Json_util.int_default "seq" cell_rec 0));
         ("cell_hash", match Json_util.member "hash" cell_rec with Some v -> v | None -> `Null);
         ("prev_mirror_hash", `String prev);
-        ("ts", `String "1970-01-01T00:00:00Z");
+        ("ts", `String (Json_util.now_iso ()));
       ]
   in
   let hash = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json rec_))) in
   let rec_ = match rec_ with `Assoc f -> `Assoc (f @ [ ("mirror_hash", `String hash) ]) | _ -> rec_ in
-  let oc = open_out_gen [ Open_creat; Open_append; Open_text ] 0o600 path in
-  output_string oc (Yojson.Safe.to_string rec_ ^ "\n");
-  close_out oc;
+  let fd = Unix.openfile path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600 in
+  let payload = Bytes.of_string (Yojson.Safe.to_string rec_ ^ "\n") in
+  ignore (Unix.write fd payload 0 (Bytes.length payload));
+  Unix.fsync fd;
+  Unix.close fd;
   Unix.chmod path 0o600;
+  Unix.close lock_fd;
   rec_
 
 let bridge_request_valid ~cell_exists ~cell_id = cell_id <> "" && cell_exists
