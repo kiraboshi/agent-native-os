@@ -45,7 +45,15 @@ let rewrite_profile ~root ~cell_id ~cell =
   let gw = gateway_url () in
   let provider = match Json_util.member "quota" cell with Some q -> Json_util.string_default "provider" q "trymorse" | None -> "trymorse" in
   let base = if gw <> "" then gw ^ "/p/" ^ provider else Printf.sprintf "http://127.0.0.1:%d/v1" port in
-  ignore (Cell_quota_profile_service.rewrite ~cell_dir:cdir ~profile:(profile_name ~cell) ~base_url:base ~proxy_key:None)
+  let proxy_key =
+    if gw <> "" then (match State_store.read_file (Quota_proxy_contract.gateway_key_path ~cell_dir:cdir) with Some k when String.trim k <> "" -> Some (String.trim k) | _ -> None)
+    else
+      let kf = Cell_quota_setup_service.key_file ~root ~cell_id in
+      match State_store.read_json kf with Ok j -> Json_util.string_opt "key" j | Error _ -> None
+  in
+  match Cell_quota_profile_service.rewrite ~cell_dir:cdir ~profile:(profile_name ~cell) ~base_url:base ~proxy_key with
+  | Ok _ -> ()
+  | Error e -> failwith e
 
 let proxy ~root ~cell_id ~cell =
   let gw = gateway_url () in
