@@ -1053,3 +1053,9 @@
  (name test_toolchain_service)
  (modules test_toolchain_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_service_account_check_service)
+ (modules test_service_account_check_service)
+ (libraries agentctl_core yojson unix str))

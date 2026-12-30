@@ -506,5 +506,14 @@ let toolchain_show_t = Term.(const toolchain_show $ root_arg_cell $ toolchain_fl
 let toolchain_build_t = Term.(const toolchain_build $ root_arg_cell $ toolchain_flake_arg $ toolchain_out_arg)
 let toolchain_cmd = Cmd.group (Cmd.info "toolchain" ~version ~doc:"Inspect or build the flake toolchain.") [ Cmd.v (Cmd.info "show" ~doc:"Show toolchain state.") toolchain_show_t; Cmd.v (Cmd.info "build" ~doc:"Build the flake toolchain.") toolchain_build_t ]
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd ]
+
+let service_account_check account =
+  match Service_account_check_service.check ~account ~stage_dir:"/var/lib/agentctl-service" with
+  | Ok j -> print_json j; 0
+  | Error (needs_root, e) -> prerr_endline e; if needs_root then 3 else 1
+let service_account_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"ACCOUNT")
+let service_account_check_t = Term.(const service_account_check $ service_account_arg)
+let service_account_check_cmd = Cmd.v (Cmd.info "service-account-check" ~doc:"Check a service account.") service_account_check_t
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd ]
 let () = exit (Cmd.eval' main_cmd)
