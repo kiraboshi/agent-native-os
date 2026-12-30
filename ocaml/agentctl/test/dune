@@ -182,3 +182,8 @@
  (name test_session_commands)
  (modules test_session_commands)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_doctor_checks)
+ (modules test_doctor_checks)
+ (libraries agentctl_core yojson unix))

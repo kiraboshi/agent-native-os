@@ -61,3 +61,21 @@ let doctor ~uid ~stage_dir ~isolation_binaries ~bwrap_path ~systemd_unit ~sessio
     ]
   in
   `Assoc [ ("ok", `Bool (List.for_all (fun (_, v) -> Json_util.bool_default "ok" v false) checks)); ("checks", `Assoc checks) ]
+
+
+let doctor_binaries ~paths =
+  let missing = List.filter (fun b -> match List.assoc_opt b paths with Some None -> true | Some (Some p) -> not (Sys.file_exists p) | None -> true) [ "setpriv"; "unshare"; "nsenter"; "ip"; "useradd"; "groupadd" ] in
+  `Assoc [ ("ok", `Bool (missing = [])); ("missing", `List (List.map (fun s -> `String s) missing)) ]
+
+let doctor_sessions ~sessions =
+  let rows, bad = List.split (session_rows ~sessions) in
+  `Assoc
+    [
+      ("ok", `Bool (not (List.exists (fun b -> b) bad)));
+      ("count", `Int (List.length rows));
+      ("unhealthy", `List (List.filter_map (fun (row, is_bad) -> if is_bad then Some (`String (Json_util.string_default "id" row "")) else None) (List.combine rows bad)));
+      ("rows", `List rows);
+    ]
+
+let doctor_ok checks = List.for_all (fun (_, v) -> Json_util.bool_default "ok" v false) checks
+let doctor_response checks = `Assoc [ ("ok", `Bool (doctor_ok checks)); ("checks", `Assoc checks) ]
