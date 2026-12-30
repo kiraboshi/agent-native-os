@@ -1252,3 +1252,9 @@
  (name test_cell_probe_service)
  (modules test_cell_probe_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_quota_profile_rewrite_service)
+ (modules test_cell_quota_profile_rewrite_service)
+ (libraries agentctl_core yojson unix str))

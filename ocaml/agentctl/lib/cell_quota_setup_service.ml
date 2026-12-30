@@ -20,9 +20,12 @@ let setup ~root ~cell_id ~cell =
         (match run_add () with
          | Error e -> `Assoc [ ("provider_error", `String e) ]
          | Ok (rc1, out1, err1) ->
-             if not (Sys.file_exists kp) then (
-               let oc = open_out_gen [ Open_creat; Open_wronly; Open_text ] 0o600 kp in output_string oc key; close_out oc);
-             let rc, out, err = if Sys.file_exists kp then (match run_add () with Ok x -> x | Error e -> (1, "", e)) else (rc1, out1, err1) in
+             let rc, out, err =
+               if not (Sys.file_exists kp) then (
+                 let oc = open_out_gen [ Open_creat; Open_wronly; Open_text ] 0o600 kp in output_string oc key; close_out oc;
+                 match run_add () with Ok x -> x | Error e -> (1, "", e))
+               else (rc1, out1, err1)
+             in
              if rc = 0 then `Assoc [ ("provider_rc", `Int 0) ]
              else `Assoc [ ("provider_rc", `Int rc); ("provider_error", `String (tail300 (if err <> "" then err else out))) ])
     | _ -> `Assoc [ ("provider_error", `String (Quota_setup_contract.provider_error ~env:Quota_setup_contract.provider_api_key_env_default)) ]
