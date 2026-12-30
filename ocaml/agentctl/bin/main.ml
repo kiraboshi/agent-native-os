@@ -1,0 +1,93 @@
+(** OCaml agentctl CLI for the pure/read-only migration surface. *)
+
+open Cmdliner
+
+let version = "0.1.0"
+
+let print_json j = print_endline (Yojson.Safe.pretty_to_string j)
+
+let fail code msg =
+  print_endline (Yojson.Safe.to_string (Json_util.error code msg));
+  exit 1
+
+let load_cell root cid =
+  match State_store.read_cell root cid with
+  | Ok j -> j
+  | Error e -> fail "no_such_cell" e
+
+let cell_list root =
+  print_json (Cell_state.list_from_root root);
+  0
+
+let cell_show root cid =
+  match State_store.read_cell root cid with
+  | Ok j -> print_json j; 0
+  | Error e -> fail "no_such_cell" e
+
+let cell_audit root cid =
+  let cdir = State_store.cell_dir root cid in
+  let main = Cell_audit.cell_verify_chain (Filename.concat (Filename.concat cdir "audit") "cell.jsonl") in
+  let chains = ref [ ("audit/cell.jsonl", main) ] in
+  let dsh_dir = Filename.concat (Filename.concat cdir "audit") "dsh" in
+  if Sys.file_exists dsh_dir then
+    Sys.readdir dsh_dir |> Array.to_list |> List.sort String.compare
+    |> List.iter (fun name ->
+           if Filename.check_suffix name ".jsonl" then
+             let p = Filename.concat dsh_dir name in
+             chains := !chains @ [ ("audit/dsh/" ^ name, Cell_audit.cell_verify_chain p) ]);
+  let comms = Filename.concat (Filename.concat (Filename.concat cdir "comms") "audit") "comms.jsonl" in
+  if Sys.file_exists comms then chains := !chains @ [ ("comms/audit/comms.jsonl", Cell_audit.cell_verify_chain comms) ];
+  let out = Cell_audit.audit_view ~cell_id:cid ~chains:!chains in
+  print_json out;
+  if Json_util.bool_default "ok" out false then 0 else 1
+
+let cell_mirror root cid =
+  let cell = load_cell root cid in
+  let cdir = State_store.cell_dir root cid in
+  let spool = Filename.concat (Filename.concat cdir "mirror") "spool" in
+  let records =
+    if Sys.file_exists spool && Sys.is_directory spool then
+      Sys.readdir spool |> Array.to_list |> List.filter (fun n -> Filename.check_suffix n ".json") |> List.sort String.compare
+    else []
+  in
+  let lag =
+    let seqs = List.filter_map (fun n -> match int_of_string_opt (Filename.chop_suffix n ".json") with Some i -> Some i | None -> None) records in
+    match List.sort compare seqs with [] -> 0 | xs -> if List.hd xs > 1 then List.nth xs (List.length xs - 1) - List.length xs + 1 else 0
+  in
+  let parent = Cell_audit.mirror_verify (Filename.concat (Filename.concat (Filename.concat (Filename.dirname root) "runtime") "cells") ("mirror-" ^ cid ^ ".jsonl")) in
+  let integrity = match Json_util.member "mirror" cell with Some m -> Json_util.string_default "integrity" m "" | None -> "" in
+  let quarantined = Json_util.string_default "status" cell "" = "QUARANTINED" in
+  print_json (Cell_audit.mirror_view ~cell_id:cid ~integrity ~spool_records:(List.length records) ~lag ~quarantined ~spool_dir:spool ~parent_mirror:parent);
+  0
+
+let cell_quota root cid =
+  let cell = load_cell root cid in
+  let ledger = Filename.concat (Filename.concat (State_store.cell_dir root cid) "budget") "quota.json" in
+  let data, err =
+    if Sys.file_exists ledger then
+      match Yojson.Safe.from_file ledger with j -> (Some j, None) | exception Yojson.Json_error e -> (None, Some e)
+    else (None, None)
+  in
+  print_json (Quota_evidence.quota_state ~cell_id:cid ~cell ~ledger_path:ledger ~ledger_data:data ~ledger_error:err);
+  0
+
+let cell_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"CELL_ID")
+let root_arg_cell = Arg.(value & opt string "" & info [ "root" ] ~docv:"DIR" ~doc:"Controller state root")
+let cell_list_t = Term.(const cell_list $ root_arg_cell)
+let cell_show_t = Term.(const cell_show $ root_arg_cell $ cell_id_arg)
+let cell_audit_t = Term.(const cell_audit $ root_arg_cell $ cell_id_arg)
+let cell_mirror_t = Term.(const cell_mirror $ root_arg_cell $ cell_id_arg)
+let cell_quota_t = Term.(const cell_quota $ root_arg_cell $ cell_id_arg)
+
+let cell_cmd =
+  let doc = "Inspect agentctl cells using the pure OCaml state layer." in
+  let info = Cmd.info "cell" ~version ~doc in
+  Cmd.group info
+    [ Cmd.v (Cmd.info "list" ~doc:"List cells.") cell_list_t;
+      Cmd.v (Cmd.info "show" ~doc:"Show a cell record.") cell_show_t;
+      Cmd.v (Cmd.info "audit" ~doc:"Verify a cell's audit chains.") cell_audit_t;
+      Cmd.v (Cmd.info "mirror" ~doc:"Show mirror status.") cell_mirror_t;
+      Cmd.v (Cmd.info "quota" ~doc:"Show quota state.") cell_quota_t ]
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ cell_cmd ]
+let () = exit (Cmd.eval' main_cmd)

@@ -42,3 +42,8 @@
  (name test_quota_evidence)
  (modules test_quota_evidence)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cli_parse)
+ (modules test_cli_parse)
+ (libraries agentctl_core cmdliner yojson unix))
