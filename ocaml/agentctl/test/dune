@@ -981,3 +981,9 @@
  (name test_session_create_service)
  (modules test_session_create_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_host_commands_service_account)
+ (modules test_host_commands_service_account)
+ (libraries agentctl_core yojson unix str))
