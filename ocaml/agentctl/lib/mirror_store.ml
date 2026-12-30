@@ -22,7 +22,14 @@ let write_spool_record ~runtime ~cid ~cell_rec =
   let seq = Json_util.int_default "seq" cell_rec 0 in
   let spool = Filename.concat (Filename.concat (Filename.concat runtime "cells") cid) "mirror/spool" in
   State_store.rec_mkdir spool;
-  State_store.atomic_write ~mode:0o644 (Filename.concat spool (string_of_int seq ^ ".json")) (sealed_spool_record ~cid ~cell_rec)
+  let path = Filename.concat spool (string_of_int seq ^ ".json") in
+  let tmp = path ^ ".tmp" in
+  let text = Json_util.sorted_json (sealed_spool_record ~cid ~cell_rec) ^ "\n" in
+  let oc = open_out_gen [ Open_creat; Open_trunc; Open_wronly; Open_binary ] 0o644 tmp in
+  output_string oc text;
+  close_out oc;
+  Unix.chmod tmp 0o644;
+  Unix.rename tmp path
 
 let last_mirror_seq path =
   match Audit.read_lines path |> List.filter (fun l -> String.trim l <> "") |> List.rev with

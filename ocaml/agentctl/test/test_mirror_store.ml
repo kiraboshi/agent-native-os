@@ -11,6 +11,9 @@ let test_mirror () =
       check (match Json_util.member "ts" m with Some (`String s) -> s <> "1970-01-01T00:00:00Z" | _ -> false) "timestamp";
       check (Sys.file_exists (Mirror_store.mirror_chain_path runtime cid)) "chain";
       check (Sys.file_exists (Mirror_store.mirror_chain_path runtime cid ^ ".lock")) "lock";
+      let spool = Filename.concat (Filename.concat (Filename.concat (Filename.concat runtime "cells") cid) "mirror/spool") "1.json" in
+      let text = match State_store.read_file spool with Some s -> s | None -> "" in
+      check (String.length text > 0 && text.[0] = '{') "compact spool";
       check (Mirror_store.bridge_seq_seen ~last_seq:0 ~seq:1) "seq";
       check (not (Mirror_store.bridge_seq_seen ~last_seq:1 ~seq:1)) "dup";
       check (Mirror_store.bridge_gap_due ~last_hb:[ ("c-1", 1.0) ] ~flagged:[] ~now:10.0 ~gap_timeout:2.0 = [ "c-1" ]) "gap")
