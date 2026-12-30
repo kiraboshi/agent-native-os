@@ -3,6 +3,8 @@ let check b msg = if not b then fail "%s" msg
 
 let test_bridge_commands () =
   check (Bridge_commands_contract.bridge_subcommands = [ "start"; "listen"; "drain"; "status" ]) "subs";
+  check (match Cli_surface.validate_sub ~action:"bridge" ~sub:"stop" with Error _ -> true | Ok () -> false) "stop rejected";
+  check (Cli_surface.validate_sub ~action:"bridge" ~sub:"status" = Ok ()) "status accepted";
   let r = Bridge_commands_contract.bridge_added_response ~ok:true ~cell_id:"c" in
   check (Json_util.string_default "bridge" r "" = "added") "added";
   let a = Bridge_commands_contract.bridge_argv ~python:"py" ~bridge_script:"b" ~cell_root:"/c" ~cell_id:"c" ~socket:"/s" in

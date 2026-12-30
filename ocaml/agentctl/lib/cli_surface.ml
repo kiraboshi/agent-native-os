@@ -18,6 +18,8 @@ let validate_sub ~action ~sub =
   | "quota" when sub <> "" && not (List.mem sub quota_subs) -> Error "agentctl cell quota: show|reset"
   | "audit" when sub <> "" && sub <> "verify" -> Error "agentctl cell audit: verify"
   | "mirror" when sub <> "" && sub <> "status" -> Error "agentctl cell mirror: status|listen"
+  | "bridge" when sub <> "" && not (List.mem sub Bridge_commands_contract.bridge_subcommands) ->
+      Error Bridge_commands_contract.bridge_error
   | _ -> Ok ()
 
 let sub_action ~action ~sub2 =
