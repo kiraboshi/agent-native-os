@@ -820,3 +820,9 @@
  (name test_comms_service)
  (modules test_comms_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_comms_snapshot_service)
+ (modules test_comms_snapshot_service)
+ (libraries agentctl_core yojson unix str))
