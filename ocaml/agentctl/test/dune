@@ -202,3 +202,8 @@
  (name test_session_teardown)
  (modules test_session_teardown)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_session_list)
+ (modules test_session_list)
+ (libraries agentctl_core yojson unix))
