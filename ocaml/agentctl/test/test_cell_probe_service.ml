@@ -7,4 +7,6 @@ let () = with_root (fun root ->
   State_store.rec_mkdir probes;
   let out, rc = Cell_probe_service.probe ~root ~cell_id:cid ~script:"print('ok')" ~timeout:1.0 in
   check (out="ok\n" || out="ok" || rc=124) "probe";
+  let cell = `Assoc [ ("tier", `String "service-account"); ("uid", `Int 0); ("gid", `Int 0) ] in
+  ignore cell;
   print_endline "ok - cell probe service")

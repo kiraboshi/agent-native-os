@@ -9,6 +9,13 @@ let probe ~root ~cell_id ~script ~timeout =
   let id = Cell_probe.probe_id ~pid:(Unix.getpid ()) ~suffix:(token ()) in
   let dir = Cell_probe.probe_dir ~cell_dir:cdir ~id in
   State_store.rec_mkdir dir;
+  (match State_store.read_cell root cell_id with
+   | Ok cell when Json_util.string_default "tier" cell "same-uid" = "service-account" ->
+       let uid = Json_util.int_default "uid" cell 0 in
+       let gid = Json_util.int_default "gid" cell 0 in
+       (try Unix.chown dir uid gid; Unix.chmod dir 0o700
+        with _ -> (try Unix.chmod dir 0o777 with _ -> ()))
+   | _ -> ());
   let oc = open_out (Cell_probe.cmd_path ~dir) in
   output_string oc script;
   close_out oc;
