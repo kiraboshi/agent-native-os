@@ -185,6 +185,40 @@ let cell_exec root cid _cmd =
 let exec_cmd_arg = Arg.(value & pos_all string [] & info [] ~docv:"COMMAND")
 let cell_exec_t = Term.(const cell_exec $ root_arg_cell $ cell_id_arg $ exec_cmd_arg)
 
+let comms_start root cid =
+  match State_store.read_cell root cid with
+  | Error e -> fail "no_such_cell" e
+  | Ok cell ->
+      let j = Comms_service.start ~root ~cell_id:cid ~cell in
+      print_json j;
+      if Json_util.bool_default "ok" j false then 0 else 1
+
+let comms_stop root cid =
+  match State_store.read_cell root cid with
+  | Error e -> fail "no_such_cell" e
+  | Ok cell -> print_json (Comms_service.stop ~root ~cell_id:cid ~cell); 0
+
+let comms_status root cid =
+  match State_store.read_cell root cid with
+  | Error e -> fail "no_such_cell" e
+  | Ok cell ->
+      let c2s, mport = Cell_lifecycle_service.comms_ports ~cell in
+      let p_open = Cell_lifecycle_service.port_open ~port:c2s in
+      let m_open = Cell_lifecycle_service.port_open ~port:mport in
+      print_json (Comms_commands_contract.status_response ~cell_id:cid ~isolated:false ~prosody_port:c2s ~prosody_open:p_open ~msgboard_port:mport ~msgboard_open:m_open);
+      0
+
+let comms_start_t = Term.(const comms_start $ root_arg_cell $ cell_id_arg)
+let comms_stop_t = Term.(const comms_stop $ root_arg_cell $ cell_id_arg)
+let comms_status_t = Term.(const comms_status $ root_arg_cell $ cell_id_arg)
+
+let cell_comms_cmd =
+  let info = Cmd.info "comms" ~doc:"Manage cell comms services." in
+  Cmd.group info
+    [ Cmd.v (Cmd.info "start" ~doc:"Start cell comms services.") comms_start_t;
+      Cmd.v (Cmd.info "stop" ~doc:"Stop cell comms services.") comms_stop_t;
+      Cmd.v (Cmd.info "status" ~doc:"Show cell comms status.") comms_status_t ]
+
 let cell_dsh_cmd =
   let info = Cmd.info "dsh" ~doc:"Run cell DSH operations." in
   Cmd.group info
@@ -227,6 +261,7 @@ let cell_cmd =
       Cmd.v (Cmd.info "gc" ~doc:"Find expired cells.") cell_gc_t;
       Cmd.v (Cmd.info "destroy" ~doc:"Destroy a cell state root.") cell_destroy_t;
       Cmd.v (Cmd.info "exec" ~doc:"Run a one-shot command in a cell.") cell_exec_t;
+      cell_comms_cmd;
       cell_dsh_cmd ]
 
 
