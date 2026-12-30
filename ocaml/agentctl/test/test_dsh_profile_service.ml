@@ -14,7 +14,7 @@ let () = Unix.putenv "AGENTCTL_CHECKOUT" (find_checkout ()); with_root (fun root
   | Error _ -> failwith "create"
   | Ok cell ->
       let cid = Json_util.string_default "id" cell "" in
-      let r = Dsh_profile_service.init ~root ~cell_id:cid ~cell in
+      let r = Dsh_profile_service.init ~root ~cell_id:cid ~cell () in
       check (Json_util.bool_default "ok" r false) "ok";
       check (String.length (Json_util.string_default "digest" r "") > 10) "digest";
       print_endline "ok - dsh profile service")

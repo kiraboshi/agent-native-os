@@ -186,10 +186,13 @@ let dsh_stop root cid = print_json (Dsh_lifecycle_service.stop ~root ~cell_id:ci
 let cell_dsh_start_t = Term.(const dsh_start $ root_arg_cell $ cell_id_arg)
 let cell_dsh_stop_t = Term.(const dsh_stop $ root_arg_cell $ cell_id_arg)
 
-let dsh_init root cid =
-  match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_json (Dsh_profile_service.init ~root ~cell_id:cid ~cell); 0
-
-let cell_dsh_init_t = Term.(const dsh_init $ root_arg_cell $ cell_id_arg)
+let dsh_init root cid install =
+  match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell ->
+    let j = Dsh_profile_service.init ~install ~root ~cell_id:cid ~cell () in
+    print_json j;
+    if Json_util.int_default "install_rc" j 0 = 0 then 0 else 1
+let cell_dsh_init_install_arg = Arg.(value & flag & info [ "install" ] ~doc:"Run dsh plugin install (pnpm)")
+let cell_dsh_init_t = Term.(const dsh_init $ root_arg_cell $ cell_id_arg $ cell_dsh_init_install_arg)
 
 let dsh_session root cid =
   let j = Dsh_service.session ~root ~cell_id:cid in

@@ -105,7 +105,10 @@ let normalize argv =
       let rest_args = if List.mem action pass_through_actions then cleaned else rest_args in
       let pos, flags = split_positionals_flags rest_args in
       let pos = match !id with Some v -> pos @ [ v ] | None -> pos in
-      base @ pos @ flags @ global_args
+      if action = "bridge" then
+        let extra = match !id with Some v -> [ "--cell"; v ] | None -> [] in
+        base @ pos @ flags @ extra @ global_args
+      else base @ pos @ flags @ global_args
   | "exec" :: tail ->
       let id = ref None in
       let timeout = ref None in

@@ -27,7 +27,7 @@ let rec copy_tree src dst =
       State_store.rec_mkdir (Filename.dirname dst);
       match State_store.read_file src with Some data -> let oc = open_out_bin dst in output_string oc data; close_out oc | None -> ()))
 
-let init ~root ~cell_id ~cell =
+let init ?(install = false) ~root ~cell_id ~cell () =
   let cdir = State_store.cell_dir root cell_id in
   let repo = checkout_root () in
   let domain = Comms_service.domain_of_cell cell in
@@ -59,4 +59,34 @@ let init ~root ~cell_id ~cell =
   State_store.write_cell root cell_id updated;
   ignore (Cell_quota_service.rewrite_profile ~root ~cell_id ~cell:updated);
   ignore (Audit_store.append_cell root cell_id ~action:"dsh.profile.init" ~detail:(`Assoc [ ("profile", `String profile); ("digest", `String digest) ]));
-  Json_util.with_ok true (`Assoc [ ("profile_dir", `String prof_dir); ("digest", `String digest) ])
+  let out =
+    match Json_util.with_ok true (`Assoc [ ("profile_dir", `String prof_dir); ("digest", `String digest) ]) with
+    | `Assoc f -> f
+    | _ -> []
+  in
+  if not install then `Assoc out
+  else
+    let dsh_bin = try Cell_lifecycle_service.dsh_binary () with _ -> "dsh" in
+    let dsh_home = Filename.concat cdir "dsh-home" in
+    let argv = [| dsh_bin; "plugin"; "--profile"; profile; "install" |] in
+    let env = Array.append (Unix.environment ()) [| "DSH_HOME=" ^ dsh_home; "npm_config_store_dir=" ^ Filename.concat dsh_home ".pnpm-store" |] in
+    let out_r, out_w = Unix.pipe () in
+    let err_r, err_w = Unix.pipe () in
+    let devnull = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
+    let pid = Unix.fork () in
+    let rc, stdout, stderr = if pid = 0 then (
+      (try Unix.chdir dsh_home with _ -> ());
+      Unix.dup2 devnull Unix.stdin; Unix.dup2 out_w Unix.stdout; Unix.dup2 err_w Unix.stderr;
+      List.iter (fun fd -> try Unix.close fd with _ -> ()) [ out_w; err_w; out_r; err_r; devnull ];
+      (try Unix.execvpe argv.(0) argv env with _ -> exit 127))
+    else (
+      List.iter (fun fd -> try Unix.close fd with _ -> ()) [ out_w; err_w; devnull ];
+      let read fd = let b = Buffer.create 1024 in let chunk = Bytes.create 1024 in let rec loop () = match Unix.read fd chunk 0 1024 with 0 -> () | n -> Buffer.add_subbytes b chunk 0 n; loop () in loop (); Buffer.contents b in
+      let stdout = read out_r and stderr = read err_r in
+      (try Unix.close out_r with _ -> ()); (try Unix.close err_r with _ -> ());
+      let _, status = Unix.waitpid [] pid in
+      let rc = match status with Unix.WEXITED n -> n | Unix.WSIGNALED n -> 128 + n | Unix.WSTOPPED n -> 128 + n in
+      (rc, stdout, stderr)) in
+    let tail = (stdout ^ stderr) in
+    let tail = if String.length tail > 500 then String.sub tail (String.length tail - 500) 500 else tail in
+    `Assoc (out @ [ ("install_rc", `Int rc); ("install_tail", `String (String.trim tail)) ])

@@ -90,7 +90,7 @@ let run ?(online_timeout = 60.0) ?(skip_online_wait = false) ~root ~cell_id ~onl
                   | Error e -> fail "dsh" e
                   | Ok c ->
                       let profile = match Json_util.member "dsh" c with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
-                      ignore (Dsh_profile_service.init ~root ~cell_id ~cell:c);
+                      ignore (Dsh_profile_service.init ~root ~cell_id ~cell:c ());
                       ignore (ok_step "profile" (`Assoc []));
                       let p = if Cell_isolation_service.active ~cell:c then 3080 + 3080 else port_of_cell c "dsh_web" 3080 in
                       let env = Cell_lifecycle_service.base_env ~root ~cell_id ~cell:c in
