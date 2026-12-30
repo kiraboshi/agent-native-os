@@ -180,9 +180,9 @@ let start ~root ~cell_id ~cell =
         if iso then (
           let services = if shared_vhost then [] else [ ("prosody", [ prosody; "--config"; cfg; "-F" ]) ] in
           let services =
-            match Msgboard_service.find_binary () with
+            match Msgboard_service.argv_for ~root ~cell with
             | None -> services
-            | Some mb -> services @ [ ("msgboard", [ mb; "serve"; "--data-dir"; Msgboard_service.board_data_dir ~root ~cell_id; "--host"; "127.0.0.1"; "--port"; string_of_int mport ]) ]
+            | Some mb -> services @ [ ("msgboard", mb @ [ "serve"; "--data-dir"; Msgboard_service.board_data_dir ~root ~cell_id; "--host"; "127.0.0.1"; "--port"; string_of_int mport ]) ]
           in
           let run = run_dir ~root cell_id in
           let cdir = State_store.cell_dir root cell_id in
