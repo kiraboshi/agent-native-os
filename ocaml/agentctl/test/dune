@@ -1005,3 +1005,9 @@
  (name test_approval_socket_service)
  (modules test_approval_socket_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_peer_service)
+ (modules test_approval_peer_service)
+ (libraries agentctl_core yojson unix str))
