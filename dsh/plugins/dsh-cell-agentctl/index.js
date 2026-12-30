@@ -56,6 +56,44 @@ call returns JSON; read the JSON, do not parse prose.
 - action "provision" with cell_id (provision_action check|apply|uninstall).
 - action "bootstrap" with cell_id — comms → dsh → seed → fleet.
 
+## Tiers
+
+- **tier-1 (same-uid)** — no root needed; loopback-only network, no egress.
+- **tier-2 (service-account)** — dedicated UID/account; needs root provisioning
+  (netns, bridge, optional egress allowlist). A non-root controller drives the
+  sandbox via a per-cell \`sudo -n nsenter\` rule installed by provisioning.
+
+## Before start on a tier-2 cell
+
+1. \`provision\` with provision_action "check". If it reports \`NEEDS_ROOT\`, ask
+   the operator to run (never run sudo yourself):
+   \`sudo <checkout>/scripts/provision-cell.sh --apply --cell <id>\`
+2. If the shared llmproxy gateway must bind the bridge address
+   (10.200.0.1), the operator restarts it: \`systemctl --user restart llmproxy.service\`.
+3. \`start\` with cell_id.
+4. \`dsh init\` (\`agentctl cell dsh init <id>\`) — re-applies the quota rewrite
+   after any profile render. Then \`dsh start\` (\`agentctl cell dsh start <id>\`).
+
+## Shared llmproxy gateway
+
+- Controller config \`~/.config/agent-native-os/llmproxy-gateway.json\`:
+  \`{"url": "http://10.200.0.1:18080", "state": "<gateway state dir>"}\`.
+  Env \`AGENTCTL_LLMPROXY_URL\` / \`AGENTCTL_LLMPROXY_STATE\` win over the file.
+- The gateway runs with \`--host 127.0.0.1,10.200.0.1\` (loopback for host DSH,
+  bridge for cells).
+- A cell whose egress allowlist includes \`"10.200.0.1 tcp 18080"\` uses it:
+  its DSH profile baseURL is \`<gateway>/p/<provider>\` with apiKeyEnv
+  \`CELL_QUOTA_KEY\`. LLM calls are ledgered under principal \`cell-<id>\`.
+- Runbook: \`docs/notes/cells-llmproxy-runbook.md\`.
+
+## Teardown
+
+- \`destroy\` with cell_id and confirm=cell_id, then the operator runs
+  \`sudo scripts/provision-cell.sh --uninstall --cell <id>\` (removes the
+  sudoers rule, nft table, veth/netns, cgroup, and the cell account). Leftover
+  processes in the cell's netns/cgroup or a busy account can make removal
+  partial — stop the cell first and re-check.
+
 ## Rules
 
 - A cell is a security boundary: never widen isolation to get work done; ask the operator.
