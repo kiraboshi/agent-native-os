@@ -469,3 +469,19 @@ Closed in this cycle (cells use the shared in-house llmproxy gateway):
   gateway `/health` through its veth, a per-cell key is issued on the shared
   state, and the rendered profile shows
   `baseURL: http://10.200.0.1:18080/p/trymorse` + `apiKeyEnv: CELL_QUOTA_KEY`.
+
+Host enablement (shared gateway on this machine):
+
+- llmproxy user unit now runs the branch build with
+  `--host 127.0.0.1,10.200.0.1` (an unbindable address — the bridge before
+  provisioning — is skipped with a warning, so loopback keeps serving).
+- Controller gateway config: `~/.config/agent-native-os/llmproxy-gateway.json`
+  `{"url": "http://10.200.0.1:18080", "state": "<gateway state dir>"}`
+  (env `AGENTCTL_LLMPROXY_URL`/`AGENTCTL_LLMPROXY_STATE` still win; tests
+  isolate via `AGENTCTL_LLMPROXY_CONFIG=/nonexistent`).
+- A tier-2 cell `c-3d4d98b2` with `egress = ["10.200.0.1 tcp 18080"]` is
+  created; the remaining root step is
+  `sudo scripts/provision-cell.sh --apply --cell c-3d4d98b2` (creates the
+  bridge, netns, veth, nft allowlist), then
+  `systemctl --user restart llmproxy.service` (bind 10.200.0.1) and
+  `cell start c-3d4d98b2`.
