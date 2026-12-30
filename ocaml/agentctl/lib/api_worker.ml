@@ -64,7 +64,17 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
                       int_of_string_opt inner = None
                   | _ -> false
                 in
-                if max_depth_invalid then Json_util.error "cell_error" "invalid literal for int() with base 10"
+                if max_depth_invalid then
+                  let v =
+                    match List.find_opt (fun l -> String.trim l <> "" && String.starts_with ~prefix:"max_depth" (String.trim l)) (String.split_on_char '\n' spec_text) with
+                    | None -> ""
+                    | Some l -> (
+                        match String.index_opt l '=' with
+                        | None -> ""
+                        | Some i -> String.trim (String.sub l (i + 1) (String.length l - i - 1)))
+                  in
+                  let inner = if String.length v >= 2 then String.sub v 1 (String.length v - 2) else v in
+                  Json_util.error "cell_error" ("invalid literal for int() with base 10: '" ^ inner ^ "'")
                 else
                 let spec = Spec.parse spec_text in
                 if spec.Spec.version <> 1 then `Assoc [ ("ok", `Bool false) ]
