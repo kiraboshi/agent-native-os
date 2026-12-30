@@ -672,3 +672,8 @@
  (name test_chain_verify_contract)
  (modules test_chain_verify_contract)
  (libraries agentctl_core yojson unix digestif))
+
+(test
+ (name test_chain_verify_tail_contract)
+ (modules test_chain_verify_tail_contract)
+ (libraries agentctl_core yojson unix))
