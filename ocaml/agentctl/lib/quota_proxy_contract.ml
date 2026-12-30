@@ -1,0 +1,37 @@
+(** Pure quota proxy start/stop and gateway key contracts. *)
+
+let gateway_skipped ~gateway = `Assoc [ ("started", `Bool false); ("skipped", `String "shared-gateway"); ("gateway", `String gateway) ]
+let supervisor_missing ~port = `Assoc [ ("started", `Bool false); ("port", `Int port); ("error", `String "cell supervisor not running (start comms first)") ]
+let supervisor_refused ~port = `Assoc [ ("started", `Bool false); ("port", `Int port); ("error", `String "supervisor refused quota service") ]
+let already_running ~port = `Assoc [ ("already_running", `Bool true); ("port", `Int port) ]
+let started_response ~started ~port ~in_cell_netns = `Assoc (("started", `Bool started) :: ("port", `Int port) :: (if in_cell_netns then [ ("in_cell_netns", `Bool true) ] else []))
+let nonisolated_started ~started ~port ~pid = `Assoc [ ("started", `Bool started); ("port", `Int port); ("pid", `Int pid) ]
+let serve_argv ~binary ~port ~state = [ binary; "serve"; "--host"; "127.0.0.1"; "--port"; string_of_int port; "--state"; state ]
+let serve_host = "127.0.0.1"
+let serve_command = "serve"
+let serve_port_flag = "--port"
+let serve_host_flag = "--host"
+let serve_state_flag = "--state"
+let proxy_wait_timeout = 15.0
+let proxy_stop_timeout = 5.0
+let proxy_pid_file = "quota.pid"
+let proxy_log_file = "quota.log"
+let proxy_principal_prefix = "cell-"
+let gateway_mode = "shared-gateway"
+let gateway_key_file = "quota-key.txt"
+let gateway_key_path ~cell_dir = Filename.concat (Filename.concat cell_dir "dsh-home") "quota-key.txt"
+let gateway_key_error = "AGENTCTL_LLMPROXY_STATE not set/not a dir; cannot issue a per-cell gateway key"
+let gateway_key_issue_command = [ "key"; "issue" ]
+let gateway_key_principal ~cell_id = "cell-" ^ cell_id
+let gateway_key_issue_argv ~binary ~state ~cell_id ~provider ~max_tokens = [ binary; "key"; "issue"; "--principal"; gateway_key_principal ~cell_id; "--provider"; provider; "--max-tokens-per-hour"; string_of_int max_tokens; "--state"; state ]
+let gateway_key_mode = 0o600
+let gateway_key_env = "CELL_QUOTA_KEY"
+let gateway_key_file_mode = 0o600
+let proxy_health_path = "/health"
+let proxy_base_path ~port = Printf.sprintf "http://127.0.0.1:%d/v1" port
+let gateway_base_path ~gateway ~provider = gateway ^ "/p/" ^ provider
+let profile_patch_path ~cell_dir ~profile = Filename.concat (Filename.concat (Filename.concat (Filename.concat cell_dir "dsh-home") "profiles") profile) "cordis.patch.yml"
+let api_key_env_pattern = "apiKeyEnv:"
+let base_url_pattern = "baseURL:"
+let quota_key_file_name = "quota-key.txt"
+let proxy_start_exit_ok = 0

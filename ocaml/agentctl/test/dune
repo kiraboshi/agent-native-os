@@ -607,3 +607,8 @@
  (name test_quota_gateway_contract)
  (modules test_quota_gateway_contract)
  (libraries agentctl_core yojson unix uri))
+
+(test
+ (name test_quota_proxy_contract)
+ (modules test_quota_proxy_contract)
+ (libraries agentctl_core yojson unix))
