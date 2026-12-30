@@ -530,5 +530,53 @@ class BootstrapTests(CliLifecycleTests):
         self.assertIn("cell.bootstrap_step", chain)
 
 
+class UnprivilegedGapTests(CliLifecycleTests):
+    def test_fleet_status_has_health(self):
+        self._create()
+        r = run_cli(self.root, "cell", "fleet", "status")
+        out = self._json(r)
+        self.assertEqual(out["count"], 1)
+        self.assertIn("health", out["cells"][0])
+        self.assertIn("mirror_lag", out["cells"][0]["health"])
+
+    def test_comms_audit_clean_cell(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "comms", "audit", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self._json(r)
+        self.assertEqual(out["count"], 0)
+
+    def test_comms_audit_detects_token_shaped_string(self):
+        cid = self._create()
+        bdata = self.root / "cells" / cid / "comms" / "msgboard" / "board-data"
+        bdata.mkdir(parents=True, exist_ok=True)
+        (bdata / "blob.txt").write_text("leaked: fbt_0123456789abcdef."
+                                        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        r = run_cli(self.root, "cell", "comms", "audit", cid)
+        out = self._json(r)
+        self.assertGreaterEqual(out["count"], 1)
+        chain = (self.root / "cells" / cid / "comms" / "audit" /
+                 "comms.jsonl").read_text()
+        self.assertIn("comms.token_leak", chain)
+
+    def test_mirror_lag_throttles_snapshot(self):
+        cid = self._create()
+        spool = self.root / "cells" / cid / "mirror" / "spool"
+        spool.mkdir(parents=True, exist_ok=True)
+        for i in range(10001):
+            (spool / f"{i}.json").write_text("{}")
+        r = run_cli(self.root, "cell", "snapshot", cid)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("mirror_lag", r.stderr)
+        chain = (self.root / "cells" / cid / "audit" / "cell.jsonl").read_text()
+        self.assertIn("mirror.lag", chain)
+
+    def test_bootstrap_skip_online_wait_flag(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "bootstrap", "--only", "register",
+                    "--skip-online-wait", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

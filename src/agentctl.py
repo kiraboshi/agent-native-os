@@ -3468,6 +3468,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--uninstall", action="store_true",
                    help="cell provision: remove principal/cgroup/netns")
     p.add_argument("--to", help="cell clone: target cell.toml")
+    p.add_argument("--online-timeout", type=float, default=None,
+                   help="bootstrap: seconds to wait for the cell.online post "
+                        "(default 60)")
+    p.add_argument("--skip-online-wait", action="store_true",
+                   help="bootstrap: do not wait for the cell.online post")
+    p.add_argument("--watch", action="store_true",
+                   help="status/fleet: poll and re-emit status")
+    p.add_argument("--interval", type=float, default=2.0,
+                   help="--watch interval in seconds (default 2)")
     p.set_defaults(func=cmd_cell)
 
     args = ap.parse_args(argv)

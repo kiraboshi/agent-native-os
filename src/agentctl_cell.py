@@ -544,6 +544,31 @@ def _cell_health(cell: dict[str, Any]) -> dict[str, Any]:
 
 
 def cell_status(args) -> int:
+    if getattr(args, "watch", False):
+        interval = float(getattr(args, "interval", 2.0) or 2.0)
+        try:
+            while True:
+                rc = cell_status(_StatusOnce(args))
+                sys.stdout.flush()
+                time.sleep(interval)
+        except KeyboardInterrupt:
+            return 0
+    return _cell_status_once(args)
+
+
+class _StatusOnce:
+    """A copy of args with --watch cleared (for the polling loop)."""
+
+    def __init__(self, args):
+        self._a = args
+
+    def __getattr__(self, name):
+        if name == "watch":
+            return False
+        return getattr(self._a, name)
+
+
+def _cell_status_once(args) -> int:
     cid = _cid(args)
     cell = _read_cell(cid)
     cdir = _cell_dir(cid)
@@ -710,6 +735,88 @@ def _msgboard_bin(cell: dict[str, Any] | None = None) -> str | None:
     return w
 
 
+def _msgboard_source() -> tuple[Path, Path] | None:
+    """(src_dir, site_packages) of the host msgboard install, if present."""
+    base = (Path.home() / "Documents/deepseek-harness/default-workspace/fleet/"
+            "fireworks-deepseek/msgboard")
+    repo_src = base / "repo" / "src"
+    venv = base / "venv" / "lib"
+    if not repo_src.is_dir():
+        return None
+    for sp in venv.glob("python*/site-packages"):
+        if sp.is_dir():
+            return repo_src, sp
+    return None
+
+
+def _msgboard_stage_dir() -> Path:
+    d = G["RUNTIME_DIR"] / "cells" / "msgboard"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _stage_msgboard() -> Path | None:
+    """Stage msgboard (src + site-packages) into a sandbox-visible dir.
+
+    The host msgboard lives in a venv under the controller's home, which an
+    isolated cell's mount namespace masks. Copy the package + deps once to
+    `runtime/cells/msgboard/` (controller-owned, outside the cell root) so
+    the cell can run it with the /nix/store python.
+    """
+    src = _msgboard_source()
+    if src is None:
+        return None
+    src_dir, sp = src
+    stage = _msgboard_stage_dir()
+    marker = stage / ".staged"
+    if marker.exists() and (stage / "src" / "msgboard").is_dir():
+        return stage
+    for name, from_dir in (("src", src_dir), ("sp", sp)):
+        dst = stage / name
+        if dst.exists():
+            shutil.rmtree(dst, ignore_errors=True)
+        try:
+            shutil.copytree(from_dir, dst)
+        except Exception:
+            return None
+    marker.write_text(_now())
+    return stage
+
+
+def _sandbox_python314() -> str | None:
+    """A python 3.14 interpreter under /nix/store (bound into the sandbox)."""
+    prof = Path("/nix/var/nix/profiles/default/bin/python3.14")
+    for cand in (Path.home() / ".nix-profile/bin/python3.14", prof):
+        try:
+            real = cand.resolve()
+        except OSError:
+            continue
+        if real.exists() and str(real).startswith("/nix/store/"):
+            return str(real)
+    hits = sorted(Path("/nix/store").glob("*python3-3.14*/bin/python3.14"))
+    return str(hits[0]) if hits else None
+
+
+def _msgboard_argv(cell: dict[str, Any]) -> list[str] | None:
+    """argv that runs msgboard for this cell (sandbox-aware).
+
+    Isolated cells run the staged package with a /nix/store python; the
+    non-isolated tier uses the venv binary directly.
+    """
+    isolated = _isolation_active(cell)
+    if isolated:
+        stage = _stage_msgboard()
+        py = _sandbox_python314()
+        if stage is not None and py is not None:
+            boot = (f"import sys; sys.path[:0] = [{str(stage / 'src')!r}, "
+                    f"{str(stage / 'sp')!r}]; "
+                    "from msgboard.cli import main; raise SystemExit(main())")
+            return [py, "-c", boot]
+        return None
+    mb = _msgboard_bin(cell)
+    return [mb] if mb else None
+
+
 def _render_prosody_cfg(cell: dict[str, Any], isolated: bool | None = None) -> Path:
     cdir = _cell_dir(cell["id"])
     if isolated is None:
@@ -810,6 +917,17 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
             cur += "/" + part
             args += ["--dir", cur]
         args += ["--ro-bind", rts, rts]
+    # The staged msgboard package may live under a masked path (e.g. a test
+    # root under /tmp, or the controller's home); bind it read-only so the
+    # cell can run it.
+    stage = _msgboard_stage_dir()
+    if stage.is_dir():
+        sts = str(stage)
+        cur = ""
+        for part in [p for p in sts.split("/") if p][:-1]:
+            cur += "/" + part
+            args += ["--dir", cur]
+        args += ["--ro-bind", sts, sts]
     # The cell root is bound rw at its own path. Its ancestors (cells/, the
     # checkout, the user's home) may be masked above, so recreate the chain
     # as empty dirs first (bwrap creates missing parents of a bind target).
@@ -1105,15 +1223,74 @@ def _cell_port_open(cell: dict[str, Any], port: int,
 
 
 def _cell_http_get(cell: dict[str, Any], port: int, path: str,
-                   timeout: float = 3.0) -> Any:
+                   timeout: float = 3.0,
+                   token: str | None = None) -> Any:
     """GET a JSON endpoint from inside the cell's netns (via its supervisor)."""
-    script = (f"import urllib.request,sys\n"
-              f"with urllib.request.urlopen('http://127.0.0.1:{port}{path}',"
-              f"timeout={timeout}) as r: sys.stdout.write(r.read().decode())")
+    hdr = {"Authorization": f"Bearer {token}"} if token else {}
+    script = (f"import json,urllib.request,sys\n"
+              f"req=urllib.request.Request('http://127.0.0.1:{port}{path}',"
+              f"headers={hdr!r})\n"
+              f"with urllib.request.urlopen(req,timeout={timeout}) as r: "
+              f"sys.stdout.write(r.read().decode())")
     r = _cell_service_probe(cell, script, timeout=timeout + 5)
     if r.returncode != 0:
         raise RuntimeError((r.stdout or "").strip()[-300:])
     return json.loads(r.stdout)
+
+
+def _cell_http_post(cell: dict[str, Any], port: int, path: str,
+                    body: dict[str, Any], timeout: float = 3.0,
+                    token: str | None = None) -> Any:
+    """POST JSON to an endpoint inside the cell's netns."""
+    hdr = {"Content-Type": "application/json"}
+    if token:
+        hdr["Authorization"] = f"Bearer {token}"
+    script = (f"import json,urllib.request,sys\n"
+              f"req=urllib.request.Request('http://127.0.0.1:{port}{path}',"
+              f"data=json.dumps({body!r}).encode(),headers={hdr!r})\n"
+              f"with urllib.request.urlopen(req,timeout={timeout}) as r: "
+              f"sys.stdout.write(r.read().decode())")
+    r = _cell_service_probe(cell, script, timeout=timeout + 5)
+    if r.returncode != 0:
+        raise RuntimeError((r.stdout or "").strip()[-300:])
+    return json.loads(r.stdout)
+
+
+def _msgboard_operator_token(cdir: Path) -> str | None:
+    f = cdir / "comms" / "msgboard" / "board-data" / "operator.token"
+    try:
+        return f.read_text().strip() or None
+    except OSError:
+        return None
+
+
+def _msgboard_messages(cell: dict[str, Any], channel: str,
+                       limit: int = 200) -> list[dict[str, Any]]:
+    """List a channel's messages via the msgboard API (inside the cell netns)."""
+    _, mport = _comms_ports(cell)
+    tok = _msgboard_operator_token(_cell_dir(cell["id"]))
+    if not tok:
+        return []
+    try:
+        chans = _cell_http_get(cell, mport, "/v1/channels", token=tok)
+    except Exception:
+        return []
+    cid_ch = None
+    for ch in (chans.get("channels") or []) if isinstance(chans, dict) else []:
+        if ch.get("name") == channel:
+            cid_ch = ch.get("id")
+            break
+    if cid_ch is None:
+        return []
+    try:
+        data = _cell_http_get(cell, mport,
+                              f"/v1/channels/{cid_ch}/messages?limit={limit}",
+                              token=tok)
+    except Exception:
+        return []
+    if isinstance(data, dict):
+        return data.get("messages") or []
+    return data if isinstance(data, list) else []
 
 
 def _comms_ports(cell: dict[str, Any]) -> tuple[int, int]:
@@ -1200,18 +1377,19 @@ def comms_start(args) -> int:
     services.append(("prosody", [_prosody_bin(), "--config", str(cfg), "-F"]))
 
     # --- msgboard ---
-    mb = _msgboard_bin(cell)
+    mb_argv = _msgboard_argv(cell)
     data = cdir / "comms" / "msgboard" / "board-data"
-    if mb:
+    if mb_argv:
         if not iso and _port_open(mport):
             return _err(f"port {mport} already in use", "port_in_use")
         if not (data / "board.db").exists():
-            r = subprocess.run([mb, "init", "--data-dir", str(data)],
+            r = subprocess.run([*mb_argv, "init", "--data-dir", str(data)],
                                capture_output=True, text=True, timeout=60)
             if r.returncode != 0:
                 return _err(f"msgboard init failed: {r.stderr.strip()}",
                             "comms_failed")
-        services.append(("msgboard", [mb, "serve", "--data-dir", str(data),
+        services.append(("msgboard", [*mb_argv, "serve",
+                                      "--data-dir", str(data),
                                       "--host", "127.0.0.1",
                                       "--port", str(mport)]))
 
@@ -1221,7 +1399,7 @@ def comms_start(args) -> int:
                     f"{sup_pid}); see run/supervisor.log",
                     "comms_failed")
     started["prosody"] = {"c2s_port": c2s, "domain": cell["xmpp"]["domain"]}
-    if mb:
+    if mb_argv:
         if not _wait_port(mport, 20, cell=cell):
             return _err(f"msgboard did not open {mport} (supervisor pid "
                         f"{sup_pid})", "comms_failed")
@@ -1753,6 +1931,28 @@ def cell_bootstrap(args) -> int:
         if r.returncode != 0:
             return fail("seed", (r.stderr or r.stdout)[-300:])
         ok("seed", {"seed": "posted to #tasks"})
+        # Spec §6: the root agent's first action must be a signed msgboard
+        # post `cell.online` within 60 s, else bootstrap_failed{step=seed}.
+        timeout = float(getattr(args, "online_timeout", None) or 60)
+        if not getattr(args, "skip_online_wait", False):
+            deadline = time.time() + timeout
+            online = False
+            while time.time() < deadline:
+                for ch in ("general", "tasks", "alerts"):
+                    for m in _msgboard_messages(cell, ch, limit=50):
+                        text = (m.get("text") or m.get("body") or "")
+                        if "cell.online" in str(text):
+                            online = True
+                            break
+                    if online:
+                        break
+                if online:
+                    break
+                time.sleep(2.0)
+            if not online:
+                return fail("seed",
+                            f"no cell.online msgboard post within {timeout:.0f}s")
+            ok("online", {"timeout": timeout})
     # 4. fleet registration + bootstrap_ok + TTL clock
     if want("register"):
         cell = _read_cell(cid)
@@ -2501,6 +2701,9 @@ def cell_snapshot(args) -> int:
     if not v["ok"] and not getattr(args, "force", False):
         return _err("audit chain unverified; pass --force to snapshot anyway",
                     "audit_unverified")
+    if _mirror_throttle_check(cell) and not getattr(args, "force", False):
+        return _err("mirror lag throttle: spool over limits (mirror.lag); "
+                    "pass --force to snapshot anyway", "mirror_lag")
     snaps = cdir / "snapshots"
     snaps.mkdir(exist_ok=True)
     sid = f"s-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
@@ -2611,7 +2814,7 @@ def cell_reprovision(args) -> int:
 
 # --- fleet status (spec/cell.md §8/§9) --------------------------------------
 
-def fleet_status(_args) -> int:
+def _fleet_once(_args) -> int:
     cells = []
     d = _cells_dir()
     if d.is_dir():
@@ -2620,11 +2823,126 @@ def fleet_status(_args) -> int:
                 c = json.loads(p.read_text())
             except Exception:
                 continue
-            cells.append({"id": c["id"], "status": c["status"],
+            health = _cell_health(c)
+            state = c["status"]
+            if (c.get("audit") or {}).get("verified") is False or \
+                    health["mirror_lag"] > 1000:
+                state = "QUARANTINED"
+            elif state == "active" and (health["memory_pressure_avg10"] > 25
+                                        or health["oom_kill"] > 0):
+                state = "DEGRADED"
+            cells.append({"id": c["id"], "status": state,
                           "tier": c["tier"],
-                          "mirror_integrity": c["mirror"]["integrity"]})
+                          "mirror_integrity": c["mirror"]["integrity"],
+                          "health": health})
     print(json.dumps({"cells": cells, "count": len(cells)}, indent=2))
     return 0
+
+
+def fleet_status(args) -> int:
+    if getattr(args, "watch", False):
+        interval = float(getattr(args, "interval", 2.0) or 2.0)
+        try:
+            while True:
+                _fleet_once(args)
+                sys.stdout.flush()
+                time.sleep(interval)
+        except KeyboardInterrupt:
+            return 0
+    return _fleet_once(args)
+
+
+# --- token-leak auditor (spec/cell.md §5) -----------------------------------
+
+_TOKEN_SHAPE = re.compile(r"fbt_[0-9a-f]{16}\.[A-Za-z0-9_-]{20,}")
+
+
+def comms_token_audit(cell: dict[str, Any]) -> dict[str, Any]:
+    """Scan msgboard messages + board blobs for token-shaped strings.
+
+    A leaked bearer token (`fbt_<cred_id>.<secret>`) in any channel message
+    or blob is audited as `comms.token_leak` and the operator token is
+    rotated (reissue). Returns the audit result.
+    """
+    cid = cell["id"]
+    cdir = _cell_dir(cid)
+    hits: list[dict[str, Any]] = []
+    for ch in ("general", "tasks", "alerts"):
+        for m in _msgboard_messages(cell, ch, limit=200):
+            text = str(m.get("text") or m.get("body") or "")
+            if _TOKEN_SHAPE.search(text):
+                hits.append({"channel": ch, "message_id": m.get("id"),
+                             "match": "token-shaped string"})
+    # scan the board data dir for token strings (blobs / sqlite text)
+    bdata = cdir / "comms" / "msgboard" / "board-data"
+    if bdata.is_dir():
+        for p in bdata.rglob("*"):
+            if p.is_file() and p.stat().st_size < 8 * 1024 * 1024:
+                try:
+                    raw = p.read_bytes()
+                except OSError:
+                    continue
+                if _TOKEN_SHAPE.search(raw.decode("utf-8", "ignore")):
+                    hits.append({"file": str(p.relative_to(cdir)),
+                                 "match": "token-shaped string"})
+    out = {"cell": cid, "leaks": hits, "count": len(hits)}
+    if hits:
+        _comms_audit(cid, "comms.token_leak", {"count": len(hits),
+                                               "targets": hits[:20]})
+        # revoke/reissue: rotate the operator token (controller-side only)
+        tok_file = bdata / "operator.token"
+        if tok_file.exists():
+            try:
+                tok_file.write_text(secrets.token_urlsafe(32))
+                os.chmod(tok_file, 0o600)
+                _comms_audit(cid, "comms.token_reissue",
+                             {"kind": "operator_token"})
+            except OSError:
+                pass
+    return out
+
+
+def cell_comms_token_audit(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    out = comms_token_audit(cell)
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+# --- mirror lag throttle (spec/cell.md §8) ----------------------------------
+
+MIRROR_MAX_RECORDS = 10_000
+MIRROR_MAX_BYTES = 256 * 1024 * 1024
+
+
+def _mirror_lag_state(cell: dict[str, Any]) -> dict[str, Any]:
+    cdir = _cell_dir(cell["id"])
+    spool = cdir / "mirror" / "spool"
+    records = sorted(spool.glob("*.json")) if spool.is_dir() else []
+    total = 0
+    try:
+        total = sum(p.stat().st_size for p in records)
+    except OSError:
+        pass
+    throttled = (len(records) > MIRROR_MAX_RECORDS
+                 or total > MIRROR_MAX_BYTES)
+    return {"records": len(records), "bytes": total,
+            "throttled": throttled, "max_records": MIRROR_MAX_RECORDS,
+            "max_bytes": MIRROR_MAX_BYTES}
+
+
+def _mirror_throttle_check(cell: dict[str, Any]) -> bool:
+    """Record `mirror.lag` and return True when the spool is over limits."""
+    st = _mirror_lag_state(cell)
+    if st["throttled"]:
+        try:
+            _chain_append(_cell_dir(cell["id"]) / "audit" / "cell.jsonl",
+                          {"cell_id": cell["id"], "actor": "cell-controller",
+                           "action": "mirror.lag", "detail": st})
+        except Exception:
+            pass
+    return st["throttled"]
 
 
 
@@ -2658,7 +2976,10 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
             return comms_register(args)
         if sub == "snapshot":
             return comms_snapshot(args)
-        raise SystemExit("agentctl cell comms: start|stop|status|register|snapshot")
+        if sub == "audit":
+            return cell_comms_token_audit(args)
+        raise SystemExit("agentctl cell comms: start|stop|status|register|"
+                         "snapshot|audit")
     if action == "dsh":
         sub = _sub(args)
         if sub == "init":
