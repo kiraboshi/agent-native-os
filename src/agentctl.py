@@ -3436,10 +3436,15 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("cell", help="commission isolated agent systems (spec/cell.md)")
     p.add_argument("cell_action",
                    choices=["create", "list", "show", "status", "destroy",
-                            "gc", "init-spec", "comms", "dsh", "bootstrap"])
+                            "gc", "init-spec", "comms", "dsh", "bootstrap",
+                            "provision", "audit", "mirror", "quota",
+                            "evidence", "start", "stop", "snapshot", "clone",
+                            "reprovision", "fleet"])
     p.add_argument("cell_sub", nargs="?",
-                   help="sub-action for comms (start|stop|status|register) "
-                        "or dsh (init|start|stop)")
+                   help="sub-action for comms (start|stop|status|register|"
+                        "snapshot), dsh (init|start|stop), audit (verify), "
+                        "mirror (status), quota (show|reset), evidence "
+                        "(collect)")
     p.add_argument("--name", help="comms register: account name")
     p.add_argument("--install", action="store_true",
                    help="dsh init: also run dsh plugin install (pnpm)")
@@ -3453,6 +3458,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--apply", action="store_true", help="gc: actually reap")
     p.add_argument("--out", help="init-spec: output path (default cell.toml)")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--check", action="store_true",
+                   help="cell provision: --check only (OK/MISSING/DRIFT)")
+    p.add_argument("--uninstall", action="store_true",
+                   help="cell provision: remove principal/cgroup/netns")
+    p.add_argument("--to", help="cell clone: target cell.toml")
     p.set_defaults(func=cmd_cell)
 
     args = ap.parse_args(argv)

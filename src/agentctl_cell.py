@@ -410,11 +410,30 @@ def cell_create(args) -> int:
     return 0
 
 
+_CID_RE = re.compile(CELL_ID_RE)
+
+
 def _cid(args) -> str:
-    cid = getattr(args, "id", None) or getattr(args, "cell_id", None)
-    if not cid:
-        raise SystemExit("agentctl cell: cell id required")
-    return cid
+    """Resolve the cell id from --id, the positional cell_id, or — when a
+    single-id verb is invoked as `cell <verb> <id>` — from cell_sub."""
+    for cand in (getattr(args, "id", None), getattr(args, "cell_id", None),
+                 getattr(args, "cell_sub", None)):
+        if cand and _CID_RE.match(str(cand)):
+            return str(cand)
+    raise SystemExit("agentctl cell: cell id required")
+
+
+def _sub(args, default: str | None = None) -> str | None:
+    """Sub-action for verbs that take `cell <verb> <sub> [id]`.
+
+    When the positional after the verb is a cell id (e.g. `cell audit
+    verify c-…` puts `verify` in cell_sub and the id in cell_id), return the
+    default sub-action for the id-less form.
+    """
+    sub = getattr(args, "cell_sub", None)
+    if sub and not _CID_RE.match(str(sub)):
+        return sub
+    return default
 
 
 def cell_show(args) -> int:
@@ -1409,6 +1428,530 @@ def cell_bootstrap(args) -> int:
     return 0
 
 
+# --- generic hash chain (spec/cell.md §8) ------------------------------------
+
+def _chain_path(cdir: Path, rel: str) -> Path:
+    return cdir / rel
+
+
+def _chain_append(path: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """Append a hash-chained record to a JSONL chain (flock/fsync/0600)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    prev_hash = ""
+    seq = 0
+    if path.exists():
+        last = b""
+        with open(path, "rb") as f:
+            for line in f:
+                if line.strip():
+                    last = line
+        if last:
+            try:
+                rec = json.loads(last)
+                prev_hash = rec.get("hash", "")
+                seq = int(rec.get("seq", 0))
+            except Exception:
+                pass
+    rec = {"seq": seq + 1, "ts": _now(), **record, "prev_hash": prev_hash}
+    blob = json.dumps(rec, sort_keys=True, separators=(",", ":")).encode()
+    rec["hash"] = hashlib.sha256(blob).hexdigest()
+    lock = path.with_suffix(path.suffix + ".lock")
+    with open(lock, "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        with open(path, "a") as f:
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return rec
+
+
+def verify_chain(path: Path) -> dict[str, Any]:
+    """Verify a cell-format hash chain; report the first broken record."""
+    out: dict[str, Any] = {"path": str(path), "ok": True, "records": 0,
+                           "first_bad_seq": None, "reason": None,
+                           "last_hash": None}
+    if not path.exists():
+        out["ok"] = False
+        out["reason"] = "chain does not exist"
+        return out
+    prev = ""
+    expected_seq = 1
+    with open(path, "r", encoding="utf-8") as f:
+        for lineno, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            out["records"] += 1
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError as e:
+                out["ok"] = False
+                out["first_bad_seq"] = lineno
+                out["reason"] = f"line {lineno}: invalid JSON: {e}"
+                return out
+            if not isinstance(rec, dict):
+                out["ok"] = False
+                out["first_bad_seq"] = lineno
+                out["reason"] = f"line {lineno}: not an object"
+                return out
+            if rec.get("prev_hash", "") != prev:
+                out["ok"] = False
+                out["first_bad_seq"] = rec.get("seq", lineno)
+                out["reason"] = (f"seq {rec.get('seq')}: prev_hash mismatch "
+                                 f"(want {prev[:12]}…)")
+                return out
+            if int(rec.get("seq", 0)) != expected_seq:
+                out["ok"] = False
+                out["first_bad_seq"] = rec.get("seq", lineno)
+                out["reason"] = (f"seq gap: got {rec.get('seq')}, "
+                                 f"want {expected_seq}")
+                return out
+            given = rec.pop("hash", None)
+            blob = json.dumps(rec, sort_keys=True, separators=(",", ":")).encode()
+            want = hashlib.sha256(blob).hexdigest()
+            rec["hash"] = given
+            if given != want:
+                out["ok"] = False
+                out["first_bad_seq"] = rec.get("seq", lineno)
+                out["reason"] = f"seq {rec.get('seq')}: hash mismatch"
+                return out
+            prev = given
+            expected_seq += 1
+    out["last_hash"] = prev or None
+    return out
+
+
+# --- provision (spec/cell.md §4/§9) -----------------------------------------
+
+def _provision_script() -> Path:
+    return _checkout_root() / "scripts" / "provision-cell.sh"
+
+
+def cell_provision(args) -> int:
+    """Root-side principal/cgroup/netns materialization (wraps the script)."""
+    cid = _cid(args)
+    cell = _read_cell(cid)   # must exist
+    script = _provision_script()
+    if not script.exists():
+        return _err(f"provision script missing: {script}", "provision_failed")
+    check = getattr(args, "check", False)
+    uninstall = getattr(args, "uninstall", False)
+    if not (check or uninstall or getattr(args, "apply", False)):
+        # default: --check
+        check = True
+    if check:
+        r = subprocess.run([str(script), "--check", "--cell", cid],
+                           capture_output=True, text=True, timeout=60)
+        ok = r.returncode == 0
+        if ok:
+            cell["status"] = ("provisioned" if cell["status"] == "created"
+                              else cell["status"])
+            _write_cell(cid, cell)
+        out = {"cell": cid, "check": ok, "rc": r.returncode,
+               "stdout": r.stdout.strip(), "stderr": r.stderr.strip()}
+        print(json.dumps(out, indent=2))
+        return 0 if ok else 1
+    # apply / uninstall: the script itself enforces NEEDS_ROOT (exit 3)
+    flag = "--uninstall" if uninstall else "--apply"
+    r = subprocess.run([str(script), flag, "--cell", cid],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode == _needs_root():
+        print(r.stdout.strip() or r.stderr.strip(), file=sys.stderr)
+        return _needs_root()
+    out = {"cell": cid, "applied": r.returncode == 0,
+           "rc": r.returncode, "stdout": r.stdout.strip(),
+           "stderr": r.stderr.strip()}
+    if r.returncode == 0 and not uninstall:
+        cell["status"] = "provisioned" if cell["status"] == "created" \
+            else cell["status"]
+        _write_cell(cid, cell)
+        _audit(cid, "cell.provision", {"action": "apply"})
+    print(json.dumps(out, indent=2))
+    return 0 if r.returncode == 0 else 1
+
+
+# --- audit verify / mirror status (spec/cell.md §8) -------------------------
+
+def cell_audit(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
+    sub = _sub(args, "verify")
+    if sub != "verify":
+        raise SystemExit("agentctl cell audit: verify")
+    chains = {}
+    main = verify_chain(cdir / "audit" / "cell.jsonl")
+    chains["audit/cell.jsonl"] = main
+    for p in sorted((cdir / "audit" / "dsh").glob("*.jsonl")) \
+            if (cdir / "audit" / "dsh").is_dir() else []:
+        chains[f"audit/dsh/{p.name}"] = verify_chain(p)
+    comms = cdir / "comms" / "audit" / "comms.jsonl"
+    if comms.exists():
+        chains["comms/audit/comms.jsonl"] = verify_chain(comms)
+    ok = all(c["ok"] for c in chains.values())
+    out = {"cell": cid, "ok": ok, "chains": chains,
+           "head_hash": main.get("last_hash")}
+    if main.get("last_hash"):
+        cell.setdefault("audit", {})["head_hash"] = main["last_hash"]
+        _write_cell(cid, cell)
+    print(json.dumps(out, indent=2))
+    return 0 if ok else 1
+
+
+def cell_mirror(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
+    sub = _sub(args, "status")
+    if sub != "status":
+        raise SystemExit("agentctl cell mirror: status")
+    spool = cdir / "mirror" / "spool"
+    records = sorted(spool.glob("*.json")) if spool.is_dir() else []
+    lag = 0
+    try:
+        seqs = sorted(int(p.stem) for p in records if p.stem.isdigit())
+        if seqs:
+            lag = seqs[-1] - len(seqs) + 1 if seqs[0] > 1 else 0
+    except Exception:
+        pass
+    out = {"cell": cid, "integrity": cell["mirror"]["integrity"],
+           "spool_records": len(records), "lag": lag,
+           "quarantined": cell["status"] == "QUARANTINED",
+           "spool_dir": str(spool)}
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+# --- quota (spec/cell.md §7) ------------------------------------------------
+
+def _llmproxy_bin() -> list[str]:
+    return [sys.executable, str(Path(__file__).resolve().parent / "llmproxy.py")]
+
+
+def _quota_ledger(cdir: Path) -> Path:
+    return cdir / "budget" / "quota.json"
+
+
+def cell_quota(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
+    sub = _sub(args, "show")
+    ledger_path = _quota_ledger(cdir)
+    state = {"cell": cid, "port": cell["quota"]["port"],
+             "tokens_per_hour": cell["quota"]["tokens_per_hour"],
+             "ledger": str(ledger_path)}
+    if ledger_path.exists():
+        try:
+            state["ledger_data"] = json.loads(ledger_path.read_text())
+        except Exception as e:
+            state["ledger_error"] = str(e)
+    if sub == "show":
+        # if the cell quota proxy is running, surface its /health
+        if _port_open(cell["quota"]["port"]):
+            try:
+                import urllib.request
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{cell['quota']['port']}/health",
+                        timeout=3) as r:
+                    state["proxy_health"] = json.loads(r.read())
+            except Exception as e:
+                state["proxy_health_error"] = str(e)
+        print(json.dumps(state, indent=2))
+        return 0
+    if sub == "reset":
+        rec = {"cell": cid, "reset_at": _now(),
+               "previous": (json.loads(ledger_path.read_text())
+                            if ledger_path.exists() else None)}
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        ledger_path.write_text(json.dumps(
+            {"cell": cid, "reset_at": _now(), "tokens_used": 0},
+            indent=2, sort_keys=True))
+        _audit(cid, "cell.quota.reset", {"previous_ledger": bool(rec["previous"])})
+        print(json.dumps({"ok": True, "cell": cid, "reset": True}, indent=2))
+        return 0
+    raise SystemExit("agentctl cell quota: show|reset")
+
+
+# --- comms snapshot (spec/cell.md §5) ---------------------------------------
+
+def comms_snapshot(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
+    ev = cdir / "evidence" / "comms"
+    ev.mkdir(parents=True, exist_ok=True)
+    snap = {"cell": cid, "ts": _now(),
+            "domain": cell["xmpp"]["domain"],
+            "accounts": None, "mam_high_watermark": None}
+    acct = cdir / "agent-xmpp" / "accounts.json"
+    if acct.exists():
+        try:
+            snap["accounts"] = sorted(json.loads(acct.read_text()).keys())
+        except Exception:
+            snap["accounts"] = None
+    # MAM high-watermark: count archived messages in the Prosody data store.
+    data = cdir / "comms" / "prosody" / "data"
+    snap["data_files"] = sorted(
+        str(p.relative_to(data)) for p in data.rglob("*")
+        if p.is_file())[:200] if data.is_dir() else []
+    out = ev / f"snapshot-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    out.write_text(json.dumps(snap, indent=2, sort_keys=True))
+    _audit(cid, "comms.snapshot", {"path": str(out.relative_to(cdir))})
+    print(json.dumps({"ok": True, "cell": cid, "snapshot": str(out),
+                      "accounts": snap["accounts"]}, indent=2))
+    return 0
+
+
+# --- evidence collect / report (spec/cell.md §8) ----------------------------
+
+def _cell_audit_heads(cdir: Path) -> dict[str, Any]:
+    heads: dict[str, Any] = {}
+    main = verify_chain(cdir / "audit" / "cell.jsonl")
+    heads["audit/cell.jsonl"] = {"head": main.get("last_hash"),
+                                 "ok": main.get("ok"),
+                                 "records": main.get("records")}
+    comms = cdir / "comms" / "audit" / "comms.jsonl"
+    if comms.exists():
+        v = verify_chain(comms)
+        heads["comms/audit/comms.jsonl"] = {"head": v.get("last_hash"),
+                                            "ok": v.get("ok")}
+    return heads
+
+
+def cell_evidence(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
+    sub = _sub(args, "collect")
+    report_id = f"r-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+    out_dir = cdir / "evidence" / report_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    artifacts: list[dict[str, Any]] = []
+
+    def add(path: Path, rel: str) -> None:
+        if path.is_file():
+            h = hashlib.sha256(path.read_bytes()).hexdigest()
+            dst = out_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, dst)
+            artifacts.append({"path": rel, "sha256": h,
+                              "bytes": path.stat().st_size})
+
+    add(cdir / "cell.json", "cell.json")
+    add(cdir / "audit" / "cell.jsonl", "audit/cell.jsonl")
+    for p in sorted((cdir / "audit" / "dsh").glob("*.jsonl")) \
+            if (cdir / "audit" / "dsh").is_dir() else []:
+        add(p, f"audit/dsh/{p.name}")
+    comms = cdir / "comms" / "audit" / "comms.jsonl"
+    add(comms, "comms/audit/comms.jsonl")
+    for p in sorted((cdir / "evidence" / "comms").glob("*.json")) \
+            if (cdir / "evidence" / "comms").is_dir() else []:
+        add(p, f"comms/{p.name}")
+    report = {
+        "report_id": report_id, "cell": cid, "ts": _now(),
+        "tier": cell["tier"], "isolation": cell.get("isolation"),
+        "mirror_integrity": cell["mirror"]["integrity"],
+        "isolation_caveat": cell.get("isolation_caveat"),
+        "audit_heads": _cell_audit_heads(cdir),
+        "artifacts": artifacts,
+    }
+    (out_dir / "report.json").write_text(
+        json.dumps(report, indent=2, sort_keys=True))
+    _chain_append(cdir / "audit" / "cell.jsonl",
+                  {"cell_id": cid, "actor": "cell-controller",
+                   "action": "cell.evidence.collect",
+                   "detail": {"report_id": report_id,
+                              "artifacts": len(artifacts)}})
+    print(json.dumps({"ok": True, "cell": cid, "report_id": report_id,
+                      "report": str(out_dir / "report.json"),
+                      "artifacts": len(artifacts)}, indent=2))
+    return 0
+
+
+# --- start / stop (cell-level: comms + dsh) ---------------------------------
+
+def cell_start(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    if cell["status"] == "QUARANTINED":
+        return _err("cell is QUARANTINED; cannot start", "quarantined")
+    rc = comms_start(args)
+    if rc != 0:
+        return rc
+    rc = dsh_start(args)
+    if rc != 0:
+        return rc
+    cell = _read_cell(cid)
+    cell["status"] = "active"
+    cell["lifecycle"]["last_activity"] = _now()
+    _write_cell(cid, cell)
+    _audit(cid, "cell.start", {})
+    print(json.dumps({"ok": True, "cell": cid, "status": "active"}))
+    return 0
+
+
+def cell_stop(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    # stop DSH first, comms last (spec §9: drain, comms stopped last)
+    dsh_stop(args)
+    comms_stop(args)
+    cell = _read_cell(cid)
+    cell["status"] = "stopped"
+    _write_cell(cid, cell)
+    _audit(cid, "cell.stop", {})
+    print(json.dumps({"ok": True, "cell": cid, "status": "stopped"}))
+    return 0
+
+
+# --- snapshot / clone / reprovision (spec/cell.md §9) -----------------------
+
+def cell_snapshot(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
+    v = verify_chain(cdir / "audit" / "cell.jsonl")
+    if not v["ok"] and not getattr(args, "force", False):
+        return _err("audit chain unverified; pass --force to snapshot anyway",
+                    "audit_unverified")
+    snaps = cdir / "snapshots"
+    snaps.mkdir(exist_ok=True)
+    sid = f"s-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+    dst = snaps / sid
+    dst.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for sub in ("dsh-home", "workspace", "agent-xmpp", "comms", "budget"):
+        src = cdir / sub
+        if src.is_dir():
+            shutil.copytree(src, dst / sub, dirs_exist_ok=True)
+            copied += 1
+    meta = {"snapshot_id": sid, "cell": cid, "ts": _now(),
+            "audit_ok": v["ok"], "audit_head": v.get("last_hash"),
+            "subdirs": copied}
+    (dst / "snapshot.json").write_text(json.dumps(meta, indent=2,
+                                                  sort_keys=True))
+    _audit(cid, "cell.snapshot", {"snapshot_id": sid, "audit_ok": v["ok"]})
+    # enforce snapshot_retention
+    keep = int(cell["lifecycle"].get("snapshot_retention", 3))
+    existing = sorted(p for p in snaps.iterdir() if p.is_dir())
+    for old in existing[:-keep] if keep > 0 else []:
+        shutil.rmtree(old, ignore_errors=True)
+    print(json.dumps({"ok": True, "cell": cid, "snapshot_id": sid,
+                      "path": str(dst)}, indent=2))
+    return 0
+
+
+def cell_clone(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    if cell["status"] == "active":
+        return _err("clone requires a stopped source cell", "bad_state")
+    spec_path = getattr(args, "to", None) or getattr(args, "spec", None)
+    spec = _load_spec(spec_path)
+    errs = _validate_spec(spec)
+    if errs:
+        return _err("; ".join(errs), "spec_invalid")
+    new_id = "c-" + secrets.token_hex(4)
+    new_dir = _cell_dir(new_id)
+
+    def _alloc(reg):
+        idx = _alloc_index(reg, None)
+        plan = _plan_for_index(idx)
+        reg["cells"][new_id] = {"index": idx, "created_at": _now(),
+                                "cloned_from": cid}
+        return plan
+    try:
+        plan = _alloc_locked(_alloc)
+    except SystemExit as e:
+        return _err(str(e), "alloc_exhausted")
+    try:
+        shutil.copytree(_cell_dir(cid), new_dir,
+                        ignore=shutil.ignore_patterns("run", "snapshots"))
+    except Exception as e:
+        shutil.rmtree(new_dir, ignore_errors=True)
+        return _err(f"clone copy failed: {e}", "clone_failed")
+    new_cell = json.loads((new_dir / "cell.json").read_text())
+    domain = f"{new_id}.cells.local"
+    new_cell.update({
+        "id": new_id, "root": str(new_dir), "index": plan["index"],
+        "display_base": plan["display_base"],
+        "port_base": plan["port_base"], "ports": plan["ports"],
+        "status": "created", "created_at": _now(),
+        "uid": plan["uid"] if new_cell["tier"] == "service-account"
+        else os.geteuid(),
+        "gid": plan["uid"] if new_cell["tier"] == "service-account"
+        else os.getegid(),
+        "service_account": (f"agentctl-cell-{new_id}"
+                            if new_cell["tier"] == "service-account"
+                            else None),
+        "cloned_from": cid,
+    })
+    new_cell["xmpp"] = {"domain": domain, "c2s_port": plan["ports"]["xmpp_c2s"],
+                        "muc_domain": f"conference.{domain}"}
+    new_cell["msgboard"] = {"port": plan["ports"]["msgboard"]}
+    new_cell["dsh"]["web_port"] = plan["ports"]["dsh_web"]
+    new_cell["quota"]["port"] = plan["ports"]["quota"]
+    # regenerate credentials + chains (new domain, new genesis)
+    acct = new_dir / "agent-xmpp" / "accounts.json"
+    if acct.exists():
+        try:
+            accts = json.loads(acct.read_text())
+            for name, rec in accts.items():
+                rec["jid"] = f"{name}@{domain}"
+                rec["password"] = secrets.token_urlsafe(18)
+            acct.write_text(json.dumps(accts, indent=2))
+        except Exception:
+            pass
+    (new_dir / "audit" / "cell.jsonl").unlink(missing_ok=True)
+    (new_dir / "comms" / "audit" / "comms.jsonl").unlink(missing_ok=True)
+    _write_cell(new_id, new_cell)
+    _chain_append(new_dir / "audit" / "cell.jsonl",
+                  {"cell_id": new_id, "actor": "cell-controller",
+                   "action": "cell.cloned_from",
+                   "detail": {"source": cid,
+                              "source_audit_hash":
+                                  verify_chain(_cell_dir(cid) / "audit" /
+                                               "cell.jsonl").get("last_hash")}})
+    print(json.dumps({"ok": True, "cell": new_id, "cloned_from": cid},
+                     indent=2))
+    return 0
+
+
+def cell_reprovision(args) -> int:
+    cid = _cid(args)
+    _read_cell(cid)
+    rc = dsh_init(args)
+    if rc != 0:
+        return rc
+    _audit(cid, "cell.reprovision", {})
+    print(json.dumps({"ok": True, "cell": cid, "reprovisioned": True}))
+    return 0
+
+
+# --- fleet status (spec/cell.md §8/§9) --------------------------------------
+
+def fleet_status(_args) -> int:
+    cells = []
+    d = _cells_dir()
+    if d.is_dir():
+        for p in sorted(d.glob("*/cell.json")):
+            try:
+                c = json.loads(p.read_text())
+            except Exception:
+                continue
+            cells.append({"id": c["id"], "status": c["status"],
+                          "tier": c["tier"],
+                          "mirror_integrity": c["mirror"]["integrity"]})
+    print(json.dumps({"cells": cells, "count": len(cells)}, indent=2))
+    return 0
+
+
+
 def cmd_cell(args, g: dict[str, Any]) -> int:
     global G
     G = g
@@ -1428,7 +1971,7 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
     if action == "init-spec":
         return cell_init_spec(args)
     if action == "comms":
-        sub = getattr(args, "cell_sub", None)
+        sub = _sub(args)
         if sub == "start":
             return comms_start(args)
         if sub == "stop":
@@ -1437,9 +1980,11 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
             return comms_status(args)
         if sub == "register":
             return comms_register(args)
-        raise SystemExit("agentctl cell comms: start|stop|status|register")
+        if sub == "snapshot":
+            return comms_snapshot(args)
+        raise SystemExit("agentctl cell comms: start|stop|status|register|snapshot")
     if action == "dsh":
-        sub = getattr(args, "cell_sub", None)
+        sub = _sub(args)
         if sub == "init":
             return dsh_init(args)
         if sub == "start":
@@ -1449,4 +1994,26 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
         raise SystemExit("agentctl cell dsh: init|start|stop")
     if action == "bootstrap":
         return cell_bootstrap(args)
+    if action == "provision":
+        return cell_provision(args)
+    if action == "audit":
+        return cell_audit(args)
+    if action == "mirror":
+        return cell_mirror(args)
+    if action == "quota":
+        return cell_quota(args)
+    if action == "evidence":
+        return cell_evidence(args)
+    if action == "start":
+        return cell_start(args)
+    if action == "stop":
+        return cell_stop(args)
+    if action == "snapshot":
+        return cell_snapshot(args)
+    if action == "clone":
+        return cell_clone(args)
+    if action == "reprovision":
+        return cell_reprovision(args)
+    if action == "fleet":
+        return fleet_status(args)
     raise SystemExit(f"agentctl cell: unknown action {action}")
