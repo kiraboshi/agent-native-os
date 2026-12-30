@@ -380,9 +380,17 @@ let host_cmd =
 
 let session_runtime root = Filename.concat root "runtime"
 let session_list root = print_json (Session_store.list (session_runtime root)); 0
-let session_create root display cdp http network =
-  match Session_store.create ~runtime:(session_runtime root) ~display ~cdp_port:cdp ~http_port:http ~network_mode:network with
-  | Ok j -> print_json j; 0 | Error e -> fail "session_error" e
+let session_create root display cdp http network service_account =
+  match service_account with
+  | Some name -> (
+      match Service_account_preflight.check ~name ~stage_dir:"/var/lib/agentctl-service" with
+      | Error (needs_root, msg) -> if needs_root then (prerr_endline msg; 3) else (prerr_endline msg; 1)
+      | Ok _ ->
+          match Session_store.create ~runtime:(session_runtime root) ~display ~cdp_port:cdp ~http_port:http ~network_mode:network with
+          | Ok j -> print_json j; 0 | Error e -> fail "session_error" e)
+  | None -> (
+      match Session_store.create ~runtime:(session_runtime root) ~display ~cdp_port:cdp ~http_port:http ~network_mode:network with
+      | Ok j -> print_json j; 0 | Error e -> fail "session_error" e)
 let session_cua root sid = print_json (Session_cua_service.run ~root ~sid); 0
 let session_start root sid = print_json (Session_start_service.run ~root ~sid); 0
 let session_status root sid = match Session_status.status_view ~runtime:(session_runtime root) ~sid with Ok j -> print_json j; 0 | Error e -> fail "no_such_session" e
@@ -394,10 +402,11 @@ let display_arg = Arg.(value & opt int 98 & info [ "display" ] ~docv:"N")
 let cdp_arg = Arg.(value & opt int 9225 & info [ "cdp-port" ] ~docv:"N")
 let http_arg = Arg.(value & opt int 18765 & info [ "http-port" ] ~docv:"N")
 let network_arg = Arg.(value & opt string "isolated" & info [ "network" ] ~docv:"MODE")
+let service_account_arg = Arg.(value & opt (some string) None & info [ "service-account" ] ~docv:"ACCOUNT")
 let session_start_t = Term.(const session_start $ root_arg_cell $ session_id_arg)
 let session_cua_t = Term.(const session_cua $ root_arg_cell $ session_id_arg)
 let session_list_t = Term.(const session_list $ root_arg_cell)
-let session_create_t = Term.(const session_create $ root_arg_cell $ display_arg $ cdp_arg $ http_arg $ network_arg)
+let session_create_t = Term.(const session_create $ root_arg_cell $ display_arg $ cdp_arg $ http_arg $ network_arg $ service_account_arg)
 let session_status_t = Term.(const session_status $ root_arg_cell $ session_id_arg)
 let session_stop_t = Term.(const session_stop $ root_arg_cell $ session_id_arg)
 let session_destroy_t = Term.(const session_destroy $ root_arg_cell $ session_id_arg)
