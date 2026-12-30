@@ -1,0 +1,5 @@
+(executable
+ (name main)
+ (public_name agentctl-ocaml)
+ (package agentctl)
+ (libraries agentctl_core cmdliner yojson unix))
