@@ -662,3 +662,8 @@
  (name test_chain_mirror_contract)
  (modules test_chain_mirror_contract)
  (libraries agentctl_core yojson unix digestif))
+
+(test
+ (name test_mirror_socket_contract)
+ (modules test_mirror_socket_contract)
+ (libraries agentctl_core yojson unix))
