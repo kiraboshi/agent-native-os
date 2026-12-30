@@ -153,6 +153,7 @@ let start ~root ~cell_id =
           let _comms_pid, comms_ok = start_comms ~root ~cell_id ~cell in
           if not comms_ok then Json_util.error "comms_failed" "prosody did not open port"
           else
+            let _quota = Quota_proxy_service.start ~root ~cell_id ~cell in
             let _dsh_pid, dsh_ok = start_dsh ~root ~cell_id ~cell in
             if not dsh_ok then Json_util.error "dsh_boot_failed" "dsh did not open port"
             else
@@ -167,6 +168,7 @@ let stop ~root ~cell_id =
   | Error e -> Json_util.error "no_such_cell" e
   | Ok cell ->
       ignore (stop_pidfile ~root cell_id "dsh");
+      ignore (Quota_proxy_service.stop ~root ~cell_id);
       ignore (stop_pidfile ~root cell_id "prosody");
       let updated = Cell_lifecycle_commands.stopped_update ~cell in
       State_store.write_cell root cell_id updated;

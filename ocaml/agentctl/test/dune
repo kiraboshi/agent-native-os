@@ -808,3 +808,9 @@
  (name test_cell_exec_service)
  (modules test_cell_exec_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_quota_proxy_service)
+ (modules test_quota_proxy_service)
+ (libraries agentctl_core yojson unix str))

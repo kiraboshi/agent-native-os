@@ -70,15 +70,28 @@ let cell_mirror root cid =
   print_json (Cell_audit.mirror_view ~cell_id:cid ~integrity ~spool_records:(List.length records) ~lag ~quarantined ~spool_dir:spool ~parent_mirror:parent);
   0
 
-let cell_quota root cid =
-  let cell = load_cell root cid in
-  let ledger = Filename.concat (Filename.concat (State_store.cell_dir root cid) "budget") "quota.json" in
-  let data, err =
-    if Sys.file_exists ledger then
-      match Yojson.Safe.from_file ledger with j -> (Some j, None) | exception Yojson.Json_error e -> (None, Some e)
-    else (None, None)
-  in
-  print_json (Quota_evidence.quota_state ~cell_id:cid ~cell ~ledger_path:ledger ~ledger_data:data ~ledger_error:err);
+
+
+let cell_quota_show root cid =
+  match State_store.read_cell root cid with
+  | Error e -> fail "no_such_cell" e
+  | Ok cell -> print_json (Quota_proxy_service.show ~root ~cell_id:cid ~cell); 0
+
+let cell_quota_proxy root cid =
+  match State_store.read_cell root cid with
+  | Error e -> fail "no_such_cell" e
+  | Ok cell ->
+      let j = Quota_proxy_service.start ~root ~cell_id:cid ~cell in
+      print_json j;
+      if Json_util.bool_default "started" j false then 0 else 1
+
+let cell_quota_stop root cid =
+  let stopped = Quota_proxy_service.stop ~root ~cell_id:cid in
+  print_json (`Assoc [ ("ok", `Bool true); ("cell", `String cid); ("stopped", `Bool stopped) ]);
+  0
+
+let cell_quota_reset root cid =
+  print_json (Quota_proxy_service.reset ~root ~cell_id:cid);
   0
 
 
@@ -182,7 +195,10 @@ let cell_list_t = Term.(const cell_list $ root_arg_cell)
 let cell_show_t = Term.(const cell_show $ root_arg_cell $ cell_id_arg)
 let cell_audit_t = Term.(const cell_audit $ root_arg_cell $ cell_id_arg)
 let cell_mirror_t = Term.(const cell_mirror $ root_arg_cell $ cell_id_arg)
-let cell_quota_t = Term.(const cell_quota $ root_arg_cell $ cell_id_arg)
+let cell_quota_t = Term.(const cell_quota_show $ root_arg_cell $ cell_id_arg)
+let cell_quota_proxy_t = Term.(const cell_quota_proxy $ root_arg_cell $ cell_id_arg)
+let cell_quota_stop_t = Term.(const cell_quota_stop $ root_arg_cell $ cell_id_arg)
+let cell_quota_reset_t = Term.(const cell_quota_reset $ root_arg_cell $ cell_id_arg)
 let spec_arg = Arg.(value & opt (some string) None & info [ "spec" ] ~docv:"FILE" ~doc:"cell.toml")
 let cell_create_t = Term.(const cell_create $ root_arg_cell $ spec_arg)
 let cell_status_t = Term.(const cell_status $ root_arg_cell $ cell_id_arg)
@@ -201,6 +217,9 @@ let cell_cmd =
       Cmd.v (Cmd.info "audit" ~doc:"Verify a cell's audit chains.") cell_audit_t;
       Cmd.v (Cmd.info "mirror" ~doc:"Show mirror status.") cell_mirror_t;
       Cmd.v (Cmd.info "quota" ~doc:"Show quota state.") cell_quota_t;
+      Cmd.v (Cmd.info "quota-proxy" ~doc:"Start the cell quota proxy.") cell_quota_proxy_t;
+      Cmd.v (Cmd.info "quota-stop" ~doc:"Stop the cell quota proxy.") cell_quota_stop_t;
+      Cmd.v (Cmd.info "quota-reset" ~doc:"Reset the cell quota ledger.") cell_quota_reset_t;
       Cmd.v (Cmd.info "create" ~doc:"Create a cell state root.") cell_create_t;
       Cmd.v (Cmd.info "start" ~doc:"Start cell services.") cell_start_t;
       Cmd.v (Cmd.info "stop" ~doc:"Stop cell services.") cell_stop_t;
