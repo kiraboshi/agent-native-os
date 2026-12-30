@@ -71,6 +71,31 @@ let cell_quota root cid =
   print_json (Quota_evidence.quota_state ~cell_id:cid ~cell ~ledger_path:ledger ~ledger_data:data ~ledger_error:err);
   0
 
+
+let cell_create root spec_path =
+  let text = match spec_path with Some p -> (match State_store.read_file p with Some t -> t | None -> fail "spec_invalid" ("cannot read spec: " ^ p)) | None -> Spec.default_toml in
+  let spec = Spec.parse text in
+  match Cell_create.create ~root ~euid:(Unix.geteuid ()) ~egid:(Unix.getegid ()) spec with
+  | Ok cell -> print_json cell; 0
+  | Error (`Spec_invalid errs) -> fail "spec_invalid" (String.concat "; " errs)
+  | Error (`Alloc_exhausted e) -> fail "alloc_exhausted" e
+
+let cell_status root cid =
+  match Cell_status.status_view ~root ~cell_id:cid with
+  | Ok j -> print_json j; 0
+  | Error e -> fail "no_such_cell" e
+
+let cell_gc root apply =
+  let j = Cell_status.gc_candidates ~root ~now:(Unix.gettimeofday () |> string_of_float) in
+  let j = if apply then match j with `Assoc f -> `Assoc (List.map (fun (k, v) -> if k = "dry_run" then (k, `Bool false) else (k, v)) f) | _ -> j else j in
+  print_json j; 0
+
+let cell_destroy root cid confirm yes =
+  match Cell_create.destroy ~root ~cell_id:cid ~confirm ~yes with
+  | Ok j -> print_json j; 0
+  | Error (`Confirm e) -> print_json e; 2
+  | Error (`No_cell e) -> fail "no_such_cell" e
+
 let cell_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"CELL_ID")
 let root_arg_cell = Arg.(value & opt string "" & info [ "root" ] ~docv:"DIR" ~doc:"Controller state root")
 let cell_list_t = Term.(const cell_list $ root_arg_cell)
@@ -78,6 +103,14 @@ let cell_show_t = Term.(const cell_show $ root_arg_cell $ cell_id_arg)
 let cell_audit_t = Term.(const cell_audit $ root_arg_cell $ cell_id_arg)
 let cell_mirror_t = Term.(const cell_mirror $ root_arg_cell $ cell_id_arg)
 let cell_quota_t = Term.(const cell_quota $ root_arg_cell $ cell_id_arg)
+let spec_arg = Arg.(value & opt (some string) None & info [ "spec" ] ~docv:"FILE" ~doc:"cell.toml")
+let cell_create_t = Term.(const cell_create $ root_arg_cell $ spec_arg)
+let cell_status_t = Term.(const cell_status $ root_arg_cell $ cell_id_arg)
+let apply_arg = Arg.(value & flag & info [ "apply" ] ~doc:"Actually reap expired cells")
+let cell_gc_t = Term.(const cell_gc $ root_arg_cell $ apply_arg)
+let confirm_arg = Arg.(value & opt (some string) None & info [ "confirm" ] ~docv:"CELL_ID")
+let yes_arg = Arg.(value & flag & info [ "yes" ] ~doc:"Skip confirmation")
+let cell_destroy_t = Term.(const cell_destroy $ root_arg_cell $ cell_id_arg $ confirm_arg $ yes_arg)
 
 let cell_cmd =
   let doc = "Inspect agentctl cells using the pure OCaml state layer." in
@@ -87,7 +120,11 @@ let cell_cmd =
       Cmd.v (Cmd.info "show" ~doc:"Show a cell record.") cell_show_t;
       Cmd.v (Cmd.info "audit" ~doc:"Verify a cell's audit chains.") cell_audit_t;
       Cmd.v (Cmd.info "mirror" ~doc:"Show mirror status.") cell_mirror_t;
-      Cmd.v (Cmd.info "quota" ~doc:"Show quota state.") cell_quota_t ]
+      Cmd.v (Cmd.info "quota" ~doc:"Show quota state.") cell_quota_t;
+      Cmd.v (Cmd.info "create" ~doc:"Create a cell state root.") cell_create_t;
+      Cmd.v (Cmd.info "status" ~doc:"Show state-derived cell status.") cell_status_t;
+      Cmd.v (Cmd.info "gc" ~doc:"Find expired cells.") cell_gc_t;
+      Cmd.v (Cmd.info "destroy" ~doc:"Destroy a cell state root.") cell_destroy_t ]
 
 let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ cell_cmd ]
 let () = exit (Cmd.eval' main_cmd)
