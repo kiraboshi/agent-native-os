@@ -55,6 +55,10 @@ let gateway_bind_check ~host ~port ~reachable =
     in
     check ~name:"gateway-bind" ~ok:false ~detail ~required:false
 
+let cells_bridge_failed_detail ~error =
+  let err = String.sub error 0 (min 120 (String.length error)) in
+  "agentctl-cells0 check failed: " ^ err
+
 let cells_bridge_check ~ip_found ~present =
   if not ip_found then
     check ~name:"cells-bridge" ~ok:false
