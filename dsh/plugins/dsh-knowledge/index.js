@@ -87,6 +87,9 @@ const GUIDANCE = {
 const MEMORY_REFUSAL =
   'memory is not permitted: this session has no memory capability (memory tools need memory.enabled and a memory token in the configured environment variable). Answer from the library instead.'
 
+const ADMIN_REFUSAL =
+  'discovery refresh/reindex are admin writes: this session has no admin capability (use the read-only snapshot; ask for a reindex only with an admin token).'
+
 // ---------------------------------------------------------------------------
 // Configuration
 
@@ -623,9 +626,11 @@ export function apply(ctx, rawConfig = {}) {
   const include = cfg.tools.include
   const enabled = (tool) => include === undefined || include.includes(tool)
 
-  // Guard: deny memory calls synchronously unless memory is enabled. The tool
-  // body repeats the check and also requires the memory token, read at call
-  // time. The service enforces the capability from the token scope.
+  // Guard: deny memory calls synchronously unless memory is enabled, and
+  // deny discovery refresh/reindex (admin writes) unless the configured
+  // token is a separate admin token. The tool body repeats the check and
+  // reads the token at call time. The service enforces the capability from
+  // the token scope.
   if (typeof ctx.tools.guard === 'function') {
     ctx.tools.guard((exec) => {
       if (!TOOL_NAMES.includes(exec.name)) return undefined
@@ -635,12 +640,26 @@ export function apply(ctx, rawConfig = {}) {
           info: { name: 'KnowledgeMemoryDenied', code: 'capability_required' },
         }
       }
+      if (isAdminCall(exec.name, exec.arguments)) {
+        return {
+          reason: ADMIN_REFUSAL,
+          info: { name: 'KnowledgeAdminDenied', code: 'capability_required' },
+        }
+      }
       return undefined
     })
   }
 
   async function callService(toolName, args, exec) {
     const memory = isMemoryCall(toolName, args)
+    if (isAdminCall(toolName, args)) {
+      // Admin writes are refused in the UX layer unless the memory token env
+      // carries an admin token (memory.enabled + memory token is the admin
+      // capability); the service enforces the capability server-side.
+      if (!memoryEnabled) throw new Error(ADMIN_REFUSAL)
+      const admin = await readToken(ctx, cfg.memory.tokenEnv, env)
+      if (admin === undefined) throw new Error(`admin capability is not configured: set $${cfg.memory.tokenEnv} to an admin token`)
+    }
     let token
     if (memory) {
       if (!memoryEnabled) throw new Error(MEMORY_REFUSAL)

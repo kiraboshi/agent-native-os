@@ -289,6 +289,23 @@ test('unreachable service is a named error', async () => {
   }
 })
 
+test('discovery refresh/reindex are admin writes: denied without the admin capability', async () => {
+  const svc = await fakeService()
+  const f = mount({ serviceUrl: svc.url }, { DSH_KNOWLEDGE_TOKEN: 'sk-kb-read', DSH_KNOWLEDGE_MEMORY_TOKEN: 'sk-kb-mem' })
+  try {
+    for (const args of [{ kbName: 'proj', refresh: true }, { kbName: 'proj', reindex: true }]) {
+      await assert.rejects(runTool(f, 'knowledge_discovery', args), (e) => e.code === 'GUARD_DENIED' && /admin capability/.test(e.message))
+    }
+    assert.equal(svc.requests.length, 0, 'no admin write reached the service')
+    // the read-only snapshot is allowed
+    await runTool(f, 'knowledge_discovery', { kbName: 'proj' })
+    assert.equal(svc.requests.length, 1)
+  } finally {
+    f.restore()
+    await svc.close()
+  }
+})
+
 test('memory is denied without memory.enabled (guard and body)', async () => {
   const svc = await fakeService()
   const f = mount({ serviceUrl: svc.url }, { DSH_KNOWLEDGE_TOKEN: 'sk-kb-read', DSH_KNOWLEDGE_MEMORY_TOKEN: 'sk-kb-mem' })
