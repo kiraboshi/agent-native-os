@@ -131,23 +131,12 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
       | "prompt" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'prompt' needs cell_id"
-          | Some cid -> (
-              match State_store.read_cell root cid with
-              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
-              | Ok cell -> (
-                  match Dsh_session_contract.root_session_id ~cell with
-                  | None -> Dsh_session_contract.prompt_failed "session/create returned no sessionId"
-                  | Some sid ->
-                      let text = Option.value ~default:"" r.text in
-                      let request_id = Dsh_session_contract.request_id ~suffix:"0000000000000000" in
-                      let req =
-                        Dsh_session_contract.prompt_request ~request_id ~session_id:sid
-                          ~mode:(Dsh_session_contract.mode_or_default (Some r.mode)) ~text
-                      in
-                      ignore req;
-                      Json_util.with_ok true
-                        (Dsh_session_contract.prompt_response ~cell_id:cid ~accepted:true
-                           ~session_id:sid ~request_id))))
+          | Some cid ->
+              let text = Option.value ~default:"" r.text in
+              Json_util.with_ok true
+                (Dsh_service.prompt ~root ~cell_id:cid ~text
+                   ~mode:(Dsh_session_contract.mode_or_default (Some r.mode))
+                   ~session_id:r.session))
       | "exec" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'exec' needs cell_id"
@@ -156,13 +145,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
       | "dsh_session" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'dsh_session' needs cell_id"
-          | Some cid -> (
-              match State_store.read_cell root cid with
-              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
-              | Ok cell -> (
-                  match Dsh_session_contract.root_session_id ~cell with
-                  | Some sid -> Json_util.with_ok true (Dsh_session_contract.session_response ~cell_id:cid ~session_id:sid)
-                  | None -> Dsh_session_contract.session_failed "session/create returned no sessionId")))
+          | Some cid -> Json_util.with_ok true (Dsh_service.session ~root ~cell_id:cid))
       | "doctor" -> Json_util.with_ok true (Cell_bootstrap.doctor_checks ~checks:[])
       | _ -> Json_util.error "unknown_action" ("unknown cell action: " ^ r.action))
 
