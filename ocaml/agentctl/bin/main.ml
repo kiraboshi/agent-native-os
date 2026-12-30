@@ -653,7 +653,28 @@ let dsl_inspect_cmd manifest json =
          | None -> dsl_print_errors errs);
       if ok then 0 else 1)
 
-let dsl_build_cmd manifest out json check =
+let dsl_install_bundle dir profile dsh_bin json =
+  if profile = "" then (
+    if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List [ `Assoc [ ("code", `String "E_USAGE"); ("path", `String ""); ("message", `String "install requires --profile <name> (or DSH_PROFILE)") ] ]) ])
+    else Printf.eprintf "install requires --profile <name> (or DSH_PROFILE in the environment)\n";
+    2)
+  else if not (Sys.file_exists (Filename.concat dir "package.json")) then (
+    if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List [ `Assoc [ ("code", `String "E_IO"); ("path", `String dir); ("message", `String "not a built bundle (missing package.json); run build first") ] ]) ])
+    else Printf.eprintf "%s: not a built bundle (missing package.json); run build first\n" dir;
+    2)
+  else
+    let cmd = Printf.sprintf "%s plugin --profile %s add %s" (Filename.quote dsh_bin) (Filename.quote profile) (Filename.quote dir) in
+    let st = Sys.command cmd in
+    if st = 0 then (
+      if json then print_json (`Assoc [ ("ok", `Bool true); ("install", `Assoc [ ("profile", `String profile); ("status", `Int 0) ]) ])
+      else Printf.printf "installed %s into profile %s\n" dir profile;
+      0)
+    else (
+      if json then print_json (`Assoc [ ("ok", `Bool false); ("install", `Assoc [ ("profile", `String profile); ("status", `Int st) ]) ])
+      else Printf.eprintf "install failed (%d): %s\n" st cmd;
+      if st = 0 then 2 else st)
+
+let dsl_build_cmd manifest out json check install profile dsh_bin =
   match Dsl_service.compile_file manifest with
   | Error errs ->
       if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List errs) ]) else dsl_print_errors errs;
@@ -676,9 +697,20 @@ let dsl_build_cmd manifest out json check =
         if drift = [] then 0 else 1)
       else (
         Dsl_service.write_bundle entries out;
-        if json then print_json (`Assoc [ ("ok", `Bool true); ("out", `String out); ("files", `List (List.map (fun (k, _) -> `String k) entries)) ])
-        else print_endline ("built " ^ string_of_int (List.length entries) ^ " files into " ^ out);
-        0)
+        if install then dsl_install_bundle out profile dsh_bin json
+        else (
+          if json then print_json (`Assoc [ ("ok", `Bool true); ("out", `String out); ("files", `List (List.map (fun (k, _) -> `String k) entries)) ])
+          else print_endline ("built " ^ string_of_int (List.length entries) ^ " files into " ^ out);
+          0))
+
+let dsl_install_cmd manifest out json profile dsh_bin =
+  match Dsl_service.compile_file manifest with
+  | Error errs ->
+      if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List errs) ]) else dsl_print_errors errs;
+      1
+  | Ok files ->
+      Dsl_service.write_bundle (Dsl_service.files_of files) out;
+      dsl_install_bundle out profile dsh_bin json
 
 let dsl_check_cmd manifest dsh_bin profile json =
   match Dsl_service.check_bundle manifest ~dsh_bin ~profile with
@@ -699,7 +731,9 @@ let json_flag_arg = Arg.(value & flag & info [ "json" ] ~doc:"Machine-readable J
 let dsl_validate_t = Term.(const dsl_validate_cmd $ manifest_arg $ json_flag_arg)
 let dsl_inspect_t = Term.(const dsl_inspect_cmd $ manifest_arg $ json_flag_arg)
 let dsl_build_check_arg = Arg.(value & flag & info [ "check" ] ~doc:"Exit 0 if DIR is up to date, 1 if it would change")
-let dsl_build_t = Term.(const dsl_build_cmd $ manifest_arg $ out_dir_arg $ json_flag_arg $ dsl_build_check_arg)
+let dsl_install_flag = Arg.(value & flag & info [ "install" ] ~doc:"Build, then install the bundle into a DSH profile")
+let dsl_build_t = Term.(const dsl_build_cmd $ manifest_arg $ out_dir_arg $ json_flag_arg $ dsl_build_check_arg $ dsl_install_flag $ dsl_profile_arg $ dsl_bin_arg)
+let dsl_install_t = Term.(const dsl_install_cmd $ manifest_arg $ out_dir_arg $ json_flag_arg $ dsl_profile_arg $ dsl_bin_arg)
 let dsl_check_t = Term.(const dsl_check_cmd $ manifest_arg $ dsl_bin_arg $ dsl_profile_arg $ json_flag_arg)
 
 let dsl_cmd =
@@ -709,6 +743,7 @@ let dsl_cmd =
       Cmd.v (Cmd.info "validate" ~doc:"Validate a manifest.") dsl_validate_t;
       Cmd.v (Cmd.info "inspect" ~doc:"Print the normalized model.") dsl_inspect_t;
       Cmd.v (Cmd.info "build" ~doc:"Compile a manifest to a DSH bundle.") dsl_build_t;
+      Cmd.v (Cmd.info "install" ~doc:"Build and install the bundle into a DSH profile.") dsl_install_t;
       Cmd.v (Cmd.info "check" ~doc:"Check a compiled bundle against a live DSH installation.") dsl_check_t;
     ]
 
