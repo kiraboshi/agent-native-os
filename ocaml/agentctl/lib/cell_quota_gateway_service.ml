@@ -11,7 +11,7 @@ let config_json () =
   | Some p -> (match State_store.read_json p with Ok j -> j | Error _ -> `Assoc [])
 
 let gateway_url () =
-  let env = match Sys.getenv_opt "AGENTCTL_LLMPROXY_GATEWAY" with Some v -> String.trim v | None -> "" in
+  let env = match Sys.getenv_opt "AGENTCTL_LLMPROXY_URL" with Some v -> String.trim v | None -> "" in
   let v = if env <> "" then env else Json_util.string_default "url" (config_json ()) "" in
   let v = String.trim v in
   let n = String.length v in
