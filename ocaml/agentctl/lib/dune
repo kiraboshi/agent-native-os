@@ -1,0 +1,4 @@
+(library
+ (name agentctl_core)
+ (wrapped false)
+ (libraries yojson digestif unix str))

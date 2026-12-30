@@ -1,0 +1,16 @@
+{
+  "actions": [
+    "create", "list", "show", "status", "destroy", "gc", "init-spec",
+    "comms", "dsh", "bootstrap", "provision", "audit", "mirror",
+    "bridge", "quota", "evidence", "start", "stop", "snapshot",
+    "clone", "reprovision", "fleet", "doctor", "exec"
+  ],
+  "needs_cell_id": [
+    "status", "show", "start", "stop", "destroy", "bootstrap",
+    "provision", "quota", "dsh", "exec"
+  ],
+  "error_envelopes": {
+    "unknown_action": {"ok": false, "error": {"code": "unknown_action", "message": "unknown cell action: nope"}},
+    "cell_id_required": {"ok": false, "error": {"code": "cell_id_required", "message": "cell action 'status' needs cell_id"}}
+  }
+}
