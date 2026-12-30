@@ -32,3 +32,8 @@
  (name test_state_store)
  (modules test_state_store)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_audit)
+ (modules test_cell_audit)
+ (libraries agentctl_core yojson unix))
