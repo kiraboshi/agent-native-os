@@ -7,17 +7,18 @@ let with_root f =
   let cleanup () = ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote d))) in
   try let x = f d in cleanup (); x with e -> cleanup (); raise e
 
-let write_fake_llmproxy dir =
+let write_fake_llmproxy dir port =
   let p = Filename.concat dir "llmproxy" in
   let oc = open_out p in
-  output_string oc "#!/bin/sh\nexec python3 -m http.server 19340\n";
+  output_string oc (Printf.sprintf "#!/bin/sh\nexec python3 -m http.server %d\n" port);
   close_out oc;
   Unix.chmod p 0o755;
   p
 
 let () =
   with_root (fun root ->
-      let bin = write_fake_llmproxy root in
+      let port = 19340 + (Unix.getpid () mod 1000) in
+      let bin = write_fake_llmproxy root port in
       let old = Sys.getenv_opt "PATH" in
       Unix.putenv "PATH" (Filename.dirname bin ^ ":" ^ (match old with Some p -> p | None -> "/usr/bin:/bin"));
       let spec = Spec.parse Spec.default_toml in
@@ -26,9 +27,9 @@ let () =
       | Ok cell ->
           let cid = Json_util.string_default "id" cell "" in
           let ports = match Json_util.member "ports" cell with Some (`Assoc f) -> f | _ -> [] in
-          let ports = List.map (fun (k, v) -> if k = "quota" then (k, `Int 19340) else (k, v)) ports in
+          let ports = List.map (fun (k, v) -> if k = "quota" then (k, `Int port) else (k, v)) ports in
           let quota = match Json_util.member "quota" cell with Some (`Assoc f) -> f | _ -> [] in
-          let quota = List.map (fun (k, v) -> if k = "port" then (k, `Int 19340) else (k, v)) quota in
+          let quota = List.map (fun (k, v) -> if k = "port" then (k, `Int port) else (k, v)) quota in
           let cell = match cell with
             | `Assoc f -> `Assoc (("ports", `Assoc ports) :: ("quota", `Assoc quota) :: List.remove_assoc "ports" (List.remove_assoc "quota" f))
             | _ -> cell
