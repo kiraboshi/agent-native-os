@@ -790,5 +790,57 @@ class FinalGapTests(CliLifecycleTests):
         self.assertIn("cells", out)
 
 
+class SharedVhostBudgetTests(CliLifecycleTests):
+    def _shared_cell(self, accounts_max=2, bytes_max=100000):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        c["xmpp"]["shared_accounts_max"] = accounts_max
+        c["xmpp"]["shared_bytes_max"] = bytes_max
+        p.write_text(json.dumps(c, indent=2))
+        return cid
+
+    def test_shared_budget_exceeded_refuses_start(self):
+        import sqlite3
+        cid = self._shared_cell(accounts_max=2)
+        d = self.root / "runtime" / "xmpp-shared" / "data" / cid
+        d.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(d / "accounts.db")
+        con.execute("create table users(name text)")
+        for i in range(5):
+            con.execute("insert into users values (?)", (str(i),))
+        con.commit(); con.close()
+        r = run_cli(self.root, "cell", "comms", "start", cid)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("budget_exceeded", r.stdout + r.stderr)
+        chain = (self.root / "cells" / cid / "audit" / "cell.jsonl").read_text()
+        self.assertIn("budget_exceeded", chain)
+
+    def test_shared_budget_ok_allows_start(self):
+        cid = self._shared_cell(accounts_max=50)
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "status")
+        out = self._json(r)
+        self.assertTrue(out["budgets"][0]["ok"])
+
+    def test_status_degraded_when_shared_budget_over(self):
+        import sqlite3
+        cid = self._shared_cell(accounts_max=1)
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c["status"] = "active"
+        p.write_text(json.dumps(c))
+        d = self.root / "runtime" / "xmpp-shared" / "data" / cid
+        d.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(d / "accounts.db")
+        con.execute("create table users(name text)")
+        con.execute("insert into users values ('a')")
+        con.execute("insert into users values ('b')")
+        con.commit(); con.close()
+        st = self._json(run_cli(self.root, "cell", "status", cid))
+        self.assertEqual(st["state"], "DEGRADED")
+        self.assertFalse(st["health"]["shared_budget"]["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

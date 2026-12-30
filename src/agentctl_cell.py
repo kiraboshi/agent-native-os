@@ -71,6 +71,11 @@ egress = []
 [comms]
 stack = "prosody+msgboard"
 
+[xmpp]
+mode = "per-cell"              # "per-cell" | "shared-vhost" (documented degrade)
+shared_accounts_max = 50       # shared-vhost per-VirtualHost budget (accounts)
+shared_bytes_max = 104857600   # shared-vhost per-VirtualHost budget (bytes)
+
 [dsh]
 profile = "cell"
 root_agent_role = "cell-lead"
@@ -404,7 +409,12 @@ def cell_create(args) -> int:
         "port_base": plan["port_base"],
         "ports": plan["ports"],
         "xmpp": {"domain": domain, "c2s_port": plan["ports"]["xmpp_c2s"],
-                 "muc_domain": f"conference.{domain}", "mode": "per-cell"},
+                 "muc_domain": f"conference.{domain}",
+                 "mode": spec.get("xmpp", {}).get("mode", "per-cell"),
+                 "shared_accounts_max": spec.get("xmpp", {}).get(
+                     "shared_accounts_max", 50),
+                 "shared_bytes_max": spec.get("xmpp", {}).get(
+                     "shared_bytes_max", 100 * 1024 * 1024)},
         "msgboard": {"port": plan["ports"]["msgboard"]},
         "dsh": {"profile": spec.get("dsh", {}).get("profile", "cell"),
                 "web_port": plan["ports"]["dsh_web"],
@@ -541,6 +551,9 @@ def _cell_health(cell: dict[str, Any]) -> dict[str, Any]:
                 out["mirror_lag"] = max(0, seqs[-1] - len(seqs))
         except Exception:
             pass
+    # shared-vhost per-VirtualHost budget (spec §4 degrade)
+    if (cell.get("xmpp") or {}).get("mode") == "shared-vhost":
+        out["shared_budget"] = _shared_vhost_budget_check(cell)
     return out
 
 
@@ -595,7 +608,9 @@ def _cell_status_once(args) -> int:
         state = "QUARANTINED"
     elif state == "active" and (not any(v for v in live.values())
                                 or health["memory_pressure_avg10"] > 25
-                                or health["oom_kill"] > 0):
+                                or health["oom_kill"] > 0
+                                or not (health.get("shared_budget")
+                                        or {"ok": True})["ok"]):
         state = "DEGRADED"
     out = {"cell_id": cid, "state": state, "live": live,
            "tier": cell["tier"], "mirror_integrity": cell["mirror"]["integrity"],
@@ -934,12 +949,37 @@ def _shared_vhost_accounting(cell: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _shared_vhost_budget_check(cell: dict[str, Any]) -> dict[str, Any]:
+    """Per-VirtualHost budget check for the shared-vhost Prosody degrade.
+
+    Compares the cell's shared data dir accounting (accounts, bytes) against
+    the cell's `xmpp.shared_accounts_max` / `xmpp.shared_bytes_max` budget.
+    Returns {"ok", "reason": "budget_exceeded"|None, ...}; the caller decides
+    whether to enforce (refuse start) or just record (degrade contract).
+    """
+    rec = _shared_vhost_accounting(cell)
+    xmpp = cell.get("xmpp") or {}
+    acc_max = int(xmpp.get("shared_accounts_max", 50) or 0)
+    bytes_max = int(xmpp.get("shared_bytes_max", 100 * 1024 * 1024) or 0)
+    over = []
+    if acc_max and rec["accounts"] > acc_max:
+        over.append("accounts")
+    if bytes_max and rec["bytes"] > bytes_max:
+        over.append("bytes")
+    ok = not over
+    return {"ok": ok, "reason": None if ok else "budget_exceeded",
+            "over": over, "accounts": rec["accounts"],
+            "accounts_max": acc_max, "bytes": rec["bytes"],
+            "bytes_max": bytes_max}
+
+
 def _shared_vhost_record_accounting(cells: list[dict[str, Any]]) -> None:
-    """Persist per-cell shared-vhost accounting into cell.json."""
+    """Persist per-cell shared-vhost accounting + budget check into cell.json."""
     for c in cells:
         rec = _shared_vhost_accounting(c)
         try:
             c.setdefault("xmpp", {})["shared_accounting"] = rec
+            c["xmpp"]["shared_budget"] = _shared_vhost_budget_check(c)
             _write_cell(c["id"], c)
         except Exception:
             pass
@@ -958,7 +998,9 @@ def comms_shared_vhost(args) -> int:
                           "cells": [c["id"] for c in cells],
                           "count": len(cells),
                           "accounting": [
-                              _shared_vhost_accounting(c) for c in cells]},
+                              _shared_vhost_accounting(c) for c in cells],
+                          "budgets": [
+                              _shared_vhost_budget_check(c) for c in cells]},
                          indent=2))
         return 0
     if sub == "start":
@@ -1823,9 +1865,22 @@ def comms_start(args) -> int:
         services.append(("prosody", [_prosody_bin(), "--config", str(cfg),
                                      "-F"]))
     else:
+        # Shared-vhost per-VirtualHost budget (spec §4 degrade): refuse to
+        # start the cell's services when its shared data dir is over the
+        # configured account/byte budget.
+        bcheck = _shared_vhost_budget_check(cell)
+        if not bcheck["ok"]:
+            _audit(cid, "budget_exceeded",
+                   {"scope": "shared-vhost", **bcheck})
+            return _err(
+                f"shared-vhost budget exceeded ({', '.join(bcheck['over'])}): "
+                f"accounts {bcheck['accounts']}/{bcheck['accounts_max']}, "
+                f"bytes {bcheck['bytes']}/{bcheck['bytes_max']}",
+                "budget_exceeded")
         started["prosody"] = {"mode": "shared-vhost",
                               "vhost_include": str(cfg),
-                              "degraded": True}
+                              "degraded": True,
+                              "shared_budget": bcheck}
 
     # --- msgboard ---
     mb_argv = _msgboard_argv(cell)
@@ -3587,7 +3642,8 @@ def _fleet_once(_args) -> int:
             cells.append({"id": c["id"], "status": state,
                           "tier": c["tier"],
                           "mirror_integrity": c["mirror"]["integrity"],
-                          "health": health})
+                          "health": health,
+                          "shared_budget": health.get("shared_budget")})
     print(json.dumps({"cells": cells, "count": len(cells)}, indent=2))
     return 0
 
