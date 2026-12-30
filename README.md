@@ -129,6 +129,7 @@ scripts/run-nested-host-demo.sh       one-shot root: UID-isolated nested host
 www/index.html                        local test page used by the demo
 spec/SPEC.md                          full design contract
 spec/bounded-manifest.md              bounded capability manifest notes
+spec/knowledge/SPEC.md                knowledge system design spec (OCaml service, ingestion, search API, skill, DSH)
 evidence/*.txt                        small probe notes (kept in git)
 runtime/                              per-session state (gitignored)
 hosts/                                nested host roots (gitignored)
