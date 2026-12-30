@@ -20,7 +20,7 @@ let wrap ~data ~cmd =
     let session_dir = match Json_util.member "id" data with Some (`String id) -> "/tmp/agentctl-session-" ^ id | _ -> "/tmp" in
     wrap_cmd (Session_sandbox_service.wrap ~session_dir ~fs_grants:fs ~device_grants:dev ~unshare_user:true ~cmd)
   else if mode = "isolated" then wrap_cmd ([ "bwrap"; "--unshare-net"; "--new-session"; "--ro-bind"; "/"; "/"; "--tmpfs"; "/home"; "--tmpfs"; "/root"; "--tmpfs"; "/tmp"; "--proc"; "/proc"; "--dev"; "/dev"; "--" ] @ cmd)
-  else cmd
+  else Session_credentials_service.wrap ~data ~cmd
 
 let check_sandbox ~data =
   if sandbox_requested data && not (bwrap_available ()) then Error "agentctl: sandbox requested but bubblewrap is missing"
