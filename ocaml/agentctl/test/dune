@@ -282,3 +282,8 @@
  (name test_session_audit_events)
  (modules test_session_audit_events)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_audit_commands)
+ (modules test_cell_audit_commands)
+ (libraries agentctl_core yojson unix))
