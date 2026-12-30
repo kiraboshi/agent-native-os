@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "agentctl cells",
+    "description": "A `cell` tool and the agentctl-cell skill to manage agentctl cells (create, list, status, dsh prompt, exec, …) from a DSH profile."
+  }
+}

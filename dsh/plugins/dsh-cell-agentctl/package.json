@@ -1,0 +1,35 @@
+{
+  "name": "@local/dsh-cell-agentctl",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Work with agentctl cells from DSH: a `cell` tool (create/list/status/dsh prompt/exec/\u2026) and the agentctl-cell skill.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-skill": "0.3.0-rc.5",
+    "@deepseek-ai/schemastery": "3.20.1"
+  }
+}
