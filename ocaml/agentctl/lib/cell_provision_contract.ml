@@ -16,6 +16,36 @@ let check_response_with_access ~cell_id ~check ~rc ~stdout ~stderr ~access_field
   in
   `Assoc (base @ access_fields)
 let apply_response ~cell_id ~applied ~rc ~stdout ~stderr = `Assoc [ ("cell", `String cell_id); ("applied", `Bool applied); ("rc", `Int rc); ("stdout", `String stdout); ("stderr", `String stderr) ]
+let apply_state_update ~(cell : Yojson.Safe.t) ~rc ~uninstall ~tier ~active ~cgroup_applied ~seccomp_supported =
+  if rc <> 0 || uninstall then cell
+  else
+    let status =
+      match Json_util.member "status" cell with
+      | Some (`String "created") -> "provisioned"
+      | Some (`String s) -> s
+      | _ -> "created"
+    in
+    let isolation = Policy.isolation_record ~tier ~active ~cgroup_applied ~seccomp_supported in
+    let existing_isolation =
+      match Json_util.member "isolation" cell with
+      | Some (`Assoc f) -> f
+      | _ -> []
+    in
+    let isolation_fields =
+      match isolation with
+      | `Assoc f ->
+          List.fold_left
+            (fun acc (k, v) -> (k, v) :: List.remove_assoc k acc)
+            existing_isolation f
+      | _ -> existing_isolation
+    in
+    match cell with
+    | `Assoc f ->
+        `Assoc
+          (("status", `String status)
+          :: ("isolation", `Assoc isolation_fields)
+          :: List.remove_assoc "status" (List.remove_assoc "isolation" f))
+    | _ -> cell
 let check_flag = "--check"
 let apply_flag = "--apply"
 let uninstall_flag = "--uninstall"
