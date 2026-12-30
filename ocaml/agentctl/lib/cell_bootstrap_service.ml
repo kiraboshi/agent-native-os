@@ -27,7 +27,6 @@ let msgboard_messages ~root ~cell_id ~channel ~limit =
    with _ -> [])
 
 let online_wait ~root ~cell_id ~timeout =
-  let timeout = match Sys.getenv_opt "AGENTCTL_BOOTSTRAP_ONLINE_TIMEOUT" with Some v -> (try float_of_string v with _ -> timeout) | None -> timeout in
   let deadline = Unix.gettimeofday () +. timeout in
   let rec loop () =
     if List.exists (fun channel -> List.exists Bootstrap_tail_contract.is_online_message (msgboard_messages ~root ~cell_id ~channel ~limit:50)) Bootstrap_tail_contract.online_channels then true
@@ -36,7 +35,7 @@ let online_wait ~root ~cell_id ~timeout =
   in
   loop ()
 
-let run ~root ~cell_id ~only =
+let run ?(online_timeout = 60.0) ?(skip_online_wait = false) ~root ~cell_id ~only () =
   match State_store.read_cell root cell_id with
   | Error e -> Json_util.error "no_such_cell" e
   | Ok cell ->
@@ -100,9 +99,9 @@ let run ~root ~cell_id ~only =
                       else match ok_step "seed" (`Assoc [ ("seed", `String "posted to #tasks") ]) with
                       | Error e -> Error e
                       | Ok () ->
-                          if online_wait ~root ~cell_id ~timeout:Bootstrap_tail_contract.online_timeout_default then
-                            (match ok_step "online" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
-                          else fail "seed" (Bootstrap_tail_contract.online_timeout_error ~timeout:Bootstrap_tail_contract.online_timeout_default))
+                          if skip_online_wait || online_wait ~root ~cell_id ~timeout:online_timeout then
+                            (if skip_online_wait then loop rest else match ok_step "online" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
+                          else fail "seed" (Bootstrap_tail_contract.online_timeout_error ~timeout:online_timeout))
               | "register" -> (
                   let c = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> cell in
                   let runtime = Filename.concat root "runtime" in

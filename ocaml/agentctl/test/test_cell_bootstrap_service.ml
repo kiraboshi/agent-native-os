@@ -6,7 +6,7 @@ let () = with_root (fun root ->
   | Error _ -> failwith "create"
   | Ok cell ->
       let cid = Json_util.string_default "id" cell "" in
-      let r = Cell_bootstrap_service.run ~root ~cell_id:cid ~only:(Some "register") in
+      let r = Cell_bootstrap_service.run ~root ~cell_id:cid ~only:(Some "register") () in
       check (Json_util.bool_default "ok" r false) "bootstrap ok";
       let c = match State_store.read_cell root cid with Ok c -> c | Error _ -> failwith "read" in
       check (Json_util.string_default "status" c "" = "active") "active";

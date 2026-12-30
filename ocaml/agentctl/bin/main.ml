@@ -187,7 +187,7 @@ let cell_dsh_session_t = Term.(const dsh_session $ root_arg_cell $ cell_id_arg)
 let cell_dsh_prompt_t = Term.(const dsh_prompt $ root_arg_cell $ cell_id_arg $ dsh_text_arg $ dsh_session_opt_arg $ dsh_mode_arg)
 
 let cell_bootstrap root cid only =
-  print_json (Cell_bootstrap_service.run ~root ~cell_id:cid ~only);
+  print_json (Cell_bootstrap_service.run ~root ~cell_id:cid ~only ());
   0
 
 let bootstrap_only_arg = Arg.(value & opt (some string) None & info [ "only" ] ~docv:"STEPS")
