@@ -527,3 +527,8 @@
  (name test_mirror_lag_state)
  (modules test_mirror_lag_state)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_exec_contract)
+ (modules test_cell_exec_contract)
+ (libraries agentctl_core yojson unix))
