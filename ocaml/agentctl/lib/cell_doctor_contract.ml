@@ -14,6 +14,7 @@ let nft_detail ~path = match path with Some p -> p | None -> "not found on PATH 
 let msgboard_detail ~path = match path with Some p -> p | None -> "msgboard source not found (set MSGBOARD_SOURCE)"
 let seccomp_detail ~ok = if ok then "BPF seccomp supported" else "not supported (tier-1 isolation degrades)"
 let llmproxy_detail ~path = match path with Some p -> p | None -> "llmproxy binary not found (nix build .#llmproxy)"
+let shared_vhost_module_detail ~path = match path with Some p -> p | None -> "mod_cell_quota.lua not found"
 let gateway_checks_required = false
 let ok_result ~checks = required_ok checks
 let checks_list_response ~checks = response ~checks
