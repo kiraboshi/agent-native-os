@@ -58,4 +58,8 @@ let test_start_stop () =
           check (match State_store.read_cell root cid with Ok c -> Json_util.string_default "status" c "" = "stopped" | Error _ -> false) "stopped status";
           match old_path with Some p -> Unix.putenv "PATH" p | None -> ())
 
-let () = List.iter (fun (name, f) -> try f (); print_endline ("ok - " ^ name) with e -> Printf.eprintf "FAIL - %s: %s\\n" name (Printexc.to_string e); exit 1) [ ("start/stop", test_start_stop) ]
+let test_stop_order () =
+  check (Cell_lifecycle_commands.stop_order = [ "dsh"; "comms"; "quota" ]) "stop order";
+  print_endline "ok - stop order"
+
+let () = List.iter (fun (name, f) -> try f (); print_endline ("ok - " ^ name) with e -> Printf.eprintf "FAIL - %s: %s\\n" name (Printexc.to_string e); exit 1) [ ("start/stop", test_start_stop); ("stop order", test_stop_order) ]

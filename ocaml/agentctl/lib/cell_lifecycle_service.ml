@@ -157,6 +157,16 @@ let start ~root ~cell_id =
       if Json_util.string_default "status" cell "" = "QUARANTINED" then Cell_lifecycle_commands.quarantined
       else
         try
+          let cell =
+            let gw = Cell_quota_gateway_service.gateway_url () in
+            if gw <> "" then (
+              let updated, changed = Cell_quota_egress_service.ensure ~cell ~url:gw in
+              if changed then State_store.write_cell root cell_id updated;
+              updated)
+            else cell
+          in
+          ignore (Cell_quota_setup_service.setup ~root ~cell_id ~cell);
+          ignore (Cell_quota_service.rewrite_profile ~root ~cell_id ~cell);
           let comms = Comms_service.start ~root ~cell_id ~cell in
           if not (Json_util.bool_default "ok" comms false) then comms
           else
@@ -176,9 +186,9 @@ let stop ~root ~cell_id =
   | Error e -> Json_util.error "no_such_cell" e
   | Ok cell ->
       ignore (stop_pidfile ~root cell_id "dsh");
-      ignore (Quota_proxy_service.stop ~root ~cell_id);
       ignore (Msgboard_service.stop ~root ~cell_id);
       ignore (Comms_service.stop ~root ~cell_id ~cell);
+      ignore (Quota_proxy_service.stop ~root ~cell_id);
       let updated = Cell_lifecycle_commands.stopped_update ~cell in
       State_store.write_cell root cell_id updated;
       ignore (Audit_store.append_cell root cell_id ~action:"cell.stop" ~detail:(`Assoc []));
