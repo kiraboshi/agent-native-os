@@ -18,6 +18,7 @@ let write_fake_llmproxy dir port =
 let () =
   ignore (Quota_proxy_service.port_open ~port:1);
   ignore (Quota_proxy_contract.supervisor_missing ~port:9);
+  ignore (Quota_proxy_service.stop ~root:"/tmp/no" ~cell_id:"c");
   with_root (fun root ->
       let port =
         let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in

@@ -63,8 +63,12 @@ let start ~root ~cell_id ~cell =
         Quota_proxy_contract.nonisolated_started ~started ~port ~pid
 
 let stop ~root ~cell_id =
-  let pidfile = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "quota.pid" in
-  Host_executor.stop_pidfile pidfile
+  match State_store.read_cell root cell_id with
+  | Ok cell when (match Json_util.member "network_mode" cell with Some (`String "isolated") -> true | _ -> false) && Supervisor_service.supervisor_alive ~root cell_id ->
+      ignore (Supervisor_service.stop ~root ~cell_id ~name:"quota"); true
+  | _ ->
+      let pidfile = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "quota.pid" in
+      Host_executor.stop_pidfile pidfile
 
 let reset ~root ~cell_id =
   let ledger = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "budget") "quota.json" in
