@@ -542,3 +542,8 @@
  (name test_cell_list_contract)
  (modules test_cell_list_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_gc_contract)
+ (modules test_cell_gc_contract)
+ (libraries agentctl_core yojson unix))
