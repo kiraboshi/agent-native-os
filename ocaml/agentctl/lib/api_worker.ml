@@ -40,6 +40,24 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
                   let data, err = match State_store.read_json ledger with Ok j -> (Some j, None) | Error e -> (None, Some e) in
                   Json_util.with_ok true (Quota_evidence.quota_state ~cell_id:cid ~cell ~ledger_path:ledger ~ledger_data:data ~ledger_error:err)
               | Error e -> Json_util.error "cell_error" e))
+      | "start" -> (
+          match r.cell_id with
+          | None -> Json_util.error "cell_id_required" "cell action 'start' needs cell_id"
+          | Some cid -> (
+              match State_store.read_cell root cid with
+              | Error e -> Json_util.error "cell_error" e
+              | Ok cell ->
+                  if Json_util.string_default "status" cell "" = "QUARANTINED" then
+                    Cell_lifecycle_commands.quarantined
+                  else Json_util.with_ok true (Cell_lifecycle_commands.start_response ~cell_id:cid)))
+      | "stop" -> (
+          match r.cell_id with
+          | None -> Json_util.error "cell_id_required" "cell action 'stop' needs cell_id"
+          | Some cid -> (
+              match State_store.read_cell root cid with
+              | Error e -> Json_util.error "cell_error" e
+              | Ok _cell ->
+                  Json_util.with_ok true (Cell_lifecycle_commands.stop_response ~cell_id:cid)))
       | "bootstrap" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'bootstrap' needs cell_id"
