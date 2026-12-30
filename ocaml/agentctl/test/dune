@@ -1210,3 +1210,9 @@
  (name test_cell_quota_egress_service)
  (modules test_cell_quota_egress_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_atspi_service)
+ (modules test_session_atspi_service)
+ (libraries agentctl_core yojson unix str))
