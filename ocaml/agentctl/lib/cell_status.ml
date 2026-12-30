@@ -23,7 +23,34 @@ let mirror_lag ~cell_dir =
   in
   match seqs with [] -> 0 | xs -> max 0 (List.hd (List.rev xs) - List.length xs)
 
-let health ~cell_dir ~cgroup_path =
+let rec dir_bytes path =
+  if not (Sys.file_exists path) then 0
+  else if Sys.is_directory path then
+    Sys.readdir path |> Array.to_list
+    |> List.fold_left (fun acc name -> acc + dir_bytes (Filename.concat path name)) 0
+  else (try (Unix.stat path).Unix.st_size with Unix.Unix_error _ -> 0)
+
+let count_dat_files path =
+  if not (Sys.file_exists path && Sys.is_directory path) then 0
+  else
+    Sys.readdir path |> Array.to_list
+    |> List.filter (fun name -> Filename.check_suffix name ".dat")
+    |> List.length
+
+let shared_vhost_budget ~runtime ~(cell : Yojson.Safe.t) =
+  match Json_util.member "xmpp" cell with
+  | Some (`Assoc xmpp) when Json_util.string_default "mode" (`Assoc xmpp) "" = "shared-vhost" ->
+      let domain = Json_util.string_default "domain" (`Assoc xmpp) "" in
+      let shared = Filename.concat runtime "xmpp-shared" in
+      let data_dir = Msgboard_argv_contract.shared_vhost_data_dir ~shared_xmpp_dir:shared ~domain in
+      let accounts = count_dat_files (Filename.concat data_dir "accounts") in
+      let bytes = dir_bytes data_dir in
+      let accounts_max = Shared_vhost_accounting_contract.accounts_max ~xmpp:(`Assoc xmpp) in
+      let bytes_max = Shared_vhost_accounting_contract.bytes_max ~xmpp:(`Assoc xmpp) in
+      Some (Shared_vhost_accounting_contract.budget ~accounts ~bytes ~accounts_max ~bytes_max)
+  | _ -> None
+
+let health ~cell_dir ~cgroup_path ~runtime ~(cell : Yojson.Safe.t) =
   let lag = mirror_lag ~cell_dir in
   let cg_available = match cgroup_path with Some p -> Sys.file_exists p && Sys.is_directory p | None -> false in
   let pressure, oom_kill =
@@ -34,7 +61,7 @@ let health ~cell_dir ~cgroup_path =
          Cell_health_parse.parse_oom_kill (read "memory.events"))
     | _ -> (0.0, 0)
   in
-  { Cell_state.memory_pressure_avg10 = pressure; oom_kill; mirror_lag = lag; cgroup_available = cg_available; shared_budget = None }
+  { Cell_state.memory_pressure_avg10 = pressure; oom_kill; mirror_lag = lag; cgroup_available = cg_available; shared_budget = shared_vhost_budget ~runtime ~cell }
 
 let status_view ~root ~cell_id =
   match State_store.read_cell root cell_id with
@@ -44,7 +71,8 @@ let status_view ~root ~cell_id =
       let live = live_from_pidfiles ~cell_dir:cdir in
       let cgroup = match Json_util.member "cgroup" cell with Some (`Assoc f) -> List.assoc_opt "path" f | _ -> None in
       let cg_path = match cgroup with Some (`String p) -> Some p | _ -> None in
-      Ok (Cell_state.status_view ~cell_id ~cell ~live ~health:(health ~cell_dir:cdir ~cgroup_path:cg_path))
+      let runtime = Filename.concat root "runtime" in
+      Ok (Cell_state.status_view ~cell_id ~cell ~live ~health:(health ~cell_dir:cdir ~cgroup_path:cg_path ~runtime ~cell))
 
 let gc_candidates ~root ~now =
   let base = Filename.concat root "cells" in
