@@ -222,3 +222,8 @@
  (name test_comms_snapshot)
  (modules test_comms_snapshot)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_comms_accounts)
+ (modules test_comms_accounts)
+ (libraries agentctl_core yojson unix))
