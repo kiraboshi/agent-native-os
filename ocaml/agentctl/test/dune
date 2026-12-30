@@ -382,3 +382,8 @@
  (name test_cgroup_contract)
  (modules test_cgroup_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_spawn_contract)
+ (modules test_spawn_contract)
+ (libraries agentctl_core yojson unix))
