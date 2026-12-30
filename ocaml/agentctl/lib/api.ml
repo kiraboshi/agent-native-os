@@ -84,7 +84,7 @@ let normalize_result ~rc ~(out : string) ~(err : string) : Yojson.Safe.t =
     if String.trim text = "" then `Assoc [ ("ok", `Bool (rc = 0)) ]
     else match Yojson.Safe.from_string text with
       | j -> j
-      | exception Yojson.Json_error _ -> Json_util.error "cell_error" text
+      | exception Yojson.Json_error _ -> `Assoc [ ("ok", `Bool false); ("raw", `String text) ]
   in
   let parsed =
     match rc, Json_util.has_ok parsed with

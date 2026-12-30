@@ -34,6 +34,8 @@ let test_envelopes () =
   check (match j with `Assoc f -> List.assoc_opt "ok" f = Some (`Bool true) | _ -> false) "ok added";
   let j = Api.normalize_result ~rc:1 ~out:"{\"id\":\"c-1\"}" ~err:"" in
   check (match j with `Assoc f -> List.assoc_opt "ok" f = Some (`Bool false) | _ -> false) "error rc";
+  let j = Api.normalize_result ~rc:0 ~out:"not-json" ~err:"" in
+  check (match j with `Assoc f -> List.assoc_opt "raw" f = Some (`String "not-json") | _ -> false) "raw";
   let j = Api.response (Some (`Int 7)) j in
   check (match j with `Assoc f -> List.assoc_opt "id" f = Some (`Int 7) | _ -> false) "response id";
   check (Api.line_of_response None j |> String.length > 0) "line"
