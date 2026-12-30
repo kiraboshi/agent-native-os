@@ -10,7 +10,17 @@ let run ~root ~socket ~timeout ~once ?(drain=false) ?(gap_timeout=0.0) ?cell ?ke
   let buf = Bytes.create 65536 in
   let received = ref 0 in
   let sequences = Hashtbl.create 8 in
+  let last_heartbeat = Hashtbl.create 8 in
+  let flagged = Hashtbl.create 8 in
+  let check_gaps () =
+    if gap_timeout > 0.0 then
+      Hashtbl.iter (fun cid t ->
+          if not (Hashtbl.mem flagged cid) && Cell_bridge_gap_service.should_flag ~now:(Unix.gettimeofday ()) ~last_hb:t ~gap_timeout then (
+            Hashtbl.replace flagged cid true;
+            ignore (Cell_bridge_gap_service.audit_gap ~root ~cell_id:cid ~since:t ~gap_timeout))) last_heartbeat
+  in
   let rec loop () =
+    check_gaps ();
     try
       let n = Unix.recv fd buf 0 65536 [] in
       let body = Bytes.sub_string buf 0 n in
@@ -25,7 +35,7 @@ let run ~root ~socket ~timeout ~once ?(drain=false) ?(gap_timeout=0.0) ?cell ?ke
             | Some payload ->
                 let seq = match Yojson.Safe.from_string payload with `Assoc f -> Json_util.int_default "seq" (`Assoc f) 0 | _ -> 0 in
                 if Cell_bridge_sequence_service.update ~state:sequences ~cell:(Option.value ~default:"default" cell) ~seq then (
-                  (match cell with Some cid -> ignore (Audit_store.append_cell root cid ~action:"cell.report" ~detail:(`Assoc [ ("seq", `Int seq) ])) | None -> ());
+                  (match cell with Some cid -> Hashtbl.replace last_heartbeat cid (Unix.gettimeofday ()); Hashtbl.remove flagged cid; ignore (Audit_store.append_cell root cid ~action:"cell.report" ~detail:(`Assoc [ ("seq", `Int seq) ])) | None -> ());
                   incr received))
        | None -> incr received);
       let health = match cell with
