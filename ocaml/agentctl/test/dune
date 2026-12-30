@@ -1131,3 +1131,22 @@
  (name test_cell_fleet_service)
  (modules test_cell_fleet_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_dsl_registry)
+ (modules test_dsl_registry)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_dsl_parity)
+ (modules test_dsl_parity)
+ (libraries agentctl_core yojson unix str)
+ (deps (glob_files_rec dsl/*)))
+
+
+(test
+ (name test_registry_apply)
+ (modules test_registry_apply)
+ (libraries agentctl_core yojson unix str))

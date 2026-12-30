@@ -1,0 +1,41 @@
+dsl: agent-system/v1
+name: research-team
+version: 0.1.0
+category: research
+tags: [research, review]
+profiles:
+  base:
+    description: Shared read and delegation tools
+    allow: [glob, grep, read, subagent]
+  researcher:
+    description: Researcher tools
+    extend: [base]
+    allow: [web_search]
+  reviewer:
+    description: Reviewer tools
+    extend: [base]
+roles:
+  lead:
+    name: Lead
+    description: Orchestrates research and review
+    preset: research-lead
+    profile: base
+    purpose: Plan work, delegate to researcher and reviewer, integrate findings.
+    delegatesTo: [researcher, reviewer]
+    maxDepth: 1
+    skills: [planning]
+  researcher:
+    name: Researcher
+    description: Finds and verifies sources
+    preset: research-researcher
+    profile: researcher
+    purpose: Search, verify and summarize evidence with citations.
+    delegatesTo: []
+    skills: [web-research]
+  reviewer:
+    name: Reviewer
+    description: Checks quality and risks
+    preset: research-reviewer
+    profile: reviewer
+    purpose: Review outputs for correctness, gaps and unsupported claims.
+    delegatesTo: []

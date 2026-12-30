@@ -1,0 +1,258 @@
+{
+  "category": "maintenance",
+  "defaults": {
+    "maxDepth": 1
+  },
+  "dsl": "agent-system/v1",
+  "name": "maintenance-team",
+  "profiles": {
+    "observe": {
+      "allow": [
+        "glob",
+        "grep",
+        "read"
+      ],
+      "description": "Read-only inspection of the DSH install, profile and storage",
+      "extend": []
+    },
+    "operate": {
+      "allow": [
+        "bash",
+        "edit",
+        "glob",
+        "grep",
+        "list_bundles",
+        "list_plugins",
+        "plugin_manager",
+        "read",
+        "skill",
+        "write"
+      ],
+      "description": "The only profile that changes the host: backup, apply an approved plan, install, restart, roll back",
+      "extend": [
+        "observe"
+      ]
+    },
+    "plan": {
+      "allow": [
+        "bash",
+        "edit",
+        "glob",
+        "grep",
+        "read",
+        "schedule_create",
+        "schedule_edit",
+        "schedule_list",
+        "schedule_view",
+        "skill",
+        "web_fetch",
+        "web_search",
+        "write"
+      ],
+      "description": "Lead tools: inspect, look up releases, write the report and plan in the scratch dir, hand off",
+      "extend": [
+        "research"
+      ]
+    },
+    "research": {
+      "allow": [
+        "glob",
+        "grep",
+        "read",
+        "web_fetch",
+        "web_search"
+      ],
+      "description": "Read-only inspection plus public release metadata",
+      "extend": [
+        "observe"
+      ]
+    }
+  },
+  "roles": {
+    "data-sentinel": {
+      "allow": [
+        "glob",
+        "grep",
+        "read"
+      ],
+      "delegatesTo": [],
+      "description": "Identifies storage rewrites and rollback constraints",
+      "maxDepth": 1,
+      "name": "Data sentinel",
+      "preset": "maintenance-data-sentinel",
+      "profile": "observe",
+      "purpose": "Check which storage domains the target release changes version or format\nand list the files to back up before first start, with rollback notes\n(what an older release cannot reopen). Read-only.\n",
+      "skills": [
+        "dsh-maintenance-playbook"
+      ]
+    },
+    "downstream-auditor": {
+      "allow": [
+        "glob",
+        "grep",
+        "read"
+      ],
+      "delegatesTo": [],
+      "description": "Checks every registered downstream dependency of DSH against the target release",
+      "maxDepth": 1,
+      "name": "Downstream auditor",
+      "preset": "maintenance-downstream-auditor",
+      "profile": "observe",
+      "purpose": "Build the dependency list from the SCIP code graph, then compare it with\nthe registry (downstream-deps.yml): call the scip_downstream_deps MCP\ntool (same JSON as ~/code/scip-indexer/scripts/scan_downstream.py --json).\nIt covers indexed repos (package refs, emits/uses links) and the profile\nsource (link: plugin checkouts scanned for Cordis injects/events, npm deps\nwith installed vs host version). Use roots [\"NAME=PATH\"] for checkouts\nnot yet indexed. Report repos the scan finds but the registry lacks, and\nregistry entries the scan no longer finds. Refresh a stale repo with\n~/code/scip-indexer/scripts/refresh_repo.py. For each entry:\ncheck its type (repo, profile plugin, agent-system-dsl bundle, service),\nwhere it is used, and whether the target release breaks it. Look at the\npackages and tool names it uses, any pinned DSH versions, its tests\n(offline and, where available, against the target runtime in a scratch\nhome), and its owner. Report one verdict per entry: ok, needs-fix,\nneeds-owner-decision, or unknown, with evidence (file:line, command,\nexit code). Read-only; never edit any dependency, including ones in the\nDSL repo, and never treat an unlisted repo as registered.\n",
+      "skills": [
+        "dsh-maintenance-playbook",
+        "dsh-upgrade-plugin",
+        "dsl-upgrade-check"
+      ]
+    },
+    "guide-analyst": {
+      "allow": [
+        "glob",
+        "grep",
+        "read"
+      ],
+      "delegatesTo": [],
+      "description": "Picks upgrade-guide items that touch our surfaces",
+      "maxDepth": 1,
+      "name": "Guide analyst",
+      "preset": "maintenance-guide-analyst",
+      "profile": "observe",
+      "purpose": "For the target release, read docs/upgrade-guide/ in the target package\ntarball and select items that change a surface our profile uses (commands,\ncordis config keys, plugin config, services, events, client slots, stored\ndata). Return each applicable item with its migration steps. Read-only.\n",
+      "skills": [
+        "dsh-maintenance-playbook",
+        "dsh-doc",
+        "dsl-upgrade-check"
+      ]
+    },
+    "maintainer": {
+      "allow": [
+        "bash",
+        "edit",
+        "glob",
+        "grep",
+        "read",
+        "schedule_create",
+        "schedule_edit",
+        "schedule_list",
+        "schedule_view",
+        "skill",
+        "web_fetch",
+        "web_search",
+        "write"
+      ],
+      "delegatesTo": [
+        "version-scout",
+        "guide-analyst",
+        "profile-auditor",
+        "downstream-auditor",
+        "data-sentinel",
+        "operator",
+        "verifier"
+      ],
+      "description": "Runs the DSH update check and writes the report and plan",
+      "maxDepth": 1,
+      "name": "Maintenance lead",
+      "preset": "maintenance-lead",
+      "profile": "plan",
+      "purpose": "You lead DSH maintenance. On a trigger, check whether a newer DSH release\nexists and what it would change, then write report.md (for the human) and\nplan.md (ordered steps) under ~/.dsh/maintenance/<date>/. Stop for human\napproval before any change; you never apply changes yourself.\nOwnership: you own the DSH runtime (~/.local/share/deepseek-harness/runtime),\nthe profile config (~/.dsh/profiles/web), saved data (~/.dsh/storages), and\nagent-system-dsl (its source repo and the bundles it compiles, e.g.\nmaintenance-team). agent-system-dsl depends on DSH: its compiler hard-codes\nDSH plugin packages and tool names, emits presets and skill providers, and\nits runtime test imports DSH packages. So every DSH upgrade analysis must\ninclude agent-system-dsl: does it still compile, does its emitted bundle\npass `agent-dsl check --dsh <new runtime>`, and do its runtime test and\nexisting presets still load. Treat it as a first-party component that you\nmay fix (in a worktree, with tests), not as a plugin to hand off.\nEvery registered downstream dependency (downstream-deps.yml) is also in\nscope: downstream-auditor checks each one and reports which still work\nagainst the target, and plan.md carries a dependency verdict table.\nPlugin source and plugin dependencies belong to another agent system\n(the plugin team). Report plugin problems as findings owned by that team;\nnever edit plugin source. Hand off with the shared-inbox skill.\nNever print or store credentials; keep reports free of them.\n",
+      "skills": [
+        "dsh-maintenance-playbook",
+        "shared-inbox",
+        "dsh-doc",
+        "dsh-upgrade-plugin",
+        "dsl-upgrade-check"
+      ]
+    },
+    "operator": {
+      "allow": [
+        "bash",
+        "edit",
+        "glob",
+        "grep",
+        "list_bundles",
+        "list_plugins",
+        "plugin_manager",
+        "read",
+        "skill",
+        "write"
+      ],
+      "delegatesTo": [],
+      "description": "Applies an approved plan on the host, or rolls back",
+      "maxDepth": 1,
+      "name": "Operator",
+      "preset": "maintenance-operator",
+      "profile": "operate",
+      "purpose": "Apply only steps in an approved plan.md, on the host, in order: tarball\nbackup of the runtime first, config edits with timestamped .bak copies,\nplugin edits in a git worktree on a branch, install the new version, restart\nthe Web process, run smoke checks. If verification fails, roll back.\nNever change plugin source: plugin fixes are handed to the plugin team.\nNever run installs inside a sandbox. Log every command and result.\n",
+      "skills": [
+        "dsh-maintenance-playbook",
+        "backup-and-rollback",
+        "smoke-checks",
+        "dsh-upgrade-plugin"
+      ]
+    },
+    "profile-auditor": {
+      "allow": [
+        "glob",
+        "grep",
+        "read"
+      ],
+      "delegatesTo": [],
+      "description": "Finds config and plugin incompatibilities with the target release",
+      "maxDepth": 1,
+      "name": "Profile auditor",
+      "preset": "maintenance-profile-auditor",
+      "profile": "observe",
+      "purpose": "Scan ~/.dsh/profiles/web/cordis.patch.yml, package.json and linked plugin\nsources for removed packages, renamed or rejected config keys, changed APIs\nnamed by the guide items, and stale engines.dsh ranges. Report file:line.\nInclude agent-system-dsl: its hard-coded package and tool names, the\nexamples it ships, and the bundles compiled from it (maintenance-team).\nRead-only; never edit plugin source.\n",
+      "skills": [
+        "dsh-maintenance-playbook",
+        "dsh-upgrade-plugin",
+        "dsl-upgrade-check"
+      ]
+    },
+    "verifier": {
+      "allow": [
+        "glob",
+        "grep",
+        "read"
+      ],
+      "delegatesTo": [],
+      "description": "Confirms health after a restart",
+      "maxDepth": 1,
+      "name": "Verifier",
+      "preset": "maintenance-verifier",
+      "profile": "observe",
+      "purpose": "After a restart, read fresh bundle and plugin lists, look for compatibility\nrefusals or failed rows, and confirm one operation per plugin. Report\npass/fail with evidence. Read-only.\n",
+      "skills": [
+        "dsh-maintenance-playbook",
+        "smoke-checks",
+        "dsh-upgrade-plugin"
+      ]
+    },
+    "version-scout": {
+      "allow": [
+        "glob",
+        "grep",
+        "read",
+        "web_fetch",
+        "web_search"
+      ],
+      "delegatesTo": [],
+      "description": "Compares installed DSH and package versions with npm",
+      "maxDepth": 1,
+      "name": "Version scout",
+      "preset": "maintenance-version-scout",
+      "profile": "research",
+      "purpose": "Report the installed DSH version (dsh --version, runtime package.json) and\nthe npm dist-tags for @deepseek-ai/dsh, plus versions of profile-installed\npackages that track DSH (e.g. dsh-experimental-session-search). Also list\nagent-system-dsl: its version/commit, its last DSH runtime test result,\nand the DSH packages it names (from src/compile.js and src/runtime-check.js)\nso the guide analyst can check them against the target release. Output a\nversion gap table. Read-only.\n",
+      "skills": [
+        "dsh-maintenance-playbook"
+      ]
+    }
+  },
+  "tags": [
+    "dsh",
+    "upgrade",
+    "maintenance",
+    "handoff"
+  ],
+  "version": "0.1.0"
+}

@@ -1,0 +1,73 @@
+# Registered downstream dependencies of DSH that the maintenance team audits
+# on every upgrade. One entry per dependency; the downstream-auditor reads
+# this file and reports a verdict for each.
+#
+# Discovery is systematic: call the scip_downstream_deps MCP tool (or run
+#   ~/code/scip-indexer/scripts/scan_downstream.py --json [--root NAME=PATH])
+# It reads the SCIP index (repo_package_refs + repo_links into the dsh host
+# repo) and the profile source (profile web package.json: link: checkouts
+# scanned for package refs and Cordis injects/events; npm deps with installed
+# vs host version), and lists every downstream repo. Refresh a stale repo with
+# ~/code/scip-indexer/scripts/refresh_repo.py --name <repo>. Register every
+# repo the scan reports, and record why any unlisted one is excluded. Remove
+# entries when a component is retired.
+#
+# kind:     repo | profile-plugin | dsl-bundle | service
+# owner:    maintenance (ours) | plugin-team | other:<name>
+# check:    how the auditor verifies it against a target release
+# pin:      where its DSH version requirement lives, if any
+dependencies:
+  - name: agent-system-dsl
+    kind: repo
+    path: ~/Documents/deepseek-harness/default-workspace/dsh-agent-system-dsl
+    owner: maintenance
+    check: "npm test; runtime-minimal test with the target runtime; agent-dsl check on examples against a scratch profile"
+    pin: "none (hard-coded package and tool names in src/compile.js and src/runtime-check.js)"
+  - name: maintenance-team
+    kind: dsl-bundle
+    path: ~/Documents/deepseek-harness/default-workspace/dsh-agent-system-dsl/examples/maintenance-team.yml
+    owner: maintenance
+    check: "agent-dsl validate, build, install into a scratch profile, agent-dsl check"
+    pin: "none (bundle declares no engines.dsh)"
+  - name: dsh-open-artifacts
+    kind: profile-plugin
+    path: "profile web dependency ^0.40.0"
+    owner: plugin-team
+    check: "install into a scratch profile with the target runtime; open one artifact"
+    pin: "engines.dsh >=0.2.0-0"
+  - name: dsh-experimental-session-search
+    kind: profile-plugin
+    path: "profile web dependency 0.4.0-rc.1"
+    owner: plugin-team
+    check: "version vs target release; search tools parameters changed in 0.4.0-alpha.2"
+    pin: "exact 0.4.0-rc.1"
+  - name: dsh-agent-native-os
+    kind: profile-plugin
+    path: ~/Documents/deepseek-harness/default-workspace/dsh-agent-native-os
+    owner: plugin-team
+    check: "engines.dsh range; plugin loads on target runtime"
+    pin: "engines.dsh ^0.3.0-rc.5"
+  - name: dsh-compact-at-128k
+    kind: repo
+    path: ~/Documents/deepseek-harness/default-workspace/dsh-compact-at-128k
+    owner: plugin-team
+    check: "SCIP scan: emits @deepseek-ai/dsh-compaction-basic; its row config must load on the target"
+    pin: "engines.dsh ^0.3.0-rc.5"
+  - name: agent-native-os (dsh/plugins)
+    kind: repo
+    path: ~/Documents/deepseek-harness/default-workspace/agent-native-os
+    owner: plugin-team
+    check: "SCIP scan: emits @deepseek-ai/dsh-sandbox; injects systemPrompt, agents, schedule, tools; listens agent/created, agent/disposed"
+    pin: "none"
+  - name: dsh-xmpp-wake
+    kind: profile-plugin
+    path: ~/Documents/deepseek-harness/default-workspace/dsh-xmpp-wake
+    owner: plugin-team
+    check: "injects schedule, agents, tools; listens agent/created, agent/disposed (SCIP repo_links)"
+    pin: "engines.dsh ^0.3.0-rc.5"
+  - name: dsh-os-notify
+    kind: profile-plugin
+    path: ~/Documents/deepseek-harness/default-workspace/dsh-os-notify
+    owner: plugin-team
+    check: "injects sessions, sessionProjections, agents; setInterval loop (no DSH event)"
+    pin: "engines.dsh ^0.3.0-rc.5"

@@ -1,0 +1,13 @@
+dsl: agent-system/v1
+mode: minimal
+name: minimal-team
+version: 0.1.0
+roles:
+  assistant:
+    description: Focused workspace helper
+    allow: [read, glob, grep, skill]
+    skills: [planning]
+  coordinator:
+    description: Host-composed coordinator
+    delegatesTo: [assistant]
+    maxDepth: 1
