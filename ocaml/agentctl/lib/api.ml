@@ -7,6 +7,7 @@ type request = {
   command : string list;
   confirm : string option;
   yes : bool;
+  spec : string option;
 }
 
 let request_of_json (j : Yojson.Safe.t) : request =
@@ -32,6 +33,7 @@ let request_of_json (j : Yojson.Safe.t) : request =
     command;
     confirm = Json_util.string_opt "confirm" params;
     yes = Json_util.bool_default "yes" params false;
+    spec = Json_util.string_opt "spec" params;
   }
 
 let validation_error (r : request) : (unit, Yojson.Safe.t) result =
