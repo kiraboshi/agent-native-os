@@ -24,10 +24,20 @@ let request_of_json (j : Yojson.Safe.t) : request =
     | Some (`Assoc _ as p) -> p
     | _ -> `Assoc []
   in
+  let scalar_string = function
+    | `String s -> Some s
+    | `Int i -> Some (string_of_int i)
+    | `Float f -> Some (Printf.sprintf "%g" f)
+    | `Bool b -> Some (string_of_bool b)
+    | _ -> None
+  in
   let cell_id =
-    match Json_util.string_opt "cell_id" params with
-    | Some _ as v -> v
-    | None -> Json_util.string_opt "id" params
+    match Json_util.member "cell_id" params with
+    | Some v when scalar_string v <> None -> scalar_string v
+    | _ -> (
+        match Json_util.member "id" params with
+        | Some v -> scalar_string v
+        | None -> None)
   in
   let command =
     match Json_util.member "command" params with
