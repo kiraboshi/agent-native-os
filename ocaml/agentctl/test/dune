@@ -377,3 +377,8 @@
  (name test_session_state_updates)
  (modules test_session_state_updates)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cgroup_contract)
+ (modules test_cgroup_contract)
+ (libraries agentctl_core yojson unix))
