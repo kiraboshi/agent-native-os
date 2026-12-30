@@ -540,5 +540,14 @@ let audit_verify_t = Term.(const audit_verify $ root_arg_cell $ audit_session_ar
 let audit_tail_t = Term.(const audit_tail $ root_arg_cell $ audit_session_arg $ audit_central_arg $ audit_agent_arg $ audit_n_arg)
 let audit_cmd = Cmd.group (Cmd.info "audit" ~version ~doc:"Verify or tail audit logs.") [ Cmd.v (Cmd.info "verify" ~doc:"Verify audit chains.") audit_verify_t; Cmd.v (Cmd.info "tail" ~doc:"Tail audit records.") audit_tail_t ]
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd ]
+
+let task_run root sid interval max_ticks =
+  match Session_task_service.run ~root ~sid with
+  | Error e -> fail "session_error" e
+  | Ok _ -> let j = Session_task_service.watch ~root ~sid ~interval ~max_ticks in print_json j; if Json_util.bool_default "ok" j false then 0 else 1
+let task_interval_arg = Arg.(value & opt float 1.0 & info [ "interval" ] ~docv:"SECONDS")
+let task_max_ticks_arg = Arg.(value & opt int (-1) & info [ "max-ticks" ] ~docv:"N")
+let task_cmd = Cmd.v (Cmd.info "task" ~doc:"Run a session as a task.") Term.(const task_run $ root_arg_cell $ session_id_arg $ task_interval_arg $ task_max_ticks_arg)
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd ]
 let () = exit (Cmd.eval' main_cmd)
