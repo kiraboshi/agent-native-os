@@ -342,3 +342,8 @@
  (name test_session_status_checks)
  (modules test_session_status_checks)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_session_teardown_contracts)
+ (modules test_session_teardown_contracts)
+ (libraries agentctl_core yojson unix))
