@@ -290,14 +290,28 @@ Closed in this cycle:
   (`runtime/xmpp-shared/prosody.cfg.lua`) with one VirtualHost include per
   shared-vhost cell, and can start/stop that daemon.
 
+Closed in this cycle:
+
+- **Bridge state persistence + continuous health** — the relay persists
+  `{sent_seq, offset}` in `comms/bridge-state.json` so a relay restart does
+  not re-send from the chain head; the listener writes
+  `runtime/cells/bridge-health.json` on every heartbeat and tick with each
+  cell's heartbeat age and `gap` flag, and `cell bridge status` reports it
+  (continuous metric, not just a one-shot flag).
+- **Shared-vhost per-VirtualHost accounting** — `cell comms shared-vhost
+  status|render` reports per-cell accounts (sqlite `users` count) and
+  on-disk bytes from each cell's shared data dir and persists it as
+  `xmpp.shared_accounting` in cell.json.
+- **Shared-vhost host preflight** — `cell comms shared-vhost check` verifies
+  the Prosody binary is on PATH and the shared data dir is writable,
+  reporting what is missing (the operator-provisioned part).
+
 Still open (tracked here):
 
-- The shared-vhost daemon is started/stopped by the controller command, but
-  the host-level Prosody binary and its data dirs are operator-provisioned
-  (the guest VM has no Prosody in the base snapshot).
-- The bridge relay's `sent_seq` resets on relay restart (it re-sends from the
-  chain head, which the parent dedupes by seq); the parent's gap detection is
-  a one-shot flag per gap, not a continuous health metric.
-- `cell comms shared-vhost` does not yet enforce per-VirtualHost resource
-  accounting in the shared daemon (the spec's "documented degrade" is a
-  config path, not a per-cell budget).
+- The host-level shared Prosody daemon itself is still started by the
+  controller command; the VM base snapshot has no Prosody installed (the
+  operator installs it), so end-to-end shared-vhost XMPP is not exercised in
+  the automated tests.
+- Shared-vhost accounting is observational (recorded, not enforced as a hard
+  per-cell cap); the spec's "documented degrade" has no per-VirtualHost
+  budget enforcement yet.
