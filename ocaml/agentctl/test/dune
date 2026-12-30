@@ -192,3 +192,8 @@
  (name test_session_create)
  (modules test_session_create)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_session_view)
+ (modules test_session_view)
+ (libraries agentctl_core yojson unix str))
