@@ -10,6 +10,15 @@ let bwrap_available () =
 
 let active ~cell = Sys.getenv_opt "AGENTCTL_OCAML_ISOLATION" = Some "1" && policy_of_cell cell <> "none" && bwrap_available ()
 
+let egress_ready ~cell =
+  match Json_util.member "network" cell with
+  | Some n ->
+      let egress = match Json_util.member "egress" n with Some (`List l) -> l <> [] | _ -> false in
+      let state = Json_util.string_default "egress_state" n "" in
+      let cid = match Json_util.member "id" cell with Some (`String id) -> id | _ -> "" in
+      egress && state = "applied" && cid <> "" && Sys.file_exists (Exec.netns_path cid)
+  | None -> false
+
 let wrap ~cell_id ~cell argv =
   if not (active ~cell) then argv
   else
@@ -29,7 +38,7 @@ let wrap ~cell_id ~cell argv =
         | Some (`String r) -> let p = Filename.concat (Filename.concat (Filename.concat r "runtime") "cells") "msgboard" in if Sys.file_exists p && Sys.is_directory p then Some p else None
         | _ -> None
       in
-      Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root:(Unix.geteuid () = 0) ~tier ~uid ~gid ?dsh_runtime:runtime ?msgboard_stage:stage argv
+      Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root:(Unix.geteuid () = 0) ~egress_ready:(egress_ready ~cell) ~tier ~uid ~gid ?dsh_runtime:runtime ?msgboard_stage:stage argv
 
 let record ~cell =
   Policy.isolation_record ~tier:(Json_util.string_default "tier" cell "same-uid") ~active:(active ~cell) ~cgroup_applied:false ~seccomp_supported:(Sys.file_exists "/proc/self/status")
