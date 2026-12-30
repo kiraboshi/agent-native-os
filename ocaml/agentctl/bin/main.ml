@@ -282,10 +282,43 @@ let comms_status root cid =
   match State_store.read_cell root cid with
   | Error e -> fail "no_such_cell" e
   | Ok cell ->
+      let iso = Cell_isolation_service.active ~cell in
       let c2s, mport = Cell_lifecycle_service.comms_ports ~cell in
-      let p_open = Cell_lifecycle_service.port_open ~port:c2s in
-      let m_open = Cell_lifecycle_service.port_open ~port:mport in
-      print_json (Comms_commands_contract.status_response ~cell_id:cid ~isolated:false ~prosody_port:c2s ~prosody_open:p_open ~msgboard_port:mport ~msgboard_open:m_open);
+      let p_open, m_open =
+        if iso then
+          (Cell_probe_service.port_open ~root ~cell_id:cid ~port:c2s ~host:"127.0.0.1" ~timeout:0.5,
+           Cell_probe_service.port_open ~root ~cell_id:cid ~port:mport ~host:"127.0.0.1" ~timeout:0.5)
+        else (Cell_lifecycle_service.port_open ~port:c2s, Cell_lifecycle_service.port_open ~port:mport)
+      in
+      let j = Comms_commands_contract.status_response ~cell_id:cid ~isolated:iso ~prosody_port:c2s ~prosody_open:p_open ~msgboard_port:mport ~msgboard_open:m_open in
+      let j =
+        if not m_open then j
+        else
+          match Cell_probe_service.http_get ~root ~cell_id:cid ~port:mport ~path:"/v1/health" ~timeout:3.0 ~token:(if iso then Some (Cell_probe_service.token ()) else None) with
+          | Ok health -> (
+              match j with
+              | `Assoc f ->
+                  `Assoc
+                    (List.map
+                       (fun (k, v) ->
+                         if k = "msgboard" then
+                           match v with `Assoc mf -> (k, `Assoc (mf @ [ ("health", health) ])) | _ -> (k, v)
+                         else (k, v))
+                       f)
+              | _ -> j)
+          | Error e -> (
+              match j with
+              | `Assoc f ->
+                  `Assoc
+                    (List.map
+                       (fun (k, v) ->
+                         if k = "msgboard" then
+                           match v with `Assoc mf -> (k, `Assoc (mf @ [ ("health_error", `String e) ])) | _ -> (k, v)
+                         else (k, v))
+                       f)
+              | _ -> j)
+      in
+      print_json j;
       0
 
 let comms_start_t = Term.(const comms_start $ root_arg_cell $ cell_id_arg)
