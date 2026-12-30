@@ -712,3 +712,8 @@
  (name test_token_leak_audit_contract)
  (modules test_token_leak_audit_contract)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_mirror_lag_throttle_contract)
+ (modules test_mirror_lag_throttle_contract)
+ (libraries agentctl_core yojson unix))
