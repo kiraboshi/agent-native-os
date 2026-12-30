@@ -190,12 +190,16 @@ let cell_doctor _root =
   print_json j;
   if Json_util.bool_default "ok" j false then 0 else 1
 
-let cell_fleet root =
-  print_json (Fleet_service.run root);
+let cell_fleet root watch interval max_ticks =
+  let r = if watch then Cell_fleet_service.watch ~root ~interval ~max_ticks else Cell_fleet_service.status ~root in
+  print_json r;
   0
 
 let cell_doctor_t = Term.(const cell_doctor $ root_arg_cell)
-let cell_fleet_t = Term.(const cell_fleet $ root_arg_cell)
+let cell_fleet_watch_arg = Arg.(value & flag & info [ "watch" ] ~doc:"Poll fleet status")
+let cell_fleet_interval_arg = Arg.(value & opt float 2.0 & info [ "interval" ] ~docv:"SECONDS")
+let cell_fleet_max_ticks_arg = Arg.(value & opt int (-1) & info [ "max-ticks" ] ~docv:"N")
+let cell_fleet_t = Term.(const cell_fleet $ root_arg_cell $ cell_fleet_watch_arg $ cell_fleet_interval_arg $ cell_fleet_max_ticks_arg)
 
 let cell_provision root cid mode =
   print_json (Cell_provision_service.run ~root ~cell_id:cid ~mode);

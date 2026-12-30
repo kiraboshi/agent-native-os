@@ -5,4 +5,6 @@ let () = with_root (fun root ->
   ignore (Cell_fleet_service.bridge_interface_present ());
   let r = Cell_fleet_service.status ~root in
   check (Json_util.int_default "count" r (-1) = 0) "empty";
+  let w = Cell_fleet_service.watch ~root ~interval:0.0 ~max_ticks:0 in
+  check (Json_util.bool_default "ok" w false) "watch";
   print_endline "ok - cell fleet service")

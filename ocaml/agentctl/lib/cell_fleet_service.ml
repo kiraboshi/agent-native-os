@@ -33,3 +33,13 @@ let status ~root =
           Some (`Assoc [ ("id", `String id); ("status", `String (Json_util.string_default "status" cell "unknown")); ("live", live); ("checks", checks) ] : Yojson.Safe.t)
   ) cells in
   `Assoc [ ("ok", `Bool true); ("cells", `List entries); ("count", `Int (List.length entries)) ]
+
+let watch ~root ~interval ~max_ticks =
+  let stop = ref false in
+  Sys.set_signal Sys.sigterm (Sys.Signal_handle (fun _ -> stop := true));
+  Sys.set_signal Sys.sigint (Sys.Signal_handle (fun _ -> stop := true));
+  let rec loop n =
+    if !stop || (max_ticks >= 0 && n >= max_ticks) then `Assoc [ ("ok", `Bool true); ("status", `String (if !stop then "stopped" else "running")) ]
+    else (let _ = status ~root in Unix.sleepf interval; loop (n + 1))
+  in
+  loop 0
