@@ -38,6 +38,7 @@ let test_gateway_checks () =
   check (ok (Cell_doctor_contract.gateway_bind_not_configured_check "not configured")) "bind not configured";
   check (Cell_doctor_contract.gateway_config_not_configured_detail = "not configured (per-cell quota proxy mode)") "config not configured";
   check (ok (Cell_doctor_contract.gateway_config_not_configured_check)) "config not configured check";
+  check (detail (Cell_doctor_contract.gateway_config_not_configured_check) = "not configured (per-cell quota proxy mode)") "config not configured check detail";
   check (ok (Cell_doctor_contract.gateway_health_not_configured_default_check)) "health default not configured";
   check (ok (Cell_doctor_contract.gateway_bind_not_configured_default_check)) "bind default not configured";
   check (not (ok (Cell_doctor_contract.gateway_bind_check ~host:"10.200.0.1" ~port:80 ~reachable:false))) "bind";
