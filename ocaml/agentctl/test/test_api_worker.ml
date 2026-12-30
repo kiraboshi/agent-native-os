@@ -15,6 +15,8 @@ let test_errors () =
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":6,\"action\":\"start\",\"params\":{\"cell_id\":\"c-1\"}}" in
   check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "start missing";
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":7,\"action\":\"stop\",\"params\":{\"cell_id\":\"c-1\"}}" in
-  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "stop missing"
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "stop missing";
+  let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":8,\"action\":\"dsh_session\",\"params\":{\"cell_id\":\"c-1\"}}" in
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "dsh session missing"
 
 let () = test_errors (); print_endline "ok - api worker"

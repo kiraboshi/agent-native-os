@@ -68,6 +68,16 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
                   if Json_util.string_default "status" cell "" = "QUARANTINED" then
                     Bootstrap_contract.quarantined_error
                   else Json_util.with_ok true (Bootstrap_contract.active_response ~cell_id:cid)))
+      | "dsh_session" -> (
+          match r.cell_id with
+          | None -> Json_util.error "cell_id_required" "cell action 'dsh_session' needs cell_id"
+          | Some cid -> (
+              match State_store.read_cell root cid with
+              | Error e -> Json_util.error "cell_error" e
+              | Ok cell -> (
+                  match Dsh_session_contract.root_session_id ~cell with
+                  | Some sid -> Json_util.with_ok true (Dsh_session_contract.session_response ~cell_id:cid ~session_id:sid)
+                  | None -> Dsh_session_contract.session_failed "session/create returned no sessionId")))
       | "doctor" -> Json_util.with_ok true (Cell_bootstrap.doctor_checks ~checks:[])
       | _ -> Json_util.error "unknown_action" ("unknown cell action: " ^ r.action))
 
