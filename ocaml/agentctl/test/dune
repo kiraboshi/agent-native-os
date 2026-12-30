@@ -97,3 +97,8 @@
  (name test_approval)
  (modules test_approval)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_task_exec)
+ (modules test_task_exec)
+ (libraries agentctl_core yojson unix))
