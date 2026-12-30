@@ -1246,3 +1246,9 @@
  (name test_cell_bootstrap_seed_service)
  (modules test_cell_bootstrap_seed_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_probe_service)
+ (modules test_cell_probe_service)
+ (libraries agentctl_core yojson unix str))
