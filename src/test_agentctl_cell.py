@@ -36,9 +36,23 @@ def load_agentctl():
     return mod
 
 
+def _hermetic_env() -> dict:
+    """Subprocess env isolated from a host gateway config file.
+
+    The controller reads ~/.config/agent-native-os/llmproxy-gateway.json;
+    tests must not pick up the host's shared-gateway setting.
+    """
+    env = dict(os.environ)
+    env.pop("AGENTCTL_LLMPROXY_URL", None)
+    env.pop("AGENTCTL_LLMPROXY_STATE", None)
+    env["AGENTCTL_LLMPROXY_CONFIG"] = "/nonexistent/agentctl-test-gateway.json"
+    return env
+
+
 def run_cli(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(AGENTCTL), "--root", str(root),
-                           *args], capture_output=True, text=True, timeout=120)
+                           *args], capture_output=True, text=True, timeout=120,
+                          env=_hermetic_env())
 
 
 class IsolationArgvTests(unittest.TestCase):
@@ -1562,10 +1576,17 @@ class SharedGatewayModeTests(unittest.TestCase):
         }
         self.gwstate = self.tmp / "gwstate"
         self.gwstate.mkdir()
+        # isolate from a host gateway config file
+        self._old_cfg = os.environ.get("AGENTCTL_LLMPROXY_CONFIG")
+        os.environ["AGENTCTL_LLMPROXY_CONFIG"] = str(self.tmp / "none.json")
 
     def tearDown(self):
         os.environ.pop("AGENTCTL_LLMPROXY_URL", None)
         os.environ.pop("AGENTCTL_LLMPROXY_STATE", None)
+        if self._old_cfg is None:
+            os.environ.pop("AGENTCTL_LLMPROXY_CONFIG", None)
+        else:
+            os.environ["AGENTCTL_LLMPROXY_CONFIG"] = self._old_cfg
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_gateway_url_and_egress_entry(self):
@@ -1608,6 +1629,19 @@ class SharedGatewayModeTests(unittest.TestCase):
             self.assertEqual(st.get("skipped"), "shared-gateway")
         finally:
             os.environ["PATH"] = old_path
+
+    def test_gateway_config_file_fallback(self):
+        cfg = self.tmp / "gw.json"
+        cfg.write_text(json.dumps(
+            {"url": "http://10.200.0.1:18080", "state": str(self.gwstate)}))
+        os.environ["AGENTCTL_LLMPROXY_CONFIG"] = str(cfg)
+        self.assertEqual(self.cell._llmproxy_gateway_url(),
+                         "http://10.200.0.1:18080")
+        self.assertEqual(self.cell._llmproxy_gateway_state(), self.gwstate)
+        # env still wins over the file
+        os.environ["AGENTCTL_LLMPROXY_URL"] = "http://10.200.0.9:18080"
+        self.assertEqual(self.cell._llmproxy_gateway_url(),
+                         "http://10.200.0.9:18080")
 
     def test_missing_gateway_state_reports_error(self):
         os.environ["AGENTCTL_LLMPROXY_URL"] = "http://10.200.0.1:18080"

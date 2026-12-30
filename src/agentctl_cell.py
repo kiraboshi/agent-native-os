@@ -3457,12 +3457,37 @@ def _llmproxy_gateway_url() -> str | None:
     the cell's tokens.  Unset -> per-cell proxy (spec §7 default).
     """
     url = (os.environ.get("AGENTCTL_LLMPROXY_URL") or "").strip().rstrip("/")
+    if not url:
+        url = str(_llmproxy_gateway_config().get("url") or "").strip().rstrip("/")
     return url or None
+
+
+def _llmproxy_gateway_config() -> dict[str, Any]:
+    """Gateway settings from the controller config file (optional).
+
+    `$AGENTCTL_LLMPROXY_CONFIG` or `~/.config/agent-native-os/llmproxy-gateway.json`,
+    a JSON object `{"url": "http://10.200.0.1:18080", "state": "<gateway state dir>"}`.
+    Lets a long-lived controller (DSH Web) pick up the shared gateway without
+    a process env change.
+    """
+    path = (os.environ.get("AGENTCTL_LLMPROXY_CONFIG") or "").strip()
+    cands = [Path(path)] if path else [
+        Path.home() / ".config" / "agent-native-os" / "llmproxy-gateway.json"]
+    for c in cands:
+        try:
+            if c.exists():
+                d = json.loads(c.read_text())
+                return d if isinstance(d, dict) else {}
+        except Exception:
+            pass
+    return {}
 
 
 def _llmproxy_gateway_state() -> Path | None:
     """State dir of the shared gateway (for issuing per-cell keys)."""
     st = (os.environ.get("AGENTCTL_LLMPROXY_STATE") or "").strip()
+    if not st:
+        st = str(_llmproxy_gateway_config().get("state") or "").strip()
     if not st:
         return None
     p = Path(st)
