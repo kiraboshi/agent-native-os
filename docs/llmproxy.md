@@ -66,9 +66,12 @@ side-effect broker or a secrets custodian later.
   (completion tokens per second of request wall time) and `wall_tok_s`
   (completion tokens per second over the window).
   The series can be queried: `provider=`, `model=`, `principal=`, `key_id=`
-  filter it, and `group_by=` (`model`, `provider`, `principal`, `key_id`,
+  filter it, `group_by=` (`model`, `provider`, `principal`, `key_id`,
   `session_id`, `agent_id`) chooses the per-bucket breakdown returned under
-  `groups` (with `facets` listing the filterable values seen in the window).
+  `groups` (with `facets` listing the filterable values seen in the window),
+  and `bucket_s=` fixes the bucket width — `window=5m&bucket_s=1` is a
+  per-second view (~301 buckets), while omitting it keeps the 60-slice
+  default. The dashboard exposes both as a 5m window and a bucket selector.
   Session and agent identity come from optional `X-Session-Id` /
   `X-Agent-Id` request headers, which a client (or a DSH header-contributing
   plugin) can send; DSH sends neither by default, so those dimensions are
