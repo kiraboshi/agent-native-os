@@ -477,7 +477,17 @@ let approve_yes_arg = Arg.(value & flag & info [ "yes" ] ~doc:"Approve instead o
 let approve_request_t = Term.(const approve_request $ root_arg_cell $ approve_action_arg $ approve_detail_arg $ approve_ttl_arg $ approve_agent_arg $ approve_session_arg)
 let approve_list_t = Term.(const approve_list $ root_arg_cell)
 let approve_answer_t = Term.(const approve_answer $ root_arg_cell $ approve_nonce_arg $ approve_yes_arg)
-let approve_cmd_v = Cmd.group (Cmd.info "approve" ~version ~doc:"Approval broker commands.") [ Cmd.v (Cmd.info "request" ~doc:"Request approval.") approve_request_t; Cmd.v (Cmd.info "list" ~doc:"List pending approvals.") approve_list_t; Cmd.v (Cmd.info "answer" ~doc:"Answer an approval request.") approve_answer_t ]
+
+let approve_ui root display no_gui timeout =
+  let r = Approval_ui_cli_service.run ~root ~display ~no_gui ~timeout in
+  print_json r;
+  if Json_util.bool_default "ok" r false then 0 else 1
+let approve_display_arg = Arg.(value & opt string ":0" & info [ "display" ] ~docv:"DISPLAY")
+let approve_no_gui_arg = Arg.(value & flag & info [ "no-gui" ] ~doc:"Disable zenity prompts")
+let approve_timeout_arg = Arg.(value & opt float 0.0 & info [ "timeout" ] ~docv:"SECONDS")
+let approve_ui_t = Term.(const approve_ui $ root_arg_cell $ approve_display_arg $ approve_no_gui_arg $ approve_timeout_arg)
+
+let approve_cmd_v = Cmd.group (Cmd.info "approve" ~version ~doc:"Approval broker commands.") [ Cmd.v (Cmd.info "request" ~doc:"Request approval.") approve_request_t; Cmd.v (Cmd.info "list" ~doc:"List pending approvals.") approve_list_t; Cmd.v (Cmd.info "answer" ~doc:"Answer an approval request.") approve_answer_t; Cmd.v (Cmd.info "ui" ~doc:"Run approval controller UI.") approve_ui_t ]
 
 let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v ]
 let () = exit (Cmd.eval' main_cmd)
