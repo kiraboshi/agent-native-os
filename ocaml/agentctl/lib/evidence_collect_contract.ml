@@ -56,6 +56,21 @@ let collect_action = "cell.evidence.collect"
 let collect_actor = "cell-controller"
 let collect_detail ~report_id ~artifacts = `Assoc [ ("report_id", `String report_id); ("artifacts", `Int artifacts) ]
 let collect_subcommand = "collect"
+let collect_report ~root ~cell_id ~report_id ~ts ~tier ~isolation ~mirror_integrity ~isolation_caveat ~audit_heads =
+  let cdir = State_store.cell_dir root cell_id in
+  let out_dir = report_dir ~cell_dir:cdir ~report_id in
+  let artifacts = collect_artifacts ~cell_dir:cdir ~out_dir in
+  let report_json =
+    report ~report_id ~cell_id ~ts ~tier ~isolation ~mirror_integrity ~isolation_caveat
+      ~audit_heads ~artifacts
+  in
+  let path = report_path ~cell_dir:cdir ~report_id in
+  State_store.atomic_write ~mode:0o600 path report_json;
+  ignore
+    (Audit_store.append_cell root cell_id ~action:collect_action
+       ~detail:(collect_detail ~report_id ~artifacts:(List.length artifacts)));
+  (report_json, path, artifacts)
+
 let evidence_root_name = "evidence"
 let report_prefix = "r-"
 let report_suffix_len = 2
