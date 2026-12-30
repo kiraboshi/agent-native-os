@@ -51,13 +51,7 @@ let destroy ~root ~cell_id ~confirm ~yes =
       | Ok () ->
           let cdir = State_store.cell_dir root cell_id in
           let archive = Filename.concat (Filename.concat root "runtime") "audit/archive" in
-          State_store.rec_mkdir archive;
-          let copy_chain p =
-            if Sys.file_exists p then
-              let dst = Filename.concat archive (Printf.sprintf "cell-%s-%s" cell_id (Filename.basename p)) in
-              State_store.copy_file p dst
-          in
-          copy_chain (State_store.cell_audit_path root cell_id);
+          ignore (Cell_audit_contract.archive_audit_chains ~cell_dir:cdir ~archive_dir:archive ~cell_id);
           let rec rm p = if Sys.file_exists p then if Sys.is_directory p then (Sys.readdir p |> Array.iter (fun n -> rm (Filename.concat p n)); Unix.rmdir p) else Unix.unlink p in
           rm cdir;
           let alloc_path = Filename.concat (Filename.concat root "runtime") "controller/alloc.json" in

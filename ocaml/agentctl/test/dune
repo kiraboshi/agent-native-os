@@ -772,3 +772,8 @@
  (name test_cell_status_required_fields)
  (modules test_cell_status_required_fields)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_cell_audit_archive)
+ (modules test_cell_audit_archive)
+ (libraries agentctl_core yojson unix str))
