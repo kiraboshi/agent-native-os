@@ -441,6 +441,10 @@ let ui_summary cfg ~window =
   let series : (float * int * int * int * float) array =
     Array.init buckets_n (fun i -> (since_t +. float_of_int i *. bucket_s, 0, 0, 0, 0.0))
   in
+  (* bucket index -> model -> (completion, prompt, total, requests, duration_s) *)
+  let bucket_models : (int, (string, int * int * int * int * float) Hashtbl.t) Hashtbl.t =
+    Hashtbl.create 16
+  in
   let tot_comp = ref 0 and tot_prompt = ref 0 and tot_total = ref 0 and tot_req = ref 0 in
   let tot_dur = ref 0.0 and dur_known = ref 0 in
   List.iter
@@ -471,6 +475,17 @@ let ui_summary cfg ~window =
            let d_ms = match Util.member_f "duration_ms" rec_ with Some d -> d | None -> 0. in
            let d_s = if d_ms > 0. then d_ms /. 1000. else 0. in
            series.(bi) <- (bt, bc + ct, bp + pt, btot + tt, bdur +. d_s);
+           let model = match Util.member_s "model" rec_ with Some m -> m | None -> "unknown" in
+           let mtbl = match Hashtbl.find_opt bucket_models bi with
+             | Some t -> t
+             | None -> let t = Hashtbl.create 4 in Hashtbl.add bucket_models bi t; t
+           in
+           let (mc, mp, mt, mr, md) =
+             match Hashtbl.find_opt mtbl model with
+             | Some x -> x
+             | None -> (0, 0, 0, 0, 0.0)
+           in
+           Hashtbl.replace mtbl model (mc + ct, mp + pt, mt + tt, mr + 1, md +. d_s);
            tot_comp := !tot_comp + ct;
            tot_prompt := !tot_prompt + pt;
            tot_total := !tot_total + tt;
@@ -511,8 +526,29 @@ let ui_summary cfg ~window =
   let recent = match List.rev !recent with l -> List.filteri (fun i _ -> i < 50) l in
   let tp_buckets =
     Array.to_list
-      (Array.map
-         (fun (t, c, p, tot, dur) ->
+      (Array.mapi
+         (fun i (t, c, p, tot, dur) ->
+            let models =
+              match Hashtbl.find_opt bucket_models i with
+              | None -> `Assoc []
+              | Some mtbl ->
+                Hashtbl.fold
+                  (fun name (mc, mp, mt, mr, md) acc ->
+                     (name, mc, mp, mt, mr, md) :: acc)
+                  mtbl []
+                |> List.sort (fun (_, a, _, _, _, _) (_, b, _, _, _, _) -> compare b a)
+                |> fun l -> List.filteri (fun k _ -> k < 8) l
+                |> List.map
+                     (fun (name, mc, mp, mt, mr, md) ->
+                        (name, `Assoc
+                                 [ ("completion", `Int mc);
+                                   ("prompt", `Int mp);
+                                   ("total", `Int mt);
+                                   ("requests", `Int mr);
+                                   ("duration_s", `Float md);
+                                   ("tok_s", `Float (if md > 0. then float_of_int mc /. md else 0.0)) ]))
+                |> (fun l -> `Assoc l)
+            in
             `Assoc
               [ ("t", `Float t);
                 ("completion", `Int c);
@@ -520,7 +556,8 @@ let ui_summary cfg ~window =
                 ("total", `Int tot);
                 ("requests", `Int (if c = 0 && p = 0 && tot = 0 then 0 else 1));
                 ("duration_s", `Float dur);
-                ("tok_s", `Float (if dur > 0. then float_of_int c /. dur else 0.0)) ])
+                ("tok_s", `Float (if dur > 0. then float_of_int c /. dur else 0.0));
+                ("models", models) ])
          series)
   in
   let tp_summary =

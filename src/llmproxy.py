@@ -840,7 +840,8 @@ def throughput_series(store: Store, window_s: float, buckets: int = 60) -> dict[
     start = now - window_s
     bucket_s = max(1.0, window_s / max(1, buckets))
     series = [{"t": start + i * bucket_s, "completion": 0, "prompt": 0,
-               "total": 0, "requests": 0, "duration_s": 0.0}
+               "total": 0, "requests": 0, "duration_s": 0.0,
+               "models": {}}
               for i in range(buckets)]
     tot_comp = tot_prompt = tot_total = tot_req = 0
     tot_dur = 0.0
@@ -865,10 +866,20 @@ def throughput_series(store: Store, window_s: float, buckets: int = 60) -> dict[
         b["total"] += total
         b["requests"] += 1
         d = rec.get("duration_ms")
-        if isinstance(d, (int, float)) and d > 0:
-            b["duration_s"] += d / 1000.0
-            tot_dur += d / 1000.0
+        d_s = d / 1000.0 if isinstance(d, (int, float)) and d > 0 else 0.0
+        if d_s:
+            b["duration_s"] += d_s
+            tot_dur += d_s
             dur_known += 1
+        model = str(rec.get("model") or "unknown")
+        mb = b["models"].setdefault(model, {"completion": 0, "prompt": 0,
+                                            "total": 0, "requests": 0,
+                                            "duration_s": 0.0})
+        mb["completion"] += comp
+        mb["prompt"] += prompt
+        mb["total"] += total
+        mb["requests"] += 1
+        mb["duration_s"] += d_s
         tot_comp += comp
         tot_prompt += prompt
         tot_total += total
@@ -876,6 +887,14 @@ def throughput_series(store: Store, window_s: float, buckets: int = 60) -> dict[
     for b in series:
         b["tok_s"] = round(b["completion"] / b["duration_s"], 1) if b["duration_s"] > 0 else 0.0
         b["duration_s"] = round(b["duration_s"], 2)
+        for mb in b["models"].values():
+            mb["tok_s"] = (round(mb["completion"] / mb["duration_s"], 1)
+                           if mb["duration_s"] > 0 else 0.0)
+            mb["duration_s"] = round(mb["duration_s"], 2)
+        # keep the per-model list bounded and deterministic
+        b["models"] = dict(sorted(b["models"].items(),
+                                  key=lambda kv: kv[1]["completion"],
+                                  reverse=True)[:8])
     # overall: completion tokens per second of request wall time, and a
     # wall-clock average over the window for comparison.
     avg_tok_s = round(tot_comp / tot_dur, 1) if tot_dur > 0 else 0.0

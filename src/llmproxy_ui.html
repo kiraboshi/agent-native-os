@@ -124,6 +124,25 @@
   .seg button { background: transparent; border: none; padding: 4px 10px; cursor: pointer; color: var(--muted); font-size: 12px; }
   .seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
   .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .tip {
+    position: absolute;
+    pointer-events: none;
+    z-index: 10;
+    min-width: 170px;
+    max-width: 320px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--ink);
+    font-size: 12px;
+    box-shadow: 0 4px 14px rgba(0,0,0,.18);
+  }
+  .tip .t { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+  .tip table { font-size: 12px; }
+  .tip th, .tip td { padding: 2px 4px; border-bottom: 1px dashed var(--line); }
+  .tip tr:last-child td { border-bottom: none; }
+  .tip .mid { font-family: var(--mono); font-size: 11px; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -167,7 +186,10 @@
     <section class="card" style="grid-column: span 2; min-width: 0;">
       <h2>Throughput</h2>
       <div class="stats" id="tp-stats" style="margin-bottom:10px"></div>
-      <canvas id="tp-graph" height="140" style="width:100%;height:140px;display:block"></canvas>
+      <div id="tp-wrap" style="position:relative">
+        <canvas id="tp-graph" height="140" style="width:100%;height:140px;display:block"></canvas>
+        <div id="tp-tip" class="tip" style="display:none"></div>
+      </div>
       <div class="muted" id="tp-note" style="font-size:11px;margin-top:6px"></div>
     </section>
   </div>
@@ -440,6 +462,134 @@ function renderThroughput(tp) {
   noteEl.textContent = 'completion tokens per ' + Math.round(tp.bucket_s || 1) +
     's bucket · avg tok/s uses request wall time where recorded (' +
     fmtNum(sm.requests_with_duration) + '/' + fmtNum(sm.requests) + ' requests)';
+
+  // remember the geometry for the hover card
+  TP_GEO = {w, h, padL, padT, padR, padB, gw, gh, maxV, n, xOf, yOf, buckets,
+            bucket_s: tp.bucket_s || 1, accent, line, muted};
+  if (!TP_HOVER_BOUND) { bindThroughputHover(canvas); TP_HOVER_BOUND = true; }
+}
+
+let TP_GEO = null;
+let TP_HOVER_BOUND = false;
+
+function bindThroughputHover(canvas) {
+  const tip = document.getElementById('tp-tip');
+  canvas.addEventListener('mousemove', ev => {
+    if (!TP_GEO) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const g = TP_GEO;
+    // nearest bucket index
+    let i = 0;
+    let best = Infinity;
+    for (let k = 0; k < g.n; k++) {
+      const d = Math.abs(g.xOf(k) - mx);
+      if (d < best) { best = d; i = k; }
+    }
+    if (mx < g.padL - 6 || mx > g.w - g.padR + 6 || my < 0 || my > g.h) {
+      tip.style.display = 'none';
+      return;
+    }
+    const b = g.buckets[i];
+    showTip(tip, b, i, g, mx, my, rect);
+    drawHoverOverlay(canvas, i, g);
+  });
+  canvas.addEventListener('mouseleave', () => {
+    tip.style.display = 'none';
+    redrawThroughputCanvas();
+  });
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  return d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+}
+
+function showTip(tip, b, i, g, mx, my, rect) {
+  const models = Object.entries(b.models || {});
+  let html = '<div class="t">' + esc(fmtTime(b.t)) + ' · ' +
+    Math.round(g.bucket_s) + 's bucket</div>';
+  html += '<table><tbody>' +
+    '<tr><td class="muted">requests</td><td class="num">' + fmtNum(b.requests) + '</td></tr>' +
+    '<tr><td class="muted">completion</td><td class="num">' + fmtNum(b.completion) + '</td></tr>' +
+    '<tr><td class="muted">prompt</td><td class="num">' + fmtNum(b.prompt) + '</td></tr>' +
+    '<tr><td class="muted">total</td><td class="num">' + fmtNum(b.total) + '</td></tr>' +
+    '<tr><td class="muted">tok/s</td><td class="num">' +
+      (b.tok_s ? Number(b.tok_s).toFixed(1) : '–') + '</td></tr>';
+  if (b.duration_s) {
+    html += '<tr><td class="muted">wall time</td><td class="num">' +
+      Number(b.duration_s).toFixed(2) + 's</td></tr>';
+  }
+  html += '</tbody></table>';
+  if (models.length) {
+    html += '<div class="t" style="margin-top:6px">models</div>' +
+      '<table><thead><tr><th>model</th><th class="num">tok</th><th class="num">req</th></tr></thead><tbody>' +
+      models.map(([name, m]) =>
+        '<tr><td class="mid">' + esc(name) + '</td>' +
+        '<td class="num">' + fmtNum(m.completion) + '</td>' +
+        '<td class="num">' + fmtNum(m.requests) + '</td></tr>'
+      ).join('') +
+      '</tbody></table>';
+  }
+  tip.innerHTML = html;
+  tip.style.display = 'block';
+  // position: prefer right of cursor, flip when it would overflow
+  const tipW = tip.offsetWidth || 200;
+  const tipH = tip.offsetHeight || 120;
+  let left = mx + 14;
+  if (left + tipW > rect.width) left = Math.max(0, mx - tipW - 14);
+  let top = my - tipH / 2;
+  top = Math.max(0, Math.min(top, rect.height - tipH));
+  tip.style.left = left + 'px';
+  tip.style.top = top + 'px';
+}
+
+function drawHoverOverlay(canvas, i, g) {
+  const ctx = canvas.getContext('2d');
+  redrawThroughputCanvas();
+  const x = g.xOf(i);
+  ctx.save();
+  ctx.strokeStyle = g.muted;
+  ctx.globalAlpha = 0.5;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.moveTo(x, g.padT); ctx.lineTo(x, g.padT + g.gh); ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = g.accent;
+  ctx.beginPath(); ctx.arc(x, g.yOf(g.buckets[i].completion || 0), 3.5, 0, Math.PI * 2); ctx.fill();
+}
+
+function redrawThroughputCanvas() {
+  const canvas = document.getElementById('tp-graph');
+  const g = TP_GEO;
+  if (!canvas || !g) return;
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, g.w, g.h);
+  const buckets = g.buckets;
+  const vals = buckets.map(b => b.completion || 0);
+  ctx.strokeStyle = g.line; ctx.lineWidth = 1;
+  ctx.fillStyle = g.muted; ctx.font = '10px ui-monospace, monospace';
+  for (let k = 0; k <= 2; k++) {
+    const y = g.padT + g.gh * k / 2;
+    ctx.beginPath(); ctx.moveTo(g.padL, y); ctx.lineTo(g.w - g.padR, y); ctx.stroke();
+    ctx.fillText(fmtNum(Math.round(g.maxV * (1 - k / 2))), 2, y + 3);
+  }
+  ctx.beginPath();
+  ctx.moveTo(g.xOf(0), g.yOf(vals[0]));
+  for (let k = 1; k < g.n; k++) ctx.lineTo(g.xOf(k), g.yOf(vals[k]));
+  ctx.lineTo(g.xOf(g.n - 1), g.padT + g.gh); ctx.lineTo(g.xOf(0), g.padT + g.gh); ctx.closePath();
+  ctx.fillStyle = g.accent + '22'; ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(g.xOf(0), g.yOf(vals[0]));
+  for (let k = 1; k < g.n; k++) ctx.lineTo(g.xOf(k), g.yOf(vals[k]));
+  ctx.strokeStyle = g.accent; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = g.muted;
+  ctx.fillText('now', g.w - g.padR - 22, g.h - 4);
+  const spanMin = Math.round((g.n * g.bucket_s) / 60);
+  ctx.fillText(spanMin >= 60 ? Math.round(spanMin / 60) + 'h ago' : spanMin + 'm ago', g.padL, g.h - 4);
 }
 
 load();
