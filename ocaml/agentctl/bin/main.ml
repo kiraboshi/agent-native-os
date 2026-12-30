@@ -264,6 +264,10 @@ let comms_register root cid name =
   match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_json (Comms_register_service.register ~root ~cell_id:cid ~cell ~name); 0
 
 let comms_audit root cid = print_json (Comms_register_service.audit ~root ~cell_id:cid); 0
+let shared_vhost root mode = print_json (Shared_vhost_service.run ~root ~mode); 0
+let shared_vhost_mode_arg = Arg.(value & opt string "status" & info [ "mode" ] ~docv:"MODE")
+let shared_vhost_t = Term.(const shared_vhost $ root_arg_cell $ shared_vhost_mode_arg)
+
 let comms_shared_vhost root cid mode =
   match State_store.read_cell root cid with
   | Error e -> fail "no_such_cell" e
@@ -295,7 +299,8 @@ let cell_comms_cmd =
       Cmd.v (Cmd.info "msgboard-stop" ~doc:"Stop the cell messageboard.") comms_msgboard_stop_t;
       Cmd.v (Cmd.info "register" ~doc:"Register a cell XMPP account.") comms_register_t;
       Cmd.v (Cmd.info "audit" ~doc:"Audit comms token leaks.") comms_audit_t;
-      Cmd.v (Cmd.info "shared-vhost" ~doc:"Inspect or render shared-vhost config.") comms_shared_vhost_t ]
+      Cmd.v (Cmd.info "shared-vhost" ~doc:"Inspect or render shared-vhost config.") comms_shared_vhost_t;
+      Cmd.v (Cmd.info "shared-vhost-lifecycle" ~doc:"Run shared-vhost lifecycle.") shared_vhost_t ]
 
 let cell_dsh_cmd =
   let info = Cmd.info "dsh" ~doc:"Run cell DSH operations." in

@@ -873,3 +873,9 @@
  (name test_supervisor_service)
  (modules test_supervisor_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_shared_vhost_service)
+ (modules test_shared_vhost_service)
+ (libraries agentctl_core yojson unix str))
