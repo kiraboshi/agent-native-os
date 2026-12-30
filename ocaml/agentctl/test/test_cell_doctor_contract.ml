@@ -1,6 +1,9 @@
 let fail fmt = Printf.ksprintf failwith fmt
 let check b msg = if not b then fail "%s" msg
 
+let detail j = Json_util.string_default "detail" j ""
+let ok j = Json_util.bool_default "ok" j false
+
 let test_cell_doctor () =
   let c = Cell_doctor_contract.check ~name:"prosody" ~ok:true ~detail:"/usr/bin/prosody" ~required:true in
   check (Json_util.bool_default "ok" c false) "check";
@@ -11,4 +14,32 @@ let test_cell_doctor () =
   check (Cell_doctor_contract.exit_code ~ok:false = 1) "exit";
   check (List.length Cell_doctor_contract.required_names = 7) "names"
 
-let () = test_cell_doctor (); print_endline "ok - cell doctor contract"
+let test_gateway_checks () =
+  let c =
+    Cell_doctor_contract.gateway_config_check ~url:"http://h:1" ~url_ok:true
+      ~state_ok:true ~state_raw:"/s" ~source:"env"
+  in
+  check (ok c) "gateway config ok";
+  check (detail c = "http://h:1 (env)") "gateway config detail";
+  let c =
+    Cell_doctor_contract.gateway_config_check ~url:"bad" ~url_ok:false
+      ~state_ok:false ~state_raw:"" ~source:"config file"
+  in
+  check (not (ok c)) "gateway config bad";
+  check (detail c = "bad (config file); invalid url (want http://host:port); state dir not set") "bad detail";
+  check (ok (Cell_doctor_contract.gateway_health_check ~url:"http://h:1" ~code:204)) "health";
+  check (not (ok (Cell_doctor_contract.gateway_health_check ~url:"http://h:1" ~code:500))) "health bad";
+  check (not (ok (Cell_doctor_contract.gateway_unreachable_check ~url:"http://h:1" ~error:(String.make 200 'e')))) "unreachable";
+  check (ok (Cell_doctor_contract.gateway_not_configured_check "gateway-bind" "not configured")) "not configured";
+  check (not (ok (Cell_doctor_contract.gateway_bind_check ~host:"10.200.0.1" ~port:80 ~reachable:false))) "bind";
+  check (ok (Cell_doctor_contract.gateway_bind_check ~host:"127.0.0.1" ~port:80 ~reachable:true)) "bind ok";
+  check (not (ok (Cell_doctor_contract.cells_bridge_check ~ip_found:false ~present:false))) "bridge ip";
+  check (ok (Cell_doctor_contract.cells_bridge_check ~ip_found:true ~present:true)) "bridge ok";
+  check (ok (Cell_doctor_contract.provisioning_check ~tier2:[] ~failing:[])) "prov none";
+  check (not (ok (Cell_doctor_contract.provisioning_check ~tier2:[ "c-1" ] ~failing:[ "c-1" ]))) "prov fail";
+  check (ok (Cell_doctor_contract.provisioning_check ~tier2:[ "c-1" ] ~failing:[])) "prov ok"
+
+let () =
+  test_cell_doctor ();
+  test_gateway_checks ();
+  print_endline "ok - cell doctor contract"
