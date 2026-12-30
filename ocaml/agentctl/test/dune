@@ -512,3 +512,8 @@
  (name test_msgboard_tokens_contract)
  (modules test_msgboard_tokens_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_msgboard_http_contract)
+ (modules test_msgboard_http_contract)
+ (libraries agentctl_core yojson unix))
