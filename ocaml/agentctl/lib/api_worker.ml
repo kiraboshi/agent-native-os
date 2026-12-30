@@ -16,12 +16,19 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
       | "status" -> (
           match r.cell_id with Some cid -> (match Cell_status.status_view ~root ~cell_id:cid () with Ok j -> Json_util.with_ok true j | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e) | None -> Json_util.error "cell_error" "missing cell id")
       | "create" -> (
-          let spec_text = match r.spec with Some p -> (match State_store.read_file p with Some t -> t | None -> Spec.default_toml) | None -> Spec.default_toml in
-          let spec = Spec.parse spec_text in
-          match Cell_create.create ~root ~euid:(Unix.geteuid ()) ~egid:(Unix.getegid ()) spec with
-          | Ok j -> Json_util.with_ok true j
-          | Error (`Spec_invalid errs) -> Json_util.error "spec_invalid" (String.concat "; " errs)
-          | Error (`Alloc_exhausted e) -> Json_util.error "alloc_exhausted" e)
+          let spec_text =
+            match r.spec with
+            | Some p -> (match State_store.read_file p with Some t -> Ok t | None -> Error p)
+            | None -> Ok Spec.default_toml
+          in
+          match spec_text with
+          | Error p -> Json_util.error "cell_error" ("agentctl cell: cannot read spec: [Errno 2] No such file or directory: '" ^ p ^ "'")
+          | Ok spec_text ->
+              let spec = Spec.parse spec_text in
+              (match Cell_create.create ~root ~euid:(Unix.geteuid ()) ~egid:(Unix.getegid ()) spec with
+              | Ok j -> Json_util.with_ok true j
+              | Error (`Spec_invalid errs) -> Json_util.error "spec_invalid" (String.concat "; " errs)
+              | Error (`Alloc_exhausted e) -> Json_util.error "alloc_exhausted" e))
       | "destroy" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_error" "missing cell id"
