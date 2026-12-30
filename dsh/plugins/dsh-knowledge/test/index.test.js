@@ -134,9 +134,10 @@ test('config defaults and validation', () => {
   assert.equal(c.memory.enabled, false)
   assert.equal(c.memory.tokenEnv, 'DSH_KNOWLEDGE_MEMORY_TOKEN')
   assert.equal(c.ingest.pushOnTurnEnd, true)
-  assert.deepEqual(c.wake, { enabled: true, maxLines: 24, maxBytes: 8000 })
+  assert.deepEqual(c.wake, { enabled: true, maxLines: 24, maxBytes: 8000, verbatimLines: 6 })
   assert.throws(() => normalizeConfig({ wake: { enabled: 'yes' } }), /wake\.enabled/)
   assert.throws(() => normalizeConfig({ wake: { maxLines: 0 } }), /wake\.maxLines/)
+  assert.throws(() => normalizeConfig({ wake: { verbatimLines: -1 } }), /wake\.verbatimLines/)
   assert.equal(c.maxResultBytes, 32768)
   assert.throws(() => normalizeConfig({ serviceUrl: 'ftp://x' }), /serviceUrl/)
   assert.throws(() => normalizeConfig({ tokenEnv: 'bad name' }), /tokenEnv/)
@@ -425,19 +426,25 @@ test('buildWakeRequest encodes project, cwd and budgets', () => {
     '/kb/v1/memory/wake?project=demo&cwd=%2Fx%2Fy&maxLines=10&maxBytes=2048',
   )
   assert.equal(buildWakeRequest({}), '/kb/v1/memory/wake')
+  assert.equal(buildWakeRequest({ project: 'demo', verbatimLines: 0 }), '/kb/v1/memory/wake?project=demo&verbatimLines=0')
 })
 
 test('renderWake prints handles, titles, excerpts and the provisional rule', () => {
   assert.equal(renderWake(null), '')
   assert.equal(renderWake({ entries: [] }), '')
   const text = renderWake({
-    project: { slug: 'demo' }, base: 'demo-sessions', returned: 1, totalTurns: 3,
-    entries: [{ handle: 'thread:t1#turn-3', title: 'Decision', excerpt: 'we chose X' }],
+    project: { slug: 'demo' }, base: 'demo-sessions', returned: 2, totalTurns: 3,
+    entries: [
+      { handle: 'thread:t1#turn-3', title: 'Decision', excerpt: 'we chose X', tier: 'verbatim' },
+      { handle: 'thread:t1#turn-1', title: 'old', summary: 'old gist', tier: 'summary' },
+    ],
   })
   assert.match(text, /demo-sessions/)
-  assert.match(text, /1 of 3 turns/)
+  assert.match(text, /2 of 3 turns/)
   assert.match(text, /Provisional history, never authority/)
   assert.match(text, /thread:t1#turn-3 Decision — we chose X/)
+  assert.match(text, /thread:t1#turn-1 old gist/)
+  assert.doesNotMatch(text, /thread:t1#turn-1 old —/)
 })
 
 test('memory wake is registered only with memory enabled and is fetched on agent/created', async () => {

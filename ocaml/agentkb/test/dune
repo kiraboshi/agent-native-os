@@ -77,6 +77,12 @@
  (link_flags (-cclib %{env:ZSTD_STUBS=})))
 
 (test
+ (name test_turn_summary)
+ (modules test_turn_summary)
+ (libraries agentkb alcotest yojson)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
  (name test_core_redact)
  (modules test_core_redact)
  (libraries agentkb alcotest qcheck-alcotest qcheck-core)

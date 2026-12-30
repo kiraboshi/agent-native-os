@@ -124,7 +124,7 @@ module Api : sig
     memory_wake :
       ctx:ctx -> project:string option -> cwd:string option ->
       max_lines:int option -> max_bytes:int option ->
-      (Yojson.Safe.t, Err.t) result;
+      verbatim_lines:int option -> (Yojson.Safe.t, Err.t) result;
   }
 end
 

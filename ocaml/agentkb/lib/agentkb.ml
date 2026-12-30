@@ -26,6 +26,7 @@ module Http = Http
 module Service = Service
 module Indexer = Indexer
 module Reducer = Reducer
+module Turn_summary = Turn_summary
 module Harness_dsh = Harness_dsh
 module Harness_codex = Harness_codex
 module Harness_pi = Harness_pi

@@ -39,17 +39,20 @@ session memory at session start — for **new sessions too**, and again after
 context compaction:
 
 - `agent/created` (startup, resume, clear, compact) prefetches
-  `GET /kb/v1/memory/wake?project=<slug>&cwd=<cwd>&maxLines=&maxBytes=` with
-  the memory token into a per-session cache, so the first prompt of a new
+  `GET /kb/v1/memory/wake?project=<slug>&cwd=<cwd>&maxLines=&maxBytes=&verbatimLines=`
+  with the memory token into a per-session cache, so the first prompt of a new
   session already carries the wake (no tool call needed).
 - `turn/end` and `compaction/end` refresh it; the DSH runtime-context
   projection re-emits a snapshot only when its text changed, and after a
   compaction the new snapshot replaces earlier versions (including those
   retained in compaction summaries).
-- The wake lists newest turns first with their `thread:<id>#turn-<n>` handle,
-  title and a short request excerpt; it is provisional history, never
+- The wake lists newest turns first with their `thread:<id>#turn-<n>` handle.
+  The newest `wake.verbatimLines` (default 6) are verbatim (title + request
+  excerpt); older turns in the cover are a deterministic summary (`summary`:
+  request sentence — response sentence, plus distinctive words) computed by
+  the service without a model call. It is provisional history, never
   authority. `knowledge_search_memory` remains the targeted-recall tool for
-  older turns.
+  anything outside the cover.
 - A missing token, unreachable service or error yields no wake and never
   throws into the harness.
 
@@ -88,6 +91,7 @@ enabled.
 | `wake.enabled` | `true` | Inject the memory wake at session start (needs `memory.enabled`). |
 | `wake.maxLines` | `24` | Turns covered by the wake. |
 | `wake.maxBytes` | `8000` | Approximate wake text budget in bytes. |
+| `wake.verbatimLines` | `6` | Newest turns kept verbatim; older ones are summarised. |
 | `projectId` | — | Sent as `X-AgentOS-Project` for unprefixed handles. |
 | `tools.include` | all | Allow-list of tool names. |
 | `ingest.pushOnTurnEnd` | `true` | On `turn/end`, POST `/kb/v1/bases/{kb}/sync` for the project's library base (best effort, needs an admin token). |
@@ -111,14 +115,26 @@ fact reached the model, whether a memory tool call was needed, the model
 request count and the wake bytes in the prompt. See the file header for the
 environment it needs; the result is deterministic on the mock service.
 
-Last run (mock service, 3/3 identical):
+Mock run (3/3 identical; the seeded fact is an older turn rendered as a
+summary line, so the summary tier is exercised):
 
-| Arm | Requests | Fact in prompt | Memory tool calls | Wake bytes |
-|---|---|---|---|---|
-| wake | 2 | yes | 0 | 350 |
-| query-only | 3 | yes | 1 | 0 |
+| Arm | Requests | Fact in prompt | Via summary | Memory tool calls | Wake bytes |
+|---|---|---|---|---|---|
+| wake | 2 | yes | yes | 0 | 359 |
+| query-only | 3 | yes | no | 1 | 0 |
+
+Real-model run (llmproxy Fireworks `deepseek-v4p1-flash-1214-ultrafast`, fresh
+DSH headless session in the fixture project; the answer lives in turn-1,
+outside the 6-turn verbatim window, so only the summary carries it):
+
+| Arm | Steps | Tool calls | Answer |
+|---|---|---|---|
+| wake (default: 6 verbatim + summaries) | 1 | 0 | correct ("second Tuesday of every month"), cites turn-1 |
+| query-only (`wake.enabled: false`) | 5 | 4 | correct, after `knowledge_search_memory` |
 
 Caveat: the mock LLM only proves the mechanism (fact delivered without a
-tool call, fewer inference passes); it does not measure answer quality. A
-real-model eval needs a judge on answers, and should watch for wake bloat
-(a long wake taxes every step) — keep `wake.maxLines`/`maxBytes` bounded.
+tool call, fewer inference passes); it does not measure answer quality. The
+real-model run is one fixture/one question — it shows the summary tier can
+carry an older fact without a search, not a general win rate. Watch for wake
+bloat (a long wake taxes every step) — keep `wake.maxLines`/`maxBytes` and
+`wake.verbatimLines` bounded.

@@ -181,9 +181,11 @@ module Make (S : Store_sig.S) : sig
 
   val memory_wake :
     t -> token:Store_sig.token -> project:string option -> cwd:string option ->
-    max_lines:int option -> max_bytes:int option -> (Yojson.Safe.t, Err.t) result
+    max_lines:int option -> max_bytes:int option ->
+    verbatim_lines:int option -> (Yojson.Safe.t, Err.t) result
   (** Session-start recall: a bounded, deterministic cover of one project's
-      memory base (newest turns first, each addressable by contentRef). *)
+      memory base (newest turns verbatim, older turns as deterministic
+      summaries; each addressable by contentRef). *)
 
   val memory_backlinks : t -> token:Store_sig.token -> kb:string -> path:string ->
     limit:int option -> (Yojson.Safe.t, Err.t) result

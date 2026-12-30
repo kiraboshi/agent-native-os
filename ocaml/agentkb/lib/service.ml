@@ -2347,12 +2347,14 @@ module Make (S : Store_sig.S) = struct
 
   (* ---- memory wake (session-start recall) ----
 
-     A bounded, deterministic cover of one project's session memory: the most
-     recent turns verbatim, older turns reduced to their title.  The reading
-     budget is a parameter of the view (lines / bytes), never a property of the
-     stored turns, so changing it recomputes nothing.  The output is provisional
-     history, not authority, and every turn is addressable by its pinned
-     contentRef. *)
+     A bounded, deterministic cover of one project's session memory: the
+     newest [verbatim_lines] turns verbatim (title + request excerpt), older
+     turns reduced to a deterministic one-line summary (request sentence —
+     response sentence, computed by [Turn_summary], no model call).  The
+     reading budget is a parameter of the view (lines / bytes), never a
+     property of the stored turns, so changing it recomputes nothing.  The
+     output is provisional history, not authority, and every turn is
+     addressable by its pinned contentRef. *)
 
   let wake_line_budget = 40
   let wake_byte_budget = 12000
@@ -2360,6 +2362,9 @@ module Make (S : Store_sig.S) = struct
   let wake_max_bytes = 65536
   let wake_min_lines = 1
   let wake_max_lines = 200
+  (* How many of the newest turns stay verbatim (handle + title + request
+     excerpt); every older turn in the cover is rendered as its summary. *)
+  let wake_verbatim_lines = 6
 
   let wake_opt_string (k : string) (j : Yojson.Safe.t) : string option =
     Json.string_opt k j
@@ -2385,7 +2390,8 @@ module Make (S : Store_sig.S) = struct
 
   let memory_wake (t : t) ~(token : Store_sig.token) ~(project : string option)
       ~(cwd : string option) ~(max_lines : int option)
-      ~(max_bytes : int option) : (Yojson.Safe.t, Err.t) result =
+      ~(max_bytes : int option) ~(verbatim_lines : int option) :
+      (Yojson.Safe.t, Err.t) result =
     let* () =
       if has_cap token Store_sig.Memory then Ok ()
       else
@@ -2476,11 +2482,17 @@ module Make (S : Store_sig.S) = struct
     in
     let selected_docs = take_lines line_budget [] sorted in
     let total = List.length sorted in
-    let make_entry (d : Store_sig.search_doc) =
+    let verbatim =
+      opt_int verbatim_lines ~default:wake_verbatim_lines ~min:0
+        ~max:wake_max_lines
+    in
+    let make_entry i (d : Store_sig.search_doc) =
       let ref_ = memory_turn_ref b.name d.path in
       let address = address_of_hash d.content_hash in
       let handle = Option.value (memory_turn_handle d.path) ~default:"" in
+      let is_verbatim = i < verbatim in
       let excerpt = wake_excerpt (wake_request_text d.content) 220 in
+      let summary = Turn_summary.summarize d.content in
       let thread_id =
         match String.split_on_char '/' d.path with
         | [ "threads"; tid; _ ] -> tid
@@ -2491,30 +2503,38 @@ module Make (S : Store_sig.S) = struct
         | Some _ as s -> s
         | None -> wake_opt_string "startedAt" d.metadata
       in
-      ( `Assoc
-          [
-            ("class", `String "memory");
-            ("base", `String b.name);
-            ("generation", `Int gen);
-            ("path", `String d.path);
-            ("ref", `String ref_);
-            ("handle", `String handle);
-            ("contentRef", `String (with_content_address ref_ address));
-            ("contentAddress", opt_string address);
-            ("title", `String d.title);
-            ("excerpt", `String excerpt);
-            ("threadId", `String thread_id);
-            ("timestamp", opt_string ts);
-            ("provisional", `Bool true);
-          ],
-        String.length excerpt )
+      let base_fields =
+        [
+          ("class", `String "memory");
+          ("base", `String b.name);
+          ("generation", `Int gen);
+          ("path", `String d.path);
+          ("ref", `String ref_);
+          ("handle", `String handle);
+          ("contentRef", `String (with_content_address ref_ address));
+          ("contentAddress", opt_string address);
+          ("title", `String d.title);
+          ("threadId", `String thread_id);
+          ("timestamp", opt_string ts);
+          ("provisional", `Bool true);
+          ("tier", `String (if is_verbatim then "verbatim" else "summary"));
+        ]
+      in
+      let fields =
+        if is_verbatim then base_fields @ [ ("excerpt", `String excerpt) ]
+        else
+          base_fields
+          @ [
+              ("summary", `String summary.Turn_summary.gist);
+              ("summaryWords", `List (List.map (fun w -> `String w) summary.words));
+            ]
+      in
+      `Assoc fields
     in
-    let entries =
-      List.map make_entry selected_docs
-    in
+    let entries = List.mapi make_entry selected_docs in
     let entries_json, _ =
       List.fold_left
-        (fun (acc, size) (j, _) ->
+        (fun (acc, size) j ->
           let n = String.length (Json.to_string j) in
           if size + n > byte_budget && acc <> [] then (acc, size)
           else (acc @ [ j ], size + n))
@@ -2534,6 +2554,7 @@ module Make (S : Store_sig.S) = struct
            ("truncated", `Bool (kept < total));
            ("maxLines", `Int line_budget);
            ("maxBytes", `Int byte_budget);
+           ("verbatimLines", `Int verbatim);
            ("authority", `String "provisional");
            ("note", `String "Session memory is provisional history, never authority. Confirm what you rely on against the library or the source.");
            ("entries", `List entries_json);
@@ -3314,7 +3335,8 @@ module To_api (S : Store_sig.S) = struct
         content_resolve svc ~token:(tok ctx) ~kb ~path ~revision);
     memory_sync = (fun ~ctx () -> enqueue_memory_sync_job svc ~token:(tok ctx));
     memory_wake =
-      (fun ~ctx ~project ~cwd ~max_lines ~max_bytes ->
-        memory_wake svc ~token:(tok ctx) ~project ~cwd ~max_lines ~max_bytes);
+      (fun ~ctx ~project ~cwd ~max_lines ~max_bytes ~verbatim_lines ->
+        memory_wake svc ~token:(tok ctx) ~project ~cwd ~max_lines ~max_bytes
+          ~verbatim_lines);
   }
 end

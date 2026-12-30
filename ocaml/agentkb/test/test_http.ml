@@ -122,8 +122,8 @@ let fake_api () : Http.Api.t =
     content_resolve = (fun ~ctx:_ ~kb ~path ~revision -> ignore (kb, revision); Ok (`Assoc [ ("path", `String path) ]));
     memory_sync = (fun ~ctx:_ () -> Ok (`Assoc [ ("kind", `String "memory-sync") ]));
     memory_wake =
-      (fun ~ctx:_ ~project ~cwd ~max_lines ~max_bytes ->
-        ignore (project, cwd, max_lines, max_bytes);
+      (fun ~ctx:_ ~project ~cwd ~max_lines ~max_bytes ~verbatim_lines ->
+        ignore (project, cwd, max_lines, max_bytes, verbatim_lines);
         Ok (`Assoc [ ("kind", `String "memory-wake") ]));
   }
 

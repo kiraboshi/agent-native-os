@@ -104,7 +104,7 @@ module Api = struct
     memory_wake :
       ctx:ctx -> project:string option -> cwd:string option ->
       max_lines:int option -> max_bytes:int option ->
-      (Yojson.Safe.t, Err.t) result;
+      verbatim_lines:int option -> (Yojson.Safe.t, Err.t) result;
   }
 end
 
@@ -640,11 +640,12 @@ let route_authed (meta : meta) ~(principal : ctx) ~meth ~path ~query ~body :
               with_json "agentkb_memory_sync" [] (fun _ -> api.memory_sync ~ctx:principal ())
           | `GET, "/kb/v1/memory/wake" ->
               with_query "agentkb_memory_wake"
-                [ Val.string "project"; Val.string "cwd"; Val.int "maxLines" ~min:1 ~max:200; Val.int "maxBytes" ~min:512 ~max:65536 ]
+                [ Val.string "project"; Val.string "cwd"; Val.int "maxLines" ~min:1 ~max:200; Val.int "maxBytes" ~min:512 ~max:65536; Val.int "verbatimLines" ~min:0 ~max:200 ]
                 (fun args ->
                   api.memory_wake ~ctx:principal ~project:(opt_str "project" args)
                     ~cwd:(opt_str "cwd" args) ~max_lines:(opt_int "maxLines" args)
-                    ~max_bytes:(opt_int "maxBytes" args))
+                    ~max_bytes:(opt_int "maxBytes" args)
+                    ~verbatim_lines:(opt_int "verbatimLines" args))
           | _ -> Error (Err.make Err.Not_found ("no such endpoint: " ^ path))))
 
 let parse_auth_header (h : string option) : [ `None | `Bearer of string ] =

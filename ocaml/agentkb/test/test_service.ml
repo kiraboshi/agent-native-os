@@ -285,7 +285,7 @@ let () =
               in
               for i = 1 to 6 do add_turn i done;
               let tok = { (reader_token ~caps:[ Store_sig.Read; Store_sig.Memory ] ()) with principal_id = "human:alice"; memory_owner = Some "human:alice" } in
-              let wake = ok_json (Service.Fake.memory_wake svc ~token:tok ~project:(Some "demo") ~cwd:None ~max_lines:(Some 3) ~max_bytes:None) in
+              let wake = ok_json (Service.Fake.memory_wake svc ~token:tok ~project:(Some "demo") ~cwd:None ~max_lines:(Some 3) ~max_bytes:None ~verbatim_lines:(Some 1)) in
               check int "three turns returned" 3 (jint "returned" wake);
               check int "total turns" 6 (jint "totalTurns" wake);
               check bool "truncated" true (jbool "truncated" wake);
@@ -293,10 +293,23 @@ let () =
               check string "newest first" "threads/t1/turn-6" (jstr "path" (List.hd entries));
               check string "pinned content ref" "thread:t1#turn-6" (jstr "handle" (List.hd entries));
               check string "excerpt from request" "question 6" (jstr "excerpt" (List.hd entries));
+              check string "newest is verbatim" "verbatim" (jstr "tier" (List.hd entries));
+              let older = List.nth entries 1 in
+              check string "older is summarised" "summary" (jstr "tier" older);
+              check string "summary gist" "question 5 — answer 5" (jstr "summary" older);
+              check bool "summary has no excerpt" true (Json.member_opt "excerpt" older = None);
+              let wake1 =
+                ok_json
+                  (Service.Fake.memory_wake svc ~token:tok ~project:(Some "demo") ~cwd:None
+                     ~max_lines:(Some 3) ~max_bytes:None ~verbatim_lines:(Some 0))
+              in
+              check string "verbatimLines=0 summarises all" "summary"
+                (jstr "tier" (List.hd (jlist "entries" wake1)));
+              check int "verbatimLines echoed" 0 (jint "verbatimLines" wake1);
               expect_err (Err.code_name Err.Memory_not_permitted)
-                (Service.Fake.memory_wake svc ~token:(reader_token ()) ~project:(Some "demo") ~cwd:None ~max_lines:None ~max_bytes:None);
+                (Service.Fake.memory_wake svc ~token:(reader_token ()) ~project:(Some "demo") ~cwd:None ~max_lines:None ~max_bytes:None ~verbatim_lines:None);
               expect_err (Err.code_name Err.Unknown_project)
-                (Service.Fake.memory_wake svc ~token:tok ~project:(Some "nope") ~cwd:None ~max_lines:None ~max_bytes:None) );
+                (Service.Fake.memory_wake svc ~token:tok ~project:(Some "nope") ~cwd:None ~max_lines:None ~max_bytes:None ~verbatim_lines:None) );
         ] );
       ( "generations",
         [

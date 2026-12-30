@@ -7,22 +7,28 @@
  *
  *   wake       — the plugin's memory wake is injected as a runtime-context
  *                snapshot at session start (agent/created prefetch), so the
- *                model sees the newest memory turns without a tool call.
+ *                model sees the newest memory turns without a tool call. Older
+ *                turns in the cover are deterministic one-line summaries
+ *                (service-side, no model call); the newest `wake.verbatimLines`
+ *                are verbatim. The fixture's answer lives in an OLDER turn
+ *                (outside the verbatim window) to exercise the summary tier.
  *   query-only — wake.enabled=false; the model has knowledge_search_memory and
  *                must call it to learn the prior fact.
  *
  * Each arm is scored from the requests the mock LLM received:
  *   factInPrompt        the seeded prior fact reached the model
  *   wakeInPrompt        a "Session memory wake" block is in the request
+ *   summaryInPrompt     the fact reached the model via a summary line (not a
+ *                       verbatim turn)
  *   memoryToolCalls     knowledge_search_memory calls made by the model
  *   requests            model requests (inference passes) in the run
  *   memoryContextBytes  prompt bytes from the wake block (approx.)
  *
  * With EVAL_SERVICE=mock (default) the script starts a tiny in-process agentkb
- * HTTP service that serves /kb/v1/memory/wake and /kb/v1/search from a seeded
- * turn, so the eval is deterministic and needs no database. With
- * EVAL_SERVICE=live the script uses $DSH_KNOWLEDGE_URL and the seeded fact must
- * already be in that service's memory base.
+ * HTTP service that serves /kb/v1/memory/wake (one verbatim + one summary
+ * turn) and /kb/v1/search, so the eval is deterministic and needs no database.
+ * With EVAL_SERVICE=live the script uses $DSH_KNOWLEDGE_URL and the seeded fact
+ * must already be in that service's memory base.
  *
  * Requirements: `dsh` on PATH (or DSH_BIN), a DSH home (DSH_HOME) whose
  * headless profile includes @local/dsh-knowledge, and the DSH mock LLM server
@@ -65,13 +71,17 @@ async function startMock(script) {
 
 /** A tiny agentkb stand-in: wake + search over one seeded turn. */
 function startFakeService() {
+  // The seeded turn is an OLDER turn rendered as a summary line (tier
+  // "summary"), so the eval exercises the summary tier, not the verbatim one.
   const turn = {
     handle: 'thread:eval-t1#turn-1',
     ref: `agentos://memory/${PROJECT}-sessions/threads/eval-t1/turn-1`,
     contentRef: `agentos://memory/${PROJECT}-sessions/threads/eval-t1/turn-1~sha256:${'0'.repeat(64)}`,
     path: 'threads/eval-t1/turn-1',
     title: 'Launch decision',
-    excerpt: FACT,
+    summary: `Launch decision — SUMMARY: ${FACT}`,
+    summaryWords: ['launch', 'decision'],
+    tier: 'summary',
     timestamp: '2026-12-30T00:00:00Z',
   }
   const requests = []
@@ -137,10 +147,23 @@ function summarize(server) {
     }
     return acc
   }, 0)
+  // A summary line carries the fact without the verbatim "— <excerpt>" form.
+  // The summary line ends with the gist; the verbatim form would show the
+  // request excerpt instead. Detect the summary rendering by its distinct
+  // "SUMMARY:" marker (only present in the summary gist of the fixture).
+  // Only a wake block counts: a search result also contains the fixture text.
+  const summaryInPrompt = bodies.some((b) => {
+    const msgs = Array.isArray(b?.messages) ? b.messages : []
+    return msgs.some((m) => (Array.isArray(m.content) ? m.content : []).some((p) => {
+      const t = typeof p?.text === 'string' ? p.text : ''
+      return t.includes('Session memory wake') && t.includes('SUMMARY:')
+    }))
+  })
   return {
     requests: bodies.length,
     factInPrompt: all.includes(FACT),
     wakeInPrompt: all.includes('Session memory wake'),
+    summaryInPrompt,
     memoryToolCalls: toolCalls.filter((n) => n === 'knowledge_search_memory').length,
     allToolCalls: toolCalls,
     memoryContextBytes,

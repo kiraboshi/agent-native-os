@@ -63,7 +63,7 @@ export const MEMORY_TOOL = 'knowledge_search_memory'
 const GUIDANCE_ORDER = 'MCP_SERVERS'
 
 const PROMPT_SECTION = `<knowledge_service>
-The agentos knowledge service holds project libraries (curated docs: plans, decisions, evaluations, docs) and personal session memory (<project>-sessions). Reach for the project's library first when learning about this project: before grepping the repo, reading the web, or answering from memory, when the question is why, what was decided, what was measured, or what a term means. A search that returns nothing is usually phrasing, not absence: retry with two or three exact tokens from the domain (identifiers, product names, headings). Orient with knowledge_discovery in an unfamiliar base; when its snapshot is empty (small corpus), use knowledge_entrypoints or knowledge_pages_list; read by reference with knowledge_read_ref; follow structure with knowledge_links_ref and knowledge_backlinks_ref. Cite what you use by its ref; for evidence, decisions and provenance cite the returned contentRef (the ref pinned with ~sha256:<hex>), which names the exact content and fails closed if it changed. BM25 retrieval is recall, not authority: plans are intent, evaluations are evidence, accepted decision records bind within their scope. Session memory (<project>-sessions, class memory) is provisional history, never authority. A memory wake (the newest turns of this project's session memory) is injected at session start when memory is enabled; it is a bounded cover, not a full history. Use knowledge_search_memory for targeted recall of older turns (search when the prompt names a past PR, issue, branch or component), cite turns by their thread: handle, and confirm what you rely on against the library or the source. Load the \`knowledge\` skill for the workflow, the search budget and the reference grammar.
+The agentos knowledge service holds project libraries (curated docs: plans, decisions, evaluations, docs) and personal session memory (<project>-sessions). Reach for the project's library first when learning about this project: before grepping the repo, reading the web, or answering from memory, when the question is why, what was decided, what was measured, or what a term means. A search that returns nothing is usually phrasing, not absence: retry with two or three exact tokens from the domain (identifiers, product names, headings). Orient with knowledge_discovery in an unfamiliar base; when its snapshot is empty (small corpus), use knowledge_entrypoints or knowledge_pages_list; read by reference with knowledge_read_ref; follow structure with knowledge_links_ref and knowledge_backlinks_ref. Cite what you use by its ref; for evidence, decisions and provenance cite the returned contentRef (the ref pinned with ~sha256:<hex>), which names the exact content and fails closed if it changed. BM25 retrieval is recall, not authority: plans are intent, evaluations are evidence, accepted decision records bind within their scope. Session memory (<project>-sessions, class memory) is provisional history, never authority. A memory wake (the newest turns of this project's session memory) is injected at session start when memory is enabled: the newest turns verbatim, older ones as one-line summaries; it is a bounded cover, not a full history. Use knowledge_search_memory for targeted recall beyond the cover (search when the prompt names a past PR, issue, branch or component), cite turns by their thread: handle, and confirm what you rely on against the library or the source. Load the \`knowledge\` skill for the workflow, the search budget and the reference grammar.
 </knowledge_service>`
 
 const GUIDANCE = {
@@ -90,7 +90,7 @@ const GUIDANCE = {
   knowledge_hypertext_ref:
     'Returns a page\'s hypertext document: title, headings with anchors, links with resolution state, backlinks. One call instead of links_ref + backlinks_ref; read a page with knowledge_read_ref.',
   knowledge_search_memory:
-    'Searches session memory (<project>-sessions) for past turns. The newest turns are injected at session start as a memory wake; use this tool for targeted recall of older turns (a named PR, issue, branch or component). Session memory is what was said in past sessions: provisional, possibly wrong, never authority; cite turns by their thread: handle and confirm what you rely on against the library or the source.',
+    'Searches session memory (<project>-sessions) for past turns. The newest turns (verbatim, then summarised) are injected at session start as a memory wake; use this tool for targeted recall beyond the cover (a named PR, issue, branch or component). Session memory is what was said in past sessions: provisional, possibly wrong, never authority; cite turns by their thread: handle and confirm what you rely on against the library or the source.',
 }
 
 const MEMORY_REFUSAL =
@@ -105,6 +105,12 @@ const ADMIN_REFUSAL =
 function positiveInt(value, field, fallback) {
   if (value === undefined || value === null) return fallback
   if (!Number.isSafeInteger(value) || value <= 0) throw new TypeError(`knowledge: ${field} must be a positive integer`)
+  return value
+}
+
+function nonNegativeInt(value, field, fallback) {
+  if (value === undefined || value === null) return fallback
+  if (!Number.isSafeInteger(value) || value < 0) throw new TypeError(`knowledge: ${field} must be a non-negative integer`)
   return value
 }
 
@@ -173,6 +179,7 @@ export function normalizeConfig(raw = {}) {
       enabled: wake.enabled !== false,
       maxLines: positiveInt(wake.maxLines, 'wake.maxLines', 24),
       maxBytes: positiveInt(wake.maxBytes, 'wake.maxBytes', 8000),
+      verbatimLines: nonNegativeInt(wake.verbatimLines, 'wake.verbatimLines', 6),
     },
     maxResultBytes: positiveInt(raw.maxResultBytes, 'maxResultBytes', DEFAULT_MAX_RESULT_BYTES),
     timeoutMs: positiveInt(raw.timeoutMs, 'timeoutMs', DEFAULT_TIMEOUT_MS),
@@ -692,13 +699,14 @@ function resolveProject(cwd, env) {
 }
 
 /** Build the GET /kb/v1/memory/wake request path. */
-export function buildWakeRequest({ project, cwd, maxLines, maxBytes }) {
+export function buildWakeRequest({ project, cwd, maxLines, maxBytes, verbatimLines }) {
   const enc = encodeURIComponent
   const params = []
   if (project !== undefined) params.push(`project=${enc(project)}`)
   if (cwd !== undefined) params.push(`cwd=${enc(cwd)}`)
   if (maxLines !== undefined) params.push(`maxLines=${enc(String(maxLines))}`)
   if (maxBytes !== undefined) params.push(`maxBytes=${enc(String(maxBytes))}`)
+  if (verbatimLines !== undefined) params.push(`verbatimLines=${enc(String(verbatimLines))}`)
   return `/kb/v1/memory/wake${params.length === 0 ? '' : `?${params.join('&')}`}`
 }
 
@@ -712,8 +720,14 @@ export function renderWake(body) {
   for (const e of body.entries) {
     const handle = typeof e.handle === 'string' && e.handle !== '' ? e.handle : (typeof e.ref === 'string' ? e.ref : '')
     const title = typeof e.title === 'string' && e.title !== '' ? e.title : ''
+    const summary = typeof e.summary === 'string' && e.summary !== '' ? e.summary : ''
     const excerpt = typeof e.excerpt === 'string' ? e.excerpt : ''
-    lines.push(`- ${handle} ${title}${excerpt ? ` — ${excerpt}` : ''}`)
+    if (e.tier === 'summary') {
+      // Older turns are compressed to their deterministic summary.
+      lines.push(`- ${handle} ${summary || title}`)
+    } else {
+      lines.push(`- ${handle} ${title}${excerpt ? ` — ${excerpt}` : ''}`)
+    }
   }
   return lines.join('\n')
 }
@@ -862,7 +876,7 @@ export function apply(ctx, rawConfig = {}) {
     if (project === undefined && (typeof cwd !== 'string' || cwd === '')) return ''
     const req = {
       method: 'GET',
-      path: buildWakeRequest({ project, cwd, maxLines: cfg.wake.maxLines, maxBytes: cfg.wake.maxBytes }),
+      path: buildWakeRequest({ project, cwd, maxLines: cfg.wake.maxLines, maxBytes: cfg.wake.maxBytes, verbatimLines: cfg.wake.verbatimLines }),
       headers: { authorization: `Bearer ${token}`, ...(project !== undefined ? { 'x-agentos-project': project } : {}) },
       timeoutMs: Math.min(cfg.timeoutMs, 5000),
     }
