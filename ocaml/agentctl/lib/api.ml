@@ -1,0 +1,80 @@
+(** Pure request validation and output-envelope behavior for the cell API. *)
+
+type request = {
+  action : string;
+  cell_id : string option;
+  text : string option;
+  command : string list;
+  confirm : string option;
+  yes : bool;
+}
+
+let request_of_json (j : Yojson.Safe.t) : request =
+  let params =
+    match Json_util.member "params" j with
+    | Some (`Assoc _ as p) -> p
+    | _ -> `Assoc []
+  in
+  let cell_id =
+    match Json_util.string_opt "cell_id" params with
+    | Some _ as v -> v
+    | None -> Json_util.string_opt "id" params
+  in
+  let command =
+    match Json_util.member "command" params with
+    | Some (`List xs) -> List.filter_map (function `String s -> Some s | _ -> None) xs
+    | _ -> []
+  in
+  {
+    action = Json_util.string_default "action" j "";
+    cell_id;
+    text = Json_util.string_opt "text" params;
+    command;
+    confirm = Json_util.string_opt "confirm" params;
+    yes = Json_util.bool_default "yes" params false;
+  }
+
+let validation_error (r : request) : (unit, Yojson.Safe.t) result =
+  let needs_id =
+    List.mem r.action [ "status"; "show"; "start"; "stop"; "destroy"; "bootstrap"; "provision"; "quota_show"; "dsh_session"; "prompt"; "exec" ]
+  in
+  if needs_id && r.cell_id = None then
+    Error (Json_util.error "cell_id_required" (Printf.sprintf "cell action '%s' needs cell_id" r.action))
+  else if r.action = "prompt" && (match r.text with Some t -> String.trim t = "" | None -> true) then
+    Error (Json_util.error "prompt_missing" "cell prompt needs text")
+  else if r.action = "exec" && r.command = [] then
+    Error (Json_util.error "exec_missing" "cell exec needs command")
+  else if r.action = "destroy" && not r.yes && r.confirm <> r.cell_id then
+    Error (Json_util.error "confirm_required" (Printf.sprintf "destroy needs confirm equal to %s" (Option.value ~default:"" r.cell_id)))
+  else Ok ()
+
+let dispatch_action (r : request) : Cli_dispatch.action =
+  match r.action with
+  | "quota_show" -> Cli_dispatch.Quota
+  | "dsh_session" -> Cli_dispatch.Dsh (Some "session")
+  | "prompt" -> Cli_dispatch.Dsh (Some "prompt")
+  | s -> Cli_dispatch.action_of_string s
+
+let normalize_result ~rc ~(out : string) ~(err : string) : Yojson.Safe.t =
+  let text = if String.trim out <> "" then out else err in
+  let parsed =
+    if String.trim text = "" then `Assoc [ ("ok", `Bool (rc = 0)) ]
+    else match Yojson.Safe.from_string text with
+      | j -> j
+      | exception Yojson.Json_error _ -> Json_util.error "cell_error" text
+  in
+  let parsed =
+    match rc, Json_util.has_ok parsed with
+    | n, _ when n <> 0 ->
+        (match Json_util.has_ok parsed with
+        | Some false -> parsed
+        | _ -> Json_util.error "cell_error" (if String.trim text <> "" then text else Printf.sprintf "rc=%d" n))
+    | _, _ -> parsed
+  in
+  Json_util.with_ok (rc = 0) parsed
+
+let response (id : Yojson.Safe.t option) (out : Yojson.Safe.t) : Yojson.Safe.t =
+  `Assoc [ ("id", match id with Some v -> v | None -> `Null); ("out", out) ]
+
+let line_of_response (id : Yojson.Safe.t option) (out : Yojson.Safe.t) : string =
+  Yojson.Safe.to_string (response id out)

@@ -36,3 +36,6 @@ result-ocaml-env
 
 # OCaml build output for the rulings library/CLI.
 ocaml/rulings/_build/
+
+# OCaml agentctl build artifacts
+ocaml/agentctl/_build/
