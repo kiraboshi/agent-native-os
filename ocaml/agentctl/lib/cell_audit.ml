@@ -153,12 +153,13 @@ let mirror_view ~(cell_id : string) ~(integrity : string) ~(spool_records : int)
 
 let bridge_body env : Yojson.Safe.t =
   `Assoc
-    (List.filter_map
-       (fun k -> match Json_util.member k env with Some v -> Some (k, v) | None -> None)
+    (List.map
+       (fun k ->
+         (k, match Json_util.member k env with Some v -> v | None -> `Null))
        [ "cell_id"; "seq"; "hash"; "kind"; "payload"; "ts" ])
 
 let bridge_verify ~(key : string) (env : Yojson.Safe.t) : bool =
-  let blob = Yojson.Safe.to_string (bridge_body env) in
+  let blob = Json_util.canonical_json (bridge_body env) in
   let want = Digestif.SHA256.(to_hex (hmac_string ~key blob)) in
   let given = Json_util.string_default "sig" env "" in
   String.equal want given
