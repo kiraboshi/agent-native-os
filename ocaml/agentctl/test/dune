@@ -327,3 +327,8 @@
  (name test_exec_command)
  (modules test_exec_command)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_task_contract)
+ (modules test_task_contract)
+ (libraries agentctl_core yojson unix))
