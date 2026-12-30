@@ -31,6 +31,7 @@ let test_gateway_checks () =
   check (Cell_doctor_contract.gateway_health_detail ~url:"http://h:1" ~code:204 = "http://h:1/health HTTP 204") "health detail";
   check (not (ok (Cell_doctor_contract.gateway_health_check ~url:"http://h:1" ~code:500))) "health bad";
   check (not (ok (Cell_doctor_contract.gateway_unreachable_check ~url:"http://h:1" ~error:(String.make 200 'e')))) "unreachable";
+  check (Cell_doctor_contract.gateway_unreachable_detail ~url:"http://h:1" ~error:(String.make 200 'e') = "http://h:1/health unreachable: " ^ String.make 120 'e') "unreachable detail";
   check (ok (Cell_doctor_contract.gateway_not_configured_check "gateway-bind" "not configured")) "not configured";
   check (Cell_doctor_contract.gateway_config_not_configured_detail = "not configured (per-cell quota proxy mode)") "config not configured";
   check (not (ok (Cell_doctor_contract.gateway_bind_check ~host:"10.200.0.1" ~port:80 ~reachable:false))) "bind";
