@@ -651,6 +651,29 @@ client CLI.
 
 ## Notes and limitations
 
+- **Cell runtime prerequisites (operator-installed)**: the `agentctl cell`
+  stack needs packages the base OS image may not ship — `prosody` +
+  `prosodyctl` (XMPP, used by both per-cell and shared-vhost modes), the
+  `msgboard` source (host install or `MSGBOARD_SOURCE`), `bubblewrap` (tier-1
+  sandbox) and `nftables` (egress allowlist). Run `agentctl cell doctor` to
+  check them; it exits non-zero when a required dependency is missing. The
+  shared-vhost Prosody daemon is started by
+  `agentctl cell comms shared-vhost start` (with `run_as_root = true` for the
+  root-run controller), the OCaml `llmproxy` gateway binary (the per-cell
+  quota proxy; `nix build .#llmproxy` puts it at `result-llmproxy`, or it is
+  installed at `/var/lib/agentctl-service/llmproxy/bin/llmproxy` by
+  `provision-service-account.sh`), and its per-VirtualHost quota module lives
+  in `spec/prosody-modules/mod_cell_quota.lua`. The VM-backed tests run against
+  the QEMU test VM (which carries prosody/bubblewrap/nftables in its
+  `nix-install` snapshot): `SharedVhostVmTests` (shared-vhost end-to-end +
+  `cell doctor`), `Tier2VmTests` (root-only `cell provision`: account/netns/
+  cgroup, isolation record with seccomp/hidepid, egress allowlist, comms
+  start in the sandbox) and `SharedVhostQuotaVmTests` (in-daemon quota module:
+  account refusal + byte timer). `scripts/test-shared-vhost-vm.sh` starts the
+  VM if needed, runs all three classes, and stops it again (set
+  `AGENTOS_TEST_VM_DIR` to point at another VM harness; the classes skip when
+  no reachable VM is present).
+
 - **Not yet in the full model**: per-task identities (tokens are per agent),
   the foreground lease / `ask`/`show`/`hide`/`borrow`/`point`, a policy engine
   finer than "admin = peer UID 0", a separate task/action ledger, and the
