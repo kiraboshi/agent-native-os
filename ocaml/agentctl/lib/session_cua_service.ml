@@ -31,6 +31,16 @@ let status_ok ~cua ~socket =
   let rc, _, _ = Cell_provision_service.run_command (Array.of_list [ cua; "status"; "--socket"; socket ]) in
   rc = 0
 
+let list_windows ~cua ~socket =
+  let rc, out, _ = Cell_provision_service.run_command (Array.of_list [ cua; "call"; "list_windows"; "{}"; "--socket"; socket ]) in
+  if rc <> 0 then [] else
+    try
+      let j = Yojson.Safe.from_string (String.trim out) in
+      match Json_util.member "windows" j with
+      | Some (`List xs) -> List.filter_map (fun x -> Json_util.string_opt "app_name" x) xs
+      | _ -> []
+    with _ -> []
+
 let update_pid runtime sid data name pid =
   match data with
   | `Assoc f ->
