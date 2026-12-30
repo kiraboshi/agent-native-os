@@ -333,6 +333,7 @@ function fmtPerMtok(perToken) {
 
 let LIVE = false;
 let LIVE_ES = null;
+let LIVE_TICK = null;
 let LOADING = false;
 let RELOAD_QUEUED = false;
 
@@ -346,9 +347,27 @@ function toggleLive() {
   }
   if (LIVE) {
     openEvents();
+    startTick();
   } else {
     closeEvents();
+    stopTick();
   }
+}
+
+/* While Live is on, re-fetch on a short tick so the graph's right edge is
+   always "now": the window slides forward even when no request arrives,
+   which is what makes the newest second visible instead of the chart
+   freezing at the time it was first drawn. SSE events still trigger their
+   own refresh; the tick is the floor. */
+function startTick() {
+  if (LIVE_TICK) return;
+  LIVE_TICK = setInterval(() => { if (!document.hidden) load(); }, 1000);
+}
+
+function stopTick() {
+  if (!LIVE_TICK) return;
+  clearInterval(LIVE_TICK);
+  LIVE_TICK = null;
 }
 
 function openEvents() {
@@ -565,6 +584,9 @@ function renderThroughput(tp) {
   const noteEl = document.getElementById('tp-note');
   const canvas = document.getElementById('tp-graph');
   if (!tp || !tp.buckets) { statsEl.innerHTML = ''; noteEl.textContent = ''; return; }
+  // Don't redraw under the pointer: a live tick would move the slice the
+  // tooltip describes. The next mousemove picks up the fresh data.
+  if (TP_HOVERING) return;
   const sm = tp.summary || {};
   statsEl.innerHTML =
     '<div class="stat"><div class="n">' + fmtNum(sm.completion_tokens) + '</div><div class="l">completion tokens</div></div>' +
@@ -630,11 +652,13 @@ function renderThroughput(tp) {
 
 let TP_GEO = null;
 let TP_HOVER_BOUND = false;
+let TP_HOVERING = false;
 
 function bindThroughputHover(canvas) {
   const tip = document.getElementById('tp-tip');
   canvas.addEventListener('mousemove', ev => {
     if (!TP_GEO) return;
+    TP_HOVERING = true;
     const rect = canvas.getBoundingClientRect();
     const mx = ev.clientX - rect.left;
     const my = ev.clientY - rect.top;
@@ -655,6 +679,7 @@ function bindThroughputHover(canvas) {
     drawHoverOverlay(canvas, i, g);
   });
   canvas.addEventListener('mouseleave', () => {
+    TP_HOVERING = false;
     tip.style.display = 'none';
     redrawThroughputCanvas();
   });
