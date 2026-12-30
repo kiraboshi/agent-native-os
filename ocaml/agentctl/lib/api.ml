@@ -10,6 +10,12 @@ type request = {
   confirm : string option;
   yes : bool;
   spec : string option;
+  name : string option;
+  apply : bool;
+  check : bool;
+  uninstall : bool;
+  force : bool;
+  interval : float;
 }
 
 let request_of_json (j : Yojson.Safe.t) : request =
@@ -38,6 +44,12 @@ let request_of_json (j : Yojson.Safe.t) : request =
     confirm = Json_util.string_opt "confirm" params;
     yes = Json_util.bool_default "yes" params false;
     spec = Json_util.string_opt "spec" params;
+    name = Json_util.string_opt "name" params;
+    apply = Json_util.bool_default "apply" params false;
+    check = Json_util.bool_default "check" params false;
+    uninstall = Json_util.bool_default "uninstall" params false;
+    force = Json_util.bool_default "force" params false;
+    interval = (match Json_util.member "interval" params with Some (`Float x) -> x | Some (`Int x) -> float_of_int x | _ -> 2.0);
   }
 
 let validation_error (r : request) : (unit, Yojson.Safe.t) result =
@@ -50,6 +62,8 @@ let validation_error (r : request) : (unit, Yojson.Safe.t) result =
     Error (Json_util.error "prompt_missing" "cell prompt needs text")
   else if r.action = "exec" && r.command = [] then
     Error (Json_util.error "exec_missing" "cell exec needs command")
+  else if r.action = "provision" && not (r.apply || r.check || r.uninstall) then
+    Ok ()
   else if r.action = "destroy" && not r.yes && r.confirm <> r.cell_id then
     Error (Json_util.error "confirm_required" (Printf.sprintf "destroy needs confirm equal to %s" (Option.value ~default:"" r.cell_id)))
   else Ok ()

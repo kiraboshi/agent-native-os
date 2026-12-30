@@ -14,7 +14,13 @@ let test_validation () =
   let r = req "prompt" (`Assoc [ ("cell_id", `String "c-00000001") ]) in
   check (match Api.validation_error r with Error _ -> true | _ -> false) "prompt";
   let r = req "list" (`Assoc []) in
-  check (Api.validation_error r = Ok ()) "list ok"
+  check (Api.validation_error r = Ok ()) "list ok";
+  let r = req "provision" (`Assoc [ ("cell_id", `String "c-00000001") ]) in
+  check (Api.validation_error r = Ok ()) "provision ok";
+  let r = req "provision" (`Assoc [ ("cell_id", `String "c-00000001"); ("apply", `Bool true) ]) in
+  check r.apply "apply parsed";
+  let r = req "status" (`Assoc [ ("cell_id", `String "c-00000001"); ("interval", `Int 5); ("force", `Bool true); ("name", `String "x") ]) in
+  check (r.interval = 5.0 && r.force && r.name = Some "x") "extra fields"
 
 let test_actions () =
   check (Api.dispatch_action (req "quota_show" (`Assoc [])) = Cli_dispatch.Quota) "quota";
