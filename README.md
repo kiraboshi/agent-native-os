@@ -102,9 +102,11 @@ agentos --agent-id <your-id> session destroy --session session-203   # free the 
   id. It is a **separate workspace checkout** (a sibling directory
   `../dsh-agent-native-os`, not part of this repository); link it into a
   profile with `dsh plugin --profile <p> add ../dsh-agent-native-os`. This
-  repository ships three bundles under `dsh/plugins/`: `dsh-sandbox-agentos`
+  repository ships four bundles under `dsh/plugins/`: `dsh-sandbox-agentos`
   (the `ctx.sandbox` provider), `dsh-sandbox-isolation-prompt` (the
-  `sandbox-isolation` prompt section) and `dsh-xmpp-wake`.
+  `sandbox-isolation` prompt section), `dsh-xmpp-wake`, and
+  `dsh-cell-agentctl` (a `cell` tool + `agentctl-cell` skill that drives the
+  `agentctl cell` CLI).
 
 ## Layout
 
