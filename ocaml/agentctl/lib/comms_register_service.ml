@@ -50,18 +50,53 @@ let register ~root ~cell_id ~cell ~name =
 
 let audit ~root ~cell_id =
   let cdir = State_store.cell_dir root cell_id in
+  let cell = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> `Assoc [ ("id", `String cell_id) ] in
   let data = Filename.concat (Filename.concat (Filename.concat cdir "comms") "msgboard") "board-data" in
-  let hits = ref [] in
+  let leaks = ref [] in
+  let rel p =
+    let prefix = cdir ^ "/" in
+    if String.length p > String.length prefix && String.sub p 0 (String.length prefix) = prefix then String.sub p (String.length prefix) (String.length p - String.length prefix) else p
+  in
   let rec walk p =
     if Sys.file_exists p && Sys.is_directory p then Array.iter (fun n -> walk (Filename.concat p n)) (Sys.readdir p)
     else if Sys.file_exists p && not (Sys.is_directory p) then (
       match State_store.read_file p with
-      | Some s when String.length s > 0 ->
-          let re = Str.regexp "fbt_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]\\.[A-Za-z0-9_-]+" in
-          if (try ignore (Str.search_forward re s 0); true with Not_found -> false) then hits := p :: !hits
+      | Some s when String.length s > 0 && Token_leak_audit.has_token s -> leaks := Token_leak_audit.file_hit ~file:(rel p) :: !leaks
       | _ -> ())
   in
   walk data;
-  let count = List.length !hits in
-  if count > 0 then ignore (Audit_store.append_cell root cell_id ~action:"comms.token_leak" ~detail:(`Assoc [ ("count", `Int count); ("targets", `List (List.map (fun p -> `String p) !hits)) ]));
-  Json_util.with_ok true (`Assoc [ ("cell", `String cell_id); ("ok", `Bool (count = 0)); ("hits", `Int count) ])
+  let _, mport = if Cell_isolation_service.active ~cell then (5222, 8080) else (Cell_lifecycle_service.port_of_cell cell "xmpp_c2s" 5222, Cell_lifecycle_service.port_of_cell cell "msgboard" 8080) in
+  let tok = Msgboard_service.operator_token ~root ~cell_id in
+  (match tok with
+  | None -> ()
+  | Some tok ->
+      let auth = [ ("Authorization", "Bearer " ^ tok) ] in
+      let req = Msgboard_service.request_for_cell ~root ~cell_id ~cell ~port:mport ~method_:"GET" ~path:"/v1/channels" ~headers:auth ~body:None in
+      (try
+         let chans = Yojson.Safe.from_string req.Dsh_api.body in
+         let chlist = match Json_util.member "channels" chans with Some (`List l) -> l | _ -> [] in
+         List.iter
+           (fun chname ->
+             match List.find_opt (fun c -> Json_util.string_default "name" c "" = chname) chlist with
+             | Some ch -> (
+                 match Json_util.string_opt "id" ch with
+                 | Some chid ->
+                     let r = Msgboard_service.request_for_cell ~root ~cell_id ~cell ~port:mport ~method_:"GET" ~path:(Printf.sprintf "/v1/channels/%s/messages?limit=200" chid) ~headers:auth ~body:None in
+                     (try
+                        let dataj = Yojson.Safe.from_string r.Dsh_api.body in
+                        let msgs = match Json_util.member "messages" dataj with Some (`List l) -> l | _ -> [] in
+                        List.iter
+                          (fun m ->
+                            let text = match Json_util.string_opt "text" m with Some t when t <> "" -> t | _ -> (match Json_util.string_opt "body" m with Some b -> b | None -> "") in
+                            if Token_leak_audit.has_token text then
+                              leaks := Token_leak_audit.hit ~channel:chname ~message_id:(Option.value ~default:"" (Json_util.string_opt "id" m)) :: !leaks)
+                          msgs
+                      with _ -> ())
+                 | None -> ())
+             | None -> ())
+           Token_leak_audit.scanned_channels
+       with _ -> ()));
+  let leaks = List.rev !leaks in
+  let count = List.length leaks in
+  if count > 0 then ignore (Audit_store.append_cell root cell_id ~action:"comms.token_leak" ~detail:(Token_leak_audit.audit_detail ~leaks));
+  Token_leak_audit.response ~cell_id ~leaks

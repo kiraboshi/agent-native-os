@@ -19,11 +19,17 @@ let snapshot ~root ~cell_id ~force =
       let cdir = State_store.cell_dir root cell_id in
       let audit = Cell_audit.cell_verify_chain (State_store.cell_audit_path root cell_id) in
       let audit_ok = Json_util.bool_default "ok" audit false in
-      let mirror_lag = Cell_status.mirror_lag ~cell_dir:cdir > 0 in
-      (match Cell_snapshot.snapshot_allowed ~audit_ok ~mirror_throttled:mirror_lag ~force with
+      let spool = Filename.concat (Filename.concat cdir "mirror") "spool" in
+      let records = if Sys.file_exists spool && Sys.is_directory spool then Sys.readdir spool |> Array.to_list |> List.filter (fun n -> Filename.check_suffix n ".json") else [] in
+      let bytes = List.fold_left (fun acc n -> acc + (try (Unix.stat (Filename.concat spool n)).st_size with _ -> 0)) 0 records in
+      let mirror_throttled = Mirror_lag_state.throttled ~records:(List.length records) ~bytes in
+      (if mirror_throttled then
+         ignore (Audit_store.append_cell root cell_id ~action:"mirror.lag" ~detail:(Mirror_lag_state.state ~records:(List.length records) ~bytes)));
+      (match Cell_snapshot.snapshot_allowed ~audit_ok ~mirror_throttled ~force with
       | Error (code, msg) -> Error (code ^ ": " ^ msg)
       | Ok () ->
-          let ts = Printf.sprintf "%s" (String.map (fun c -> if c = ':' || c = '.' then '-' else c) (Json_util.now_iso ())) in
+          let tm = Unix.localtime (Unix.gettimeofday ()) in
+          let ts = Printf.sprintf "%04d%02d%02d-%02d%02d%02d" (tm.Unix.tm_year + 1900) (tm.Unix.tm_mon + 1) tm.Unix.tm_mday tm.Unix.tm_hour tm.Unix.tm_min tm.Unix.tm_sec in
           let suffix = String.sub (Digest.to_hex (Digest.string (Printf.sprintf "%s:%f" cell_id (Unix.gettimeofday ())))) 0 4 in
           let sid = Cell_snapshot.snapshot_id ~timestamp:ts ~suffix in
           let dst = Cell_snapshot_clone_contract.snapshot_dir ~cell_dir:cdir ~sid in

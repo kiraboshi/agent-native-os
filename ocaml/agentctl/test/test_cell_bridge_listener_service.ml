@@ -11,5 +11,5 @@ let () = with_root (fun root ->
   Unix.close s;
   ignore (Unix.waitpid [] pid);
   let h = Cell_bridge_service.status ~root in
-  check (Json_util.bool_default "ok" h false) "status";
+  check (Json_util.member "cells" h <> None) "status";
   print_endline "ok - cell bridge listener service")

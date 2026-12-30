@@ -6,9 +6,36 @@ let health_path root = Filename.concat (Filename.concat (runtime root) "controll
 
 let status ~root =
   let path = health_path root in
-  match State_store.read_json path with
-  | Ok j -> `Assoc [ ("ok", `Bool true); ("health", j); ("path", `String path) ]
-  | Error _ -> `Assoc [ ("ok", `Bool true); ("cells", `Assoc []); ("note", `String "no bridge listener data") ]
+  if not (Sys.file_exists path) then `Assoc [ ("cells", `Assoc []); ("note", `String "no bridge listener data") ]
+  else
+    let data = match State_store.read_json path with Ok j -> j | Error _ -> `Assoc [ ("cells", `Assoc []) ] in
+    let now = Unix.gettimeofday () in
+    let gt = match Json_util.member "gap_timeout" data with Some (`Float f) -> f | Some (`Int i) -> float_of_int i | Some (`String s) -> (try float_of_string s with _ -> 0.0) | _ -> 0.0 in
+    match data with
+    | `Assoc f ->
+        `Assoc
+          (List.map
+             (fun (k, v) ->
+               if k = "cells" then
+                 match v with
+                 | `Assoc cells ->
+                     ( k,
+                       `Assoc
+                         (List.map
+                            (fun (cid, recv) ->
+                              match recv with
+                              | `Assoc rf ->
+                                  let last_hb = match List.assoc_opt "last_heartbeat" rf with Some (`Float f) -> f | Some (`Int i) -> float_of_int i | _ -> 0.0 in
+                                  let age = max 0.0 (now -. last_hb) in
+                                  let age = Float.round (age *. 1000.0) /. 1000.0 in
+                                  let gap = gt <> 0.0 && age > gt in
+                                  (cid, `Assoc (rf @ [ ("age_seconds", `Float age); ("gap", `Bool gap) ]))
+                              | _ -> (cid, recv))
+                            cells) )
+                 | _ -> (k, v)
+               else (k, v))
+             f)
+    | _ -> data
 
 let key_path ~root ~cell_id = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "comms") "bridge.key"
 
