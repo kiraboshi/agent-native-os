@@ -603,7 +603,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
             if group_by not in ("model", "provider", "principal", "key_id",
                                 "session_id", "agent_id"):
                 group_by = "model"
-            self._json(200, _ui_summary(self.store, one("window"), filters, group_by))
+            bucket_s = None
+            try:
+                if one("bucket_s"):
+                    bucket_s = float(one("bucket_s"))
+            except ValueError:
+                bucket_s = None
+            self._json(200, _ui_summary(self.store, one("window"), filters,
+                                        group_by, bucket_s))
             return
         self._proxy()
 
@@ -944,13 +951,16 @@ def _usage_matches(rec: dict[str, Any], filters: dict[str, str]) -> bool:
 
 def throughput_series(store: Store, window_s: float, buckets: int = 60,
                       filters: dict[str, str] | None = None,
-                      group_by: str = "model") -> dict[str, Any]:
+                      group_by: str = "model",
+                      bucket_s: float | None = None) -> dict[str, Any]:
     """Token throughput over the window, as fixed-width time buckets.
 
     `filters` is an equality filter over provider/model/principal/key_id.
     `group_by` picks the per-bucket breakdown dimension ("model", "provider",
     "principal", "key_id", "session"); the breakdown is returned under
     `groups` (and `models` is kept as an alias for the model dimension).
+    `bucket_s` fixes the bucket width (e.g. 1 for a per-second view); when
+    omitted the window is split into `buckets` equal slices.
 
     Returns {"bucket_s", "buckets": [{t, completion, prompt, total, requests,
     tok_s, groups}], "summary": {...}} where tok_s is completion tokens per
@@ -959,7 +969,12 @@ def throughput_series(store: Store, window_s: float, buckets: int = 60,
     filters = filters or {}
     now = time.time()
     start = now - window_s
-    bucket_s = max(1.0, window_s / max(1, buckets))
+    if bucket_s is not None and bucket_s > 0:
+        # Fixed width: round up so the newest request still lands in range.
+        bucket_s = float(bucket_s)
+        buckets = max(1, int(window_s / bucket_s) + 1)
+    else:
+        bucket_s = max(1.0, window_s / max(1, buckets))
     series = [{"t": start + i * bucket_s, "completion": 0, "prompt": 0,
                "total": 0, "requests": 0, "duration_s": 0.0,
                "models": {}, "groups": {}}
@@ -1063,7 +1078,8 @@ def throughput_series(store: Store, window_s: float, buckets: int = 60,
 
 def _ui_summary(store: Store, window: str | None,
                 filters: dict[str, str] | None = None,
-                group_by: str = "model") -> dict[str, Any]:
+                group_by: str = "model",
+                bucket_s: float | None = None) -> dict[str, Any]:
     since_s = parse_duration(window) if window else 86400
     filters = filters or {}
     providers = []
@@ -1094,7 +1110,7 @@ def _ui_summary(store: Store, window: str | None,
         "keys": keys,
         "usage": usage_summary(store, since_s),
         "throughput": throughput_series(store, since_s, filters=filters,
-                                        group_by=group_by),
+                                        group_by=group_by, bucket_s=bucket_s),
         "recent": _recent_usage(store),
         "ledger": {"ok": v["ok"], "records": v["records"],
                    "first_bad_seq": v["first_bad_seq"],

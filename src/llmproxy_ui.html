@@ -175,10 +175,18 @@
       <div class="row" style="margin-top:14px">
         <span class="muted">window</span>
         <span class="seg" id="window-seg">
+          <button data-w="5m" onclick="setWindow('5m')">5m</button>
           <button data-w="1h" onclick="setWindow('1h')">1h</button>
           <button data-w="24h" class="on" onclick="setWindow('24h')">24h</button>
           <button data-w="7d" onclick="setWindow('7d')">7d</button>
           <button data-w="30d" onclick="setWindow('30d')">30d</button>
+        </span>
+        <span class="muted">bucket</span>
+        <span class="seg" id="bucket-seg">
+          <button data-b="1" onclick="setBucket(1)">1s</button>
+          <button data-b="5" onclick="setBucket(5)">5s</button>
+          <button data-b="60" onclick="setBucket(60)">60s</button>
+          <button data-b="" class="on" onclick="setBucket('')">auto</button>
         </span>
       </div>
     </section>
@@ -252,6 +260,7 @@
 <script>
 let WINDOW = '24h';
 let GROUP_BY = 'model';
+let BUCKET_S = '';
 let FILTERS = {provider: '', model: '', principal: ''};
 let LAST = null;
 
@@ -259,12 +268,21 @@ function queryString() {
   const p = new URLSearchParams();
   p.set('window', WINDOW);
   p.set('group_by', GROUP_BY);
+  if (BUCKET_S !== '') p.set('bucket_s', BUCKET_S);
   Object.keys(FILTERS).forEach(k => { if (FILTERS[k]) p.set(k, FILTERS[k]); });
   return p.toString();
 }
 
 function setGroup(g) {
   GROUP_BY = g;
+  load();
+}
+
+function setBucket(b) {
+  BUCKET_S = b;
+  document.querySelectorAll('#bucket-seg button').forEach(x => {
+    x.classList.toggle('on', x.getAttribute('data-b') === String(b));
+  });
   load();
 }
 
@@ -593,10 +611,13 @@ function renderThroughput(tp) {
   // time labels
   ctx.fillStyle = muted;
   ctx.fillText('now', w - padR - 22, h - 4);
-  const spanMin = Math.round((n * (tp.bucket_s || 1)) / 60);
-  ctx.fillText(spanMin >= 60 ? Math.round(spanMin / 60) + 'h ago' : spanMin + 'm ago', padL, h - 4);
-  noteEl.textContent = 'completion tokens per ' + Math.round(tp.bucket_s || 1) +
-    's bucket · avg tok/s uses request wall time where recorded (' +
+  const spanS = Math.round(n * (tp.bucket_s || 1));
+  const spanLabel = spanS >= 3600 ? Math.round(spanS / 3600) + 'h ago'
+    : spanS >= 60 ? Math.round(spanS / 60) + 'm ago' : spanS + 's ago';
+  ctx.fillText(spanLabel, padL, h - 4);
+  const bw = tp.bucket_s || 1;
+  noteEl.textContent = 'completion tokens per ' +
+    (bw < 1 ? bw.toFixed(1) : Math.round(bw)) + 's bucket · avg tok/s uses request wall time where recorded (' +
     fmtNum(sm.requests_with_duration) + '/' + fmtNum(sm.requests) + ' requests)' +
     ' · session/agent split needs X-Session-Id / X-Agent-Id request headers';
 
@@ -648,7 +669,7 @@ function showTip(tip, b, i, g, mx, my, rect) {
   const dim = (TP_GEO && TP_GEO.group_by) || 'model';
   const groups = Object.entries(b.groups || b.models || {});
   let html = '<div class="t">' + esc(fmtTime(b.t)) + ' · ' +
-    Math.round(g.bucket_s) + 's bucket</div>';
+    (g.bucket_s < 1 ? g.bucket_s.toFixed(1) : Math.round(g.bucket_s)) + 's bucket</div>';
   html += '<table><tbody>' +
     '<tr><td class="muted">requests</td><td class="num">' + fmtNum(b.requests) + '</td></tr>' +
     '<tr><td class="muted">completion</td><td class="num">' + fmtNum(b.completion) + '</td></tr>' +

@@ -241,6 +241,12 @@ class ProxyTests(unittest.TestCase):
         # invalid group_by falls back to model
         d6 = summary(window="1h", group_by="bogus")
         self.assertEqual(d6["throughput"]["group_by"], "model")
+        # fixed 1s buckets: 5m window -> ~301 buckets, and the request lands
+        d7 = summary(window="5m", bucket_s="1")
+        tp7 = d7["throughput"]
+        self.assertEqual(tp7["bucket_s"], 1.0)
+        self.assertGreaterEqual(len(tp7["buckets"]), 300)
+        self.assertGreaterEqual(tp7["summary"]["requests"], 1)
 
     def test_ui_sse_events(self):
         # Open the SSE stream, then issue a request; the stream should

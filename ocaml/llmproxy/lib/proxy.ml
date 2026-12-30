@@ -395,7 +395,8 @@ let health_summary cfg =
     Mutex.unlock health_mutex;
     s
 
-let ui_summary cfg ~window ?(filters = []) ?(group_by = "model") () =
+let ui_summary cfg ~window ?(filters = []) ?(group_by = "model")
+    ?bucket_s () =
   let since_s = match window with Some w -> Util.parse_duration w | None -> 86400. in
   let since_t = Unix.time () -. since_s in
   let providers =
@@ -440,8 +441,15 @@ let ui_summary cfg ~window ?(filters = []) ?(group_by = "model") () =
     Hashtbl.create 8
   in
   let recent = ref [] in
-  let buckets_n = 60 in
-  let bucket_s = max 1.0 (since_s /. float_of_int buckets_n) in
+  let buckets_n = ref 60 in
+  let bucket_s =
+    match bucket_s with
+    | Some b when b > 0.0 ->
+      buckets_n := max 1 (int_of_float (since_s /. b) + 1);
+      b
+    | _ -> max 1.0 (since_s /. float_of_int !buckets_n)
+  in
+  let buckets_n = !buckets_n in
   let series : (float * int * int * int * float) array =
     Array.init buckets_n (fun i -> (since_t +. float_of_int i *. bucket_s, 0, 0, 0, 0.0))
   in
@@ -696,7 +704,12 @@ let handle cfg (req : Http.Request.t)
       | Some g when List.mem g [ "model"; "provider"; "principal"; "key_id"; "session_id"; "agent_id" ] -> g
       | _ -> "model"
     in
-    reply `OK (ui_summary cfg ~window ~filters ~group_by ())
+    let bucket_s =
+      match one "bucket_s" with
+      | Some v -> (try Some (float_of_string v) with _ -> None)
+      | None -> None
+    in
+    reply `OK (ui_summary cfg ~window ~filters ~group_by ?bucket_s ())
   else if meth = `GET && path = "/health" then
     let s = health_summary cfg in
     reply `OK
