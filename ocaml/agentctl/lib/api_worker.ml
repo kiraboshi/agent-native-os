@@ -25,13 +25,26 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
           | Error p -> Json_util.error "cell_error" ("agentctl cell: cannot read spec: [Errno 2] No such file or directory: '" ^ p ^ "'")
           | Ok spec_text ->
               let malformed =
+                let seen = Hashtbl.create 32 in
+                let section = ref "" in
                 let lines = String.split_on_char '\n' spec_text in
                 List.exists
                   (fun raw ->
                     let line = String.trim raw in
-                    line <> ""
-                    && (not (line.[0] = '[' && line.[String.length line - 1] = ']'))
-                    && (not (String.contains line '=') || String.trim (snd (String.split_on_char '=' line |> fun xs -> (List.hd xs, String.concat "=" (List.tl xs)))) = ""))
+                    if line = "" then false
+                    else if line.[0] = '[' then
+                      let ok = String.length line >= 3 && line.[String.length line - 1] = ']' in
+                      if ok then section := String.trim (String.sub line 1 (String.length line - 2));
+                      not ok
+                    else
+                      match String.index_opt line '=' with
+                      | None -> true
+                      | Some i ->
+                          let k = String.trim (String.sub line 0 i) in
+                          let v = String.trim (String.sub line (i + 1) (String.length line - i - 1)) in
+                          let key = if !section = "" then k else !section ^ "." ^ k in
+                          if k = "" || v = "" || Hashtbl.mem seen key then true
+                          else (Hashtbl.add seen key (); false))
                   lines
               in
               if malformed then `Assoc [ ("ok", `Bool false) ]
