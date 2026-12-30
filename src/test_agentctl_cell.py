@@ -1323,3 +1323,16 @@ class SharedVhostQuotaVmTests(unittest.TestCase):
         self.assertIn("A1 ok", out, out[-600:])
         self.assertIn("A2 refused", out, out[-600:])
         self.assertRegex(out, r"(?m)^[1-9]\d*$", out[-300:])
+
+class CellProfileDshTests(CliLifecycleTests):
+    """The rendered cell DSH profile (spec/cell.md §6)."""
+
+    def test_cell_profile_raises_subagent_max_depth(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "dsh", "init", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        prof = (self.root / "cells" / cid / "dsh-home" / "profiles" / "cell")
+        patch = (prof / "cordis.patch.yml").read_text()
+        self.assertIn("maxDepth: 2", patch)
+        self.assertIn("@deepseek-ai/dsh-tool-subagent", patch)
+        self.assertNotIn("{{", patch)
