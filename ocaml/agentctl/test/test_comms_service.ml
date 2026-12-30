@@ -18,6 +18,8 @@ let () =
       write_exec bin "prosody" "#!/bin/sh\nexec python3 -m http.server 19360\n";
       write_exec bin "prosodyctl" "#!/bin/sh\nexit 0\n";
       let old_path = Sys.getenv_opt "PATH" in
+      let old_iso = Sys.getenv_opt "AGENTCTL_OCAML_ISOLATION" in
+      Unix.putenv "AGENTCTL_OCAML_ISOLATION" "0";
       Unix.putenv "PATH" (bin ^ ":" ^ (match old_path with Some p -> p | None -> "/usr/bin:/bin"));
       let spec = Spec.parse Spec.default_toml in
       match Cell_create.create ~root ~euid:1000 ~egid:1000 spec with
@@ -37,4 +39,5 @@ let () =
           let stop = Comms_service.stop ~root ~cell_id:cid ~cell in
           check (Json_util.bool_default "ok" stop false) "comms stop";
           (match old_path with Some p -> Unix.putenv "PATH" p | None -> ());
+          (match old_iso with Some v -> Unix.putenv "AGENTCTL_OCAML_ISOLATION" v | None -> Unix.putenv "AGENTCTL_OCAML_ISOLATION" "");
           print_endline "ok - comms service")

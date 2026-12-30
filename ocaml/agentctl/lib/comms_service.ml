@@ -127,28 +127,48 @@ let start ~root ~cell_id ~cell =
     Comms_commands_contract.bad_state_error ~status
   else
     let c2s = port_of_cell cell "xmpp_c2s" 5222 in
-    if port_open ~port:c2s then
+    let mport = port_of_cell cell "msgboard" 8080 in
+    let iso = Cell_isolation_service.active ~cell in
+    let already_open = if iso then Cell_probe_service.port_open ~root ~cell_id ~port:c2s ~host:"127.0.0.1" ~timeout:0.5 else port_open ~port:c2s in
+    if already_open then
       Comms_commands_contract.port_in_use_error ~port:c2s
     else
       let cfg = render_config ~root ~cell_id ~cell in
       let prosody = match find_binary "prosody" with Some p -> p | None -> "prosody" in
       let env = base_env ~root ~cell_id ~cell in
       State_store.rec_mkdir (run_dir ~root cell_id);
-      let pid =
-        try
-          Host_executor.spawn_detached_env ~argv:(Cell_isolation_service.wrap ~cell_id ~cell [ prosody; "--config"; cfg; "-F" ])
-            ~env ~log_path:(log_path ~root cell_id "prosody")
-            ~pidfile:(pid_path ~root cell_id "prosody")
-        with _ -> 0
+      let supervisor_pid =
+        if iso then (
+          let services = [ ("prosody", [ prosody; "--config"; cfg; "-F" ]) ] in
+          let services =
+            match Msgboard_service.find_binary () with
+            | None -> services
+            | Some mb -> services @ [ ("msgboard", [ mb; "serve"; "--data-dir"; Msgboard_service.board_data_dir ~root ~cell_id; "--host"; "127.0.0.1"; "--port"; string_of_int mport ]) ]
+          in
+          let run = run_dir ~root cell_id in
+          let cdir = State_store.cell_dir root cell_id in
+          let sup = Supervisor_service.spawn ~root ~cell_id ~services in
+          ignore (cdir, run, sup);
+          sup)
+        else (
+          let pid =
+            try
+              Host_executor.spawn_detached_env ~argv:(Cell_isolation_service.wrap ~cell_id ~cell [ prosody; "--config"; cfg; "-F" ])
+                ~env ~log_path:(log_path ~root cell_id "prosody")
+                ~pidfile:(pid_path ~root cell_id "prosody")
+            with _ -> 0
+          in pid)
       in
-      let ok = Host_executor.wait_port ~port:c2s ~secs:20.0 () in
+      let wait_port p = if iso then let deadline = Unix.gettimeofday () +. 20.0 in let rec loop () = if Cell_probe_service.port_open ~root ~cell_id ~port:p ~host:"127.0.0.1" ~timeout:0.5 then true else if Unix.gettimeofday () >= deadline then false else (Unix.sleepf 0.25; loop ()) in loop () else Host_executor.wait_port ~port:p ~secs:20.0 () in
+      let ok = wait_port c2s in
       if not ok then Json_util.error "comms_failed" (Printf.sprintf "prosody did not open %d in 20s" c2s)
       else (
+        ignore (Msgboard_service.start ~root ~cell_id ~cell);
         ensure_accounts ~root ~cell_id ~cell [ "cell-lead"; "cell-controller" ];
         let updated = Comms_commands_contract.active_status_update ~cell ~last_activity:(Json_util.now_iso ()) in
         State_store.write_cell root cell_id updated;
-        ignore (Audit_store.append_cell root cell_id ~action:"comms.start" ~detail:(`Assoc [ ("c2s_port", `Int c2s); ("pid", `Int pid) ]));
-        Json_util.with_ok true (Comms_commands_contract.start_ok ~cell_id ~c2s ~msgboard:(port_of_cell cell "msgboard" 8080)))
+        ignore (Audit_store.append_cell root cell_id ~action:"comms.start" ~detail:(`Assoc [ ("c2s_port", `Int c2s); ("pid", `Int supervisor_pid) ]));
+        Json_util.with_ok true (Comms_commands_contract.start_ok ~cell_id ~c2s ~msgboard:mport))
 
 let stop ~root ~cell_id ~cell =
   let stopped =
