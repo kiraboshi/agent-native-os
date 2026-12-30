@@ -126,5 +126,27 @@ let cell_cmd =
       Cmd.v (Cmd.info "gc" ~doc:"Find expired cells.") cell_gc_t;
       Cmd.v (Cmd.info "destroy" ~doc:"Destroy a cell state root.") cell_destroy_t ]
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ cell_cmd ]
+
+let host_list root = print_json (Host_commands.host_list ~root); 0
+let host_show root hid =
+  match Host_commands.host_show ~root ~host_id:hid with Ok j -> print_json j; 0 | Error e -> fail "no_such_host" e
+let host_create root hid force display_base port_base network_policy =
+  match Host_commands.host_create ~root ~host_id:hid ~force ~display_base ~port_base ~network_policy ~service_account:None ~stage_dir:"/var/lib/agentctl-service" with
+  | Ok j -> print_json j; 0 | Error e -> fail "host_error" e
+
+let host_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"HOST_ID")
+let force_arg = Arg.(value & flag & info [ "force" ] ~doc:"Replace an existing host")
+let display_base_arg = Arg.(value & opt int 200 & info [ "display-base" ] ~docv:"N")
+let port_base_arg = Arg.(value & opt int 20000 & info [ "port-base" ] ~docv:"N")
+let policy_arg = Arg.(value & opt string "isolated" & info [ "network-policy" ] ~docv:"POLICY")
+let host_list_t = Term.(const host_list $ root_arg_cell)
+let host_show_t = Term.(const host_show $ root_arg_cell $ host_id_arg)
+let host_create_t = Term.(const host_create $ root_arg_cell $ host_id_arg $ force_arg $ display_base_arg $ port_base_arg $ policy_arg)
+
+let host_cmd =
+  let doc = "Manage nested hosts using the pure OCaml state layer." in
+  let info = Cmd.info "host" ~version ~doc in
+  Cmd.group info [ Cmd.v (Cmd.info "list" ~doc:"List hosts.") host_list_t; Cmd.v (Cmd.info "show" ~doc:"Show a host.") host_show_t; Cmd.v (Cmd.info "create" ~doc:"Create a host.") host_create_t ]
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ cell_cmd; host_cmd ]
 let () = exit (Cmd.eval' main_cmd)
