@@ -11,6 +11,18 @@ let read_all fd =
   in
   loop ()
 
+let run_raw ~argv ~env =
+  let env_arr = Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) env) in
+  let devnull = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
+  let pid =
+    match argv with
+    | [] -> Unix.close devnull; failwith "empty command"
+    | prog :: _ -> Unix.create_process_env prog (Array.of_list argv) env_arr devnull Unix.stdout Unix.stderr
+  in
+  (try Unix.close devnull with _ -> ());
+  let _, status = Unix.waitpid [] pid in
+  match status with Unix.WEXITED n -> n | Unix.WSIGNALED n -> 128 + n | Unix.WSTOPPED n -> 128 + n
+
 let run ~root ~cell_id ~cmd =
   match State_store.read_cell root cell_id with
   | Error e -> Json_util.error "no_such_cell" e

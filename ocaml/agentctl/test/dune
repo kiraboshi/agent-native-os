@@ -814,3 +814,9 @@
  (name test_quota_proxy_service)
  (modules test_quota_proxy_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_comms_service)
+ (modules test_comms_service)
+ (libraries agentctl_core yojson unix str))

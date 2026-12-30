@@ -18,6 +18,13 @@ let port_of_cell cell name default =
   | Some (`Assoc f) -> (match List.assoc_opt name f with Some (`Int i) -> i | _ -> default)
   | _ -> default
 
+let port_open ~port =
+  try
+    let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    (try Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port)); Unix.close fd; true
+     with e -> Unix.close fd; raise e)
+  with _ -> false
+
 let comms_ports ~cell =
   (port_of_cell cell "xmpp_c2s" 5222, port_of_cell cell "msgboard" 8080)
 
@@ -150,8 +157,8 @@ let start ~root ~cell_id =
       if Json_util.string_default "status" cell "" = "QUARANTINED" then Cell_lifecycle_commands.quarantined
       else
         try
-          let _comms_pid, comms_ok = start_comms ~root ~cell_id ~cell in
-          if not comms_ok then Json_util.error "comms_failed" "prosody did not open port"
+          let comms = Comms_service.start ~root ~cell_id ~cell in
+          if not (Json_util.bool_default "ok" comms false) then comms
           else
             let _quota = Quota_proxy_service.start ~root ~cell_id ~cell in
             let _dsh_pid, dsh_ok = start_dsh ~root ~cell_id ~cell in
@@ -169,7 +176,7 @@ let stop ~root ~cell_id =
   | Ok cell ->
       ignore (stop_pidfile ~root cell_id "dsh");
       ignore (Quota_proxy_service.stop ~root ~cell_id);
-      ignore (stop_pidfile ~root cell_id "prosody");
+      ignore (Comms_service.stop ~root ~cell_id ~cell);
       let updated = Cell_lifecycle_commands.stopped_update ~cell in
       State_store.write_cell root cell_id updated;
       ignore (Audit_store.append_cell root cell_id ~action:"cell.stop" ~detail:(`Assoc []));
