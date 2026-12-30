@@ -21,7 +21,7 @@ let test_status () =
       let cid = "c-1" in
       let cell = `Assoc [ ("id", `String cid); ("status", `String "created"); ("tier", `String "same-uid"); ("ports", `Assoc []); ("xmpp", `Assoc [ ("domain", `String "c-1.cells.local") ]); ("mirror", `Assoc [ ("integrity", `String "best-effort") ]) ] in
       State_store.write_cell root cid cell;
-      check (match Cell_status.status_view ~root ~cell_id:cid with Ok j -> Json_util.string_default "state" j "" = "created" | _ -> false) "status";
+      check (match Cell_status.status_view ~root ~cell_id:cid () with Ok j -> Json_util.string_default "state" j "" = "created" | _ -> false) "status";
       let gc = Cell_status.gc_candidates ~root ~now:"2000-01-01" in
       check (match Json_util.member "reap" gc with Some (`List []) -> true | _ -> false) "gc empty")
 

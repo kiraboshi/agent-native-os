@@ -45,6 +45,19 @@ let count_dat_files path =
     |> List.filter (fun name -> Filename.check_suffix name ".dat")
     |> List.length
 
+let cgroup_dir ~cgroup_root ~rel =
+  let rel = String.trim rel in
+  if rel = "" then None
+  else
+    let name = Filename.basename rel in
+    let cands =
+      [
+        Filename.concat (Filename.concat cgroup_root "agentctl-cells") name;
+        Filename.concat cgroup_root rel;
+      ]
+    in
+    List.find_opt (fun p -> Sys.file_exists p && Sys.is_directory p) cands
+
 let shared_vhost_budget ~runtime ~(cell : Yojson.Safe.t) =
   match Json_util.member "xmpp" cell with
   | Some (`Assoc xmpp) when Json_util.string_default "mode" (`Assoc xmpp) "" = "shared-vhost" ->
@@ -71,14 +84,14 @@ let health ~cell_dir ~cgroup_path ~runtime ~(cell : Yojson.Safe.t) =
   in
   { Cell_state.memory_pressure_avg10 = pressure; oom_kill; mirror_lag = lag; cgroup_available = cg_available; shared_budget = shared_vhost_budget ~runtime ~cell }
 
-let status_view ~root ~cell_id =
+let status_view ?(cgroup_root = "/sys/fs/cgroup") ~root ~cell_id () =
   match State_store.read_cell root cell_id with
   | Error e -> Error e
   | Ok cell ->
       let cdir = State_store.cell_dir root cell_id in
       let live = live_from_pidfiles ~cell_dir:cdir in
-      let cgroup = match Json_util.member "cgroup" cell with Some (`Assoc f) -> List.assoc_opt "path" f | _ -> None in
-      let cg_path = match cgroup with Some (`String p) -> Some p | _ -> None in
+      let cgroup = match Json_util.member "cgroup" cell with Some (`Assoc f) -> Json_util.string_opt "path" (`Assoc f) | _ -> None in
+      let cg_path = match cgroup with Some rel -> cgroup_dir ~cgroup_root ~rel | None -> None in
       let runtime = Filename.concat root "runtime" in
       let view = Cell_state.status_view ~cell_id ~cell ~live ~health:(health ~cell_dir:cdir ~cgroup_path:cg_path ~runtime ~cell) in
       let memory_max =

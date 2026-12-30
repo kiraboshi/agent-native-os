@@ -81,7 +81,7 @@ let cell_create root spec_path =
   | Error (`Alloc_exhausted e) -> fail "alloc_exhausted" e
 
 let cell_status root cid =
-  match Cell_status.status_view ~root ~cell_id:cid with
+  match Cell_status.status_view ~root ~cell_id:cid () with
   | Ok j -> print_json j; 0
   | Error e -> fail "no_such_cell" e
 

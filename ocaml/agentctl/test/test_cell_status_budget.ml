@@ -29,7 +29,7 @@ let test_budget () =
           ]
       in
       State_store.write_cell root cell_id cell;
-      match Cell_status.status_view ~root ~cell_id with
+      match Cell_status.status_view ~root ~cell_id () with
       | Error e -> fail "status error: %s" e
       | Ok j ->
           let b = Option.get (Json_util.member "budget" j) in

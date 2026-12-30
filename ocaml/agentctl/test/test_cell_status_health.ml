@@ -22,8 +22,8 @@ let write path text =
 let test_health () =
   with_root (fun root ->
       let cell_id = "c-00000001" in
-      let cdir = Filename.concat (Filename.concat root "cells") cell_id in
-      let cg = Filename.concat cdir "cgroup" in
+      let cgroup_root = Filename.concat root "cgroup" in
+      let cg = Filename.concat (Filename.concat cgroup_root "agentctl-cells") ("cell-" ^ cell_id ^ ".slice") in
       State_store.rec_mkdir cg;
       write (Filename.concat cg "memory.pressure") "some avg10=26.00 avg60=0.00\nfull avg10=0.00\n";
       write (Filename.concat cg "memory.events") "oom 0\noom_kill 1\n";
@@ -33,13 +33,13 @@ let test_health () =
             ("id", `String cell_id);
             ("status", `String "active");
             ("tier", `String "same-uid");
-            ("cgroup", `Assoc [ ("path", `String cg) ]);
+            ("cgroup", `Assoc [ ("path", `String ("agentctl-cells.slice/cell-" ^ cell_id ^ ".slice")) ]);
             ("ports", `Assoc []);
             ("xmpp", `Assoc [ ("domain", `String "d") ]);
           ]
       in
       State_store.write_cell root cell_id cell;
-      match Cell_status.status_view ~root ~cell_id with
+      match Cell_status.status_view ~cgroup_root ~root ~cell_id () with
       | Error e -> fail "status error: %s" e
       | Ok j ->
           check (Json_util.string_default "state" j "" = "DEGRADED") "degraded";

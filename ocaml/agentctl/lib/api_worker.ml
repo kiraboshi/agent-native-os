@@ -14,7 +14,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
       | "show" -> (
           match r.cell_id with Some cid -> (match State_store.read_cell root cid with Ok j -> Json_util.with_ok true j | Error e -> Json_util.error "cell_error" e) | None -> Api.validation_error r |> function Error e -> e | Ok () -> Json_util.error "cell_error" "missing cell id")
       | "status" -> (
-          match r.cell_id with Some cid -> (match Cell_status.status_view ~root ~cell_id:cid with Ok j -> Json_util.with_ok true j | Error e -> Json_util.error "cell_error" e) | None -> Json_util.error "cell_error" "missing cell id")
+          match r.cell_id with Some cid -> (match Cell_status.status_view ~root ~cell_id:cid () with Ok j -> Json_util.with_ok true j | Error e -> Json_util.error "cell_error" e) | None -> Json_util.error "cell_error" "missing cell id")
       | "create" -> (
           let spec_text = match r.spec with Some p -> (match State_store.read_file p with Some t -> t | None -> Spec.default_toml) | None -> Spec.default_toml in
           let spec = Spec.parse spec_text in
