@@ -442,3 +442,8 @@
  (name test_comms_commands_contract)
  (modules test_comms_commands_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_shared_vhost_commands)
+ (modules test_shared_vhost_commands)
+ (libraries agentctl_core yojson unix))
