@@ -157,7 +157,7 @@
   <span class="ver" id="version"></span>
   <span class="pill" id="ledger-pill">ledger …</span>
   <span class="spacer"></span>
-  <button class="refresh" id="live-btn" onclick="toggleLive()" title="Auto-refresh every 5s">Live: off</button>
+  <button class="refresh" id="live-btn" onclick="toggleLive()" title="Live updates over Server-Sent Events">Live: off</button>
   <button class="refresh" onclick="load()">Refresh</button>
 </header>
 
@@ -314,8 +314,9 @@ function fmtPerMtok(perToken) {
 }
 
 let LIVE = false;
-let LIVE_TIMER = null;
+let LIVE_ES = null;
 let LOADING = false;
+let RELOAD_QUEUED = false;
 
 function toggleLive() {
   LIVE = !LIVE;
@@ -326,13 +327,47 @@ function toggleLive() {
     btn.style.color = LIVE ? 'var(--accent)' : '';
   }
   if (LIVE) {
-    if (!LIVE_TIMER) LIVE_TIMER = setInterval(() => {
-      if (!document.hidden) load();
-    }, 5000);
-  } else if (LIVE_TIMER) {
-    clearInterval(LIVE_TIMER);
-    LIVE_TIMER = null;
+    openEvents();
+  } else {
+    closeEvents();
   }
+}
+
+function openEvents() {
+  if (LIVE_ES) return;
+  if (typeof EventSource === 'undefined') {
+    // no SSE support: fall back to polling
+    LIVE_ES = setInterval(() => { if (!document.hidden) load(); }, 5000);
+    return;
+  }
+  LIVE_ES = new EventSource('/ui/api/events');
+  LIVE_ES.onmessage = () => queueReload();
+  LIVE_ES.onerror = () => {
+    // EventSource reconnects on its own; surface the state on the button.
+    const btn = document.getElementById('live-btn');
+    if (btn) btn.textContent = 'Live: reconnecting…';
+  };
+  LIVE_ES.onopen = () => {
+    const btn = document.getElementById('live-btn');
+    if (btn) btn.textContent = 'Live: on';
+  };
+}
+
+function closeEvents() {
+  if (!LIVE_ES) return;
+  if (typeof EventSource !== 'undefined' && LIVE_ES instanceof EventSource) {
+    LIVE_ES.close();
+  } else {
+    clearInterval(LIVE_ES);
+  }
+  LIVE_ES = null;
+}
+
+function queueReload() {
+  // Coalesce a burst of usage events into one summary refresh.
+  if (RELOAD_QUEUED) return;
+  RELOAD_QUEUED = true;
+  setTimeout(() => { RELOAD_QUEUED = false; load(); }, 300);
 }
 
 function setWindow(w) {

@@ -73,6 +73,11 @@ side-effect broker or a secrets custodian later.
   `X-Agent-Id` request headers, which a client (or a DSH header-contributing
   plugin) can send; DSH sends neither by default, so those dimensions are
   empty until a client supplies them.
+- `GET /ui/api/events` → Server-Sent Events stream: each completed request is
+  pushed as `data: {usage record}` (the same fields the ledger records), with
+  a `: keep-alive` comment every 15s. The dashboard's Live button subscribes
+  to it and refreshes the summary on each event, falling back to polling if
+  EventSource is unavailable.
 
 Clients (DSH cell profiles) point `baseURL` at `http://127.0.0.1:<port>` and
 use a proxy key as the API key. The real provider key stays in the state

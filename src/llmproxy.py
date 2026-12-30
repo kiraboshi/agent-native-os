@@ -364,7 +364,30 @@ class Meter:
         self.lock = threading.Lock()
         self.inflight: dict[str, int] = {}
         self._events: list[dict[str, Any]] = []   # recent usage events
+        # SSE subscribers: each is a queue.Queue of usage records
+        self._subscribers: list[Any] = []
+        self._sub_lock = threading.Lock()
         self._load()
+
+    def subscribe(self):
+        """Register an SSE subscriber; returns a queue of usage records."""
+        import queue as _queue
+        q: _queue.Queue = _queue.Queue(maxsize=256)
+        with self._sub_lock:
+            self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q) -> None:
+        with self._sub_lock:
+            with contextlib.suppress(ValueError):
+                self._subscribers.remove(q)
+
+    def _publish(self, rec: dict[str, Any]) -> None:
+        with self._sub_lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            with contextlib.suppress(Exception):
+                q.put_nowait(rec)
 
     def _load(self) -> None:
         cutoff = time.time() - 2 * 86400
@@ -466,6 +489,7 @@ class Meter:
             ts_epoch=time.time())
         with self.lock:
             self._events.append(rec)
+        self._publish(rec)
         return rec
 
 
@@ -565,6 +589,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if path == "/ui/api/events":
+            self._sse_events()
+            return
         if path == "/ui/api/summary":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             def one(name: str) -> str | None:
@@ -625,6 +652,43 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if n > MAX_BODY:
             raise ValueError("body_too_large")
         return self.rfile.read(n) if n > 0 else b""
+
+    def _sse_events(self):
+        """Server-Sent Events stream of usage records as they complete.
+
+        Each `usage` record is sent as `data: {json}`; a keep-alive comment
+        is sent every 15s so proxies and browsers keep the connection open.
+        """
+        import queue as _queue
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        q = self.meter.subscribe()
+        try:
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    rec = q.get(timeout=15.0)
+                except _queue.Empty:
+                    self.wfile.write(b": keep-alive\n\n")
+                    self.wfile.flush()
+                    continue
+                payload = json.dumps({k: rec.get(k) for k in (
+                    "ts", "ts_epoch", "principal", "provider", "model",
+                    "key_id", "session_id", "agent_id", "request_id",
+                    "prompt_tokens", "completion_tokens", "cached_tokens",
+                    "total_tokens", "cost_usd", "duration_ms", "status",
+                    "streamed")})
+                self.wfile.write(b"data: " + payload.encode() + b"\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.meter.unsubscribe(q)
 
     def _proxy(self):
         key, err = self._authenticate()

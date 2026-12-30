@@ -242,6 +242,37 @@ class ProxyTests(unittest.TestCase):
         d6 = summary(window="1h", group_by="bogus")
         self.assertEqual(d6["throughput"]["group_by"], "model")
 
+    def test_ui_sse_events(self):
+        # Open the SSE stream, then issue a request; the stream should
+        # deliver a usage event for it.
+        import threading as _threading
+        key = self.issue("cell-sse", max_tokens_per_hour=100000)
+        got = []
+
+        def reader():
+            try:
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{self.port}/ui/api/events", timeout=10) as r:
+                    for raw in r:
+                        line = raw.decode("utf-8", "replace").strip()
+                        if line.startswith("data:"):
+                            got.append(json.loads(line[5:].strip()))
+                            if len(got) >= 1:
+                                break
+            except Exception:
+                pass
+
+        t = _threading.Thread(target=reader, daemon=True)
+        t.start()
+        time.sleep(0.3)
+        self.call(key, {"model": "acme/one", "messages": [{"role": "user", "content": "hi"}]})
+        t.join(timeout=8)
+        self.assertTrue(got, "no SSE usage event received")
+        ev = got[0]
+        self.assertEqual(ev.get("principal"), "cell-sse")
+        self.assertEqual(ev.get("model"), "acme/one")
+        self.assertGreaterEqual(ev.get("total_tokens", 0), 1)
+
     def test_discovery_and_pricing(self):
         rc, out = self.cli("provider", "show", "acme")
         p = json.loads(out)
