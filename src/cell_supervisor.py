@@ -86,11 +86,15 @@ def main(argv: list[str] | None = None) -> int:
     procs: dict[str, subprocess.Popen] = {}
     order: list[str] = []
     with open(log_path, "ab") as lf:
-        def start_service(name: str, cmd: list[str]) -> None:
+        def start_service(name: str, cmd: list[str],
+                          env: dict[str, str] | None = None) -> None:
             if name in procs and procs[name].poll() is None:
                 return
+            child_env = None
+            if env is not None:
+                child_env = {**os.environ, **{k: str(v) for k, v in env.items()}}
             p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT,
-                                 stdin=subprocess.DEVNULL)
+                                 stdin=subprocess.DEVNULL, env=child_env)
             procs[name] = p
             if name not in order:
                 order.append(name)
@@ -113,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             for f in sorted((ctl_dir / "add").iterdir()):
                 try:
                     req = json.loads(f.read_text())
-                    start_service(req["name"], req["cmd"])
+                    start_service(req["name"], req["cmd"], req.get("env"))
                     (ctl_dir / "done" / f.name).write_text("ok")
                 except Exception as e:  # noqa: BLE001
                     (ctl_dir / "done" / f.name).write_text(f"err: {e}")

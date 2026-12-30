@@ -377,6 +377,16 @@ class IsolatedCommsTests(unittest.TestCase):
         self.assertTrue(iso["net_ns"] and iso["mount_ns"] and iso["pid_ns"])
         self.assertIn("/home", iso["masked"])
         self.assertFalse(iso["seccomp"])
+        # the quota proxy joins the same cell sandbox/netns and is reachable
+        # from inside the cell (review finding: proxy must be in the cell netns)
+        r = run_cli(self.root, "cell", "quota", "proxy", "start", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        q = json.loads(r.stdout)
+        self.assertTrue(q["proxy"].get("started"), q)
+        self.assertTrue(q["proxy"].get("in_cell_netns"), q)
+        r = run_cli(self.root, "cell", "quota", "show", cid)
+        show = json.loads(r.stdout)
+        self.assertTrue(show.get("proxy_health", {}).get("ok"), show)
         r = run_cli(self.root, "cell", "comms", "stop", cid)
         self.assertEqual(r.returncode, 0, r.stderr)
         r = run_cli(self.root, "cell", "comms", "status", cid)
@@ -442,6 +452,67 @@ class MirrorTests(CliLifecycleTests):
         self.assertEqual(cell["status"], "QUARANTINED")
         st = self._json(run_cli(self.root, "cell", "status", cid))
         self.assertEqual(st["state"], "QUARANTINED")
+
+
+class ReviewFixTests(CliLifecycleTests):
+    def test_provisioned_status_can_start_comms(self):
+        cid = self._create()
+        # simulate a successful provision step (status provisioned)
+        cellp = self.root / "cells" / cid / "cell.json"
+        cell = json.loads(cellp.read_text())
+        cell["status"] = "provisioned"
+        cellp.write_text(json.dumps(cell))
+        r = run_cli(self.root, "cell", "comms", "start", cid)
+        # either starts (ok) or reports comms_failed for missing binary; must
+        # NOT be rejected as bad_state
+        if r.returncode != 0:
+            self.assertNotIn("bad_state", r.stderr + r.stdout)
+            self.assertNotIn("cannot start comms", r.stderr + r.stdout)
+        else:
+            run_cli(self.root, "cell", "comms", "stop", cid)
+
+    def test_clone_applies_target_spec(self):
+        cid = self._create()
+        sp = self.root / "clone.toml"
+        sp.write_text('version = 1\n[resources]\nmemory_max = "4G"\n'
+                      'pids_max = 1024\n[dsh]\ntokens_per_hour = 1234\n'
+                      '[lifecycle]\nttl = "2h"\nlease = "10m"\n')
+        r = run_cli(self.root, "cell", "clone", cid, "--to", str(sp))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        new = self._json(r)["cell"]
+        c = self._json(run_cli(self.root, "cell", "show", new))
+        self.assertEqual(c["cgroup"]["memory_max"], "4G")
+        self.assertEqual(c["cgroup"]["pids_max"], 1024)
+        self.assertEqual(c["quota"]["tokens_per_hour"], 1234)
+        self.assertEqual(c["lifecycle"]["ttl"], "2h")
+        self.assertEqual(c["lifecycle"]["lease"], "10m")
+
+    def test_supervisor_add_carries_env(self):
+        # unit-level: _supervisor_ctl sends env in the add request
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellctl-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            (tmp / "cells" / "c-00000002").mkdir(parents=True)
+            cell = {"id": "c-00000002", "tier": "same-uid",
+                    "network": {"policy": "loopback-only"}}
+            cdir = c._cell_dir("c-00000002")
+            # no supervisor running: request should time out, but the request
+            # file written must include the env
+            import threading, time
+            t = threading.Thread(target=lambda: c._supervisor_ctl(
+                cell, "add", "dsh", ["true"], env={"DSH_HOME": "/x"},
+                timeout=1.0))
+            t.start()
+            t.join()
+            adddir = cdir / "run" / "control" / "add"
+            files = list(adddir.glob("*.json"))
+            self.assertTrue(files)
+            payload = json.loads(files[0].read_text())
+            self.assertEqual(payload["env"]["DSH_HOME"], "/x")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

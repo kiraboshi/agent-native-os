@@ -298,6 +298,51 @@ def _audit(cell_id: str, action: str, detail: dict[str, Any]) -> None:
 
 # --- lifecycle verbs --------------------------------------------------------
 
+def _apply_spec_to_cell(cell: dict[str, Any], spec: dict[str, Any],
+                        plan: dict[str, Any]) -> None:
+    """Set the spec-derived configuration fields on a cell dict.
+
+    Used by `cell clone --to spec.toml` so the target spec's tier, resource
+    limits, network policy, quota and lifecycle settings are applied to the
+    clone instead of silently inheriting the source cell's.
+    """
+    tier = spec.get("account", {}).get("tier", "same-uid")
+    life = spec.get("lifecycle", {})
+    cell["tier"] = tier
+    cell["uid"] = plan["uid"] if tier == "service-account" else os.geteuid()
+    cell["gid"] = plan["uid"] if tier == "service-account" else os.getegid()
+    cell["service_account"] = (f"agentctl-cell-{cell['id']}"
+                               if tier == "service-account" else None)
+    cell["cgroup"] = {
+        "path": f"agentctl-cells.slice/cell-{cell['id']}.slice",
+        "pids_max": spec.get("resources", {}).get("pids_max", 4096),
+        "memory_max": spec.get("resources", {}).get("memory_max", "8G"),
+        "cpu_max": spec.get("resources", {}).get("cpu_max", "400000 100000"),
+        "applied": {},
+    }
+    cell["network"] = {
+        "policy": spec.get("network", {}).get("policy", "loopback-only"),
+        "egress": spec.get("network", {}).get("egress", []),
+    }
+    cell["quota"] = {"tokens_per_hour": spec.get("dsh", {}).get(
+        "tokens_per_hour", 2000000), "port": plan["ports"]["quota"]}
+    cell["lifecycle"] = {
+        "ttl": life.get("ttl", "8h"), "lease": life.get("lease", "30m"),
+        "on_ttl_expiry": life.get("on_ttl_expiry", "snapshot-destroy"),
+        "snapshot_retention": life.get("snapshot_retention", 3),
+        "expires_at": None, "last_activity": None,
+    }
+    cell["dsh"]["profile"] = spec.get("dsh", {}).get("profile", "cell")
+    cell["dsh"]["root_agent_role"] = spec.get("dsh", {}).get(
+        "root_agent_role", "cell-lead")
+    cell["mirror"] = {"integrity": ("best-effort" if tier == "same-uid"
+                                    else "enforced")}
+    cell["isolation_caveat"] = "A3 residual" if tier == "same-uid" else None
+    cell["spec"] = spec
+    cell["spec_digest"] = hashlib.sha256(
+        json.dumps(spec, sort_keys=True).encode()).hexdigest()
+
+
 def cell_create(args) -> int:
     spec = _load_spec(getattr(args, "spec", None))
     errs = _validate_spec(spec)
@@ -712,6 +757,17 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
         cur += "/" + part
         args += ["--dir", cur]
     args += ["--ro-bind", ck, ck]
+    # The DSH runtime (node + dsh + its node_modules) may live under the
+    # masked home; expose the runtime tree read-only so the cell can launch
+    # DSH from it (spec §6: DSH is the engine at every level).
+    rt = _dsh_runtime_dir()
+    if rt is not None:
+        rts = str(rt)
+        cur = ""
+        for part in [p for p in rts.split("/") if p][:-1]:
+            cur += "/" + part
+            args += ["--dir", cur]
+        args += ["--ro-bind", rts, rts]
     # The cell root is bound rw at its own path. Its ancestors (cells/, the
     # checkout, the user's home) may be masked above, so recreate the chain
     # as empty dirs first (bwrap creates missing parents of a bind target).
@@ -889,6 +945,7 @@ def _supervisor_alive(cdir: Path) -> bool:
 
 def _supervisor_ctl(cell: dict[str, Any], action: str, name: str,
                     cmd: list[str] | None = None,
+                    env: dict[str, str] | None = None,
                     timeout: float = 15.0) -> bool:
     """Ask the running cell supervisor to add/stop a service (same netns)."""
     cdir = _cell_dir(cell["id"])
@@ -899,7 +956,10 @@ def _supervisor_ctl(cell: dict[str, Any], action: str, name: str,
     fname = f"{action}-{name}-{secrets.token_hex(4)}.json"
     req = ctl / action / fname
     if action == "add":
-        req.write_text(json.dumps({"name": name, "cmd": cmd or []}))
+        payload: dict[str, Any] = {"name": name, "cmd": cmd or []}
+        if env is not None:
+            payload["env"] = env
+        req.write_text(json.dumps(payload))
     else:
         req.write_text(name)
     done = ctl / "done" / fname
@@ -1007,7 +1067,7 @@ def _cell_http_get(cell: dict[str, Any], port: int, path: str,
     """GET a JSON endpoint from inside the cell's netns (via its supervisor)."""
     script = (f"import urllib.request,sys\n"
               f"with urllib.request.urlopen('http://127.0.0.1:{port}{path}',"
-              f"{timeout}) as r: sys.stdout.write(r.read().decode())")
+              f"timeout={timeout}) as r: sys.stdout.write(r.read().decode())")
     r = _cell_service_probe(cell, script, timeout=timeout + 5)
     if r.returncode != 0:
         raise RuntimeError((r.stdout or "").strip()[-300:])
@@ -1082,7 +1142,7 @@ def comms_start(args) -> int:
     cid = _cid(args)
     cell = _read_cell(cid)
     cdir = _cell_dir(cid)
-    if cell["status"] not in ("created", "stopped", "active"):
+    if cell["status"] not in ("created", "provisioned", "stopped", "active"):
         return _err(f"cell is {cell['status']}; cannot start comms",
                     "bad_state")
     iso = _isolation_active(cell)
@@ -1318,6 +1378,14 @@ def comms_register(args) -> int:
 
 # --- DSH engine (spec/cell.md §6) -------------------------------------------
 
+def _dsh_runtime_dir() -> Path | None:
+    """The DSH runtime root (contains bin/ and lib/), if present on the host."""
+    cand = Path.home() / ".local/share/deepseek-harness/runtime"
+    if cand.is_dir():
+        return cand
+    return None
+
+
 def _dsh_bin() -> str:
     # The ~/.local/bin/dsh wrapper resolves the runtime via $HOME, which we
     # override per cell — resolve the real runtime binary from the real home.
@@ -1487,7 +1555,7 @@ def dsh_start(args) -> int:
     env = _cell_env(cell)
     if iso and _supervisor_alive(cdir):
         # Join the comms sandbox (same netns) by asking the supervisor.
-        if not _supervisor_ctl(cell, "add", "dsh", cmd):
+        if not _supervisor_ctl(cell, "add", "dsh", cmd, env=env):
             return _err("supervisor refused dsh service", "dsh_boot_failed")
         pid = None
         dpid = run / "dsh.pid"
@@ -1910,16 +1978,21 @@ def cell_quota(args) -> int:
         except Exception as e:
             state["ledger_error"] = str(e)
     if sub == "show":
-        # if the cell quota proxy is running, surface its /health
-        if _port_open(cell["quota"]["port"]):
-            try:
+        # if the cell quota proxy is running, surface its /health. Isolated
+        # cells run the proxy inside their netns, so probe from there.
+        qport = cell["quota"]["port"]
+        try:
+            if _isolation_active(cell):
+                if _cell_port_open(cell, qport):
+                    state["proxy_health"] = _cell_http_get(cell, qport,
+                                                           "/health")
+            elif _port_open(qport):
                 import urllib.request
                 with urllib.request.urlopen(
-                        f"http://127.0.0.1:{cell['quota']['port']}/health",
-                        timeout=3) as r:
+                        f"http://127.0.0.1:{qport}/health", timeout=3) as r:
                     state["proxy_health"] = json.loads(r.read())
-            except Exception as e:
-                state["proxy_health_error"] = str(e)
+        except Exception as e:
+            state["proxy_health_error"] = str(e)
         print(json.dumps(state, indent=2))
         return 0
     if sub == "proxy":
@@ -2061,8 +2134,15 @@ def _quota_state_dir(cdir: Path) -> Path:
     return d
 
 
-def _quota_proxy_bin() -> list[str]:
-    return _llmproxy_bin()
+def _sandbox_python() -> str:
+    """A python interpreter reachable inside the cell mount namespace."""
+    return "/usr/bin/python3" if Path("/usr/bin/python3").exists() else \
+        sys.executable
+
+
+def _quota_proxy_bin(isolated: bool = False) -> list[str]:
+    py = _sandbox_python() if isolated else sys.executable
+    return [py, str(Path(__file__).resolve().parent / "llmproxy.py")]
 
 
 def _quota_run(args, state: Path, *rest: str) -> subprocess.CompletedProcess:
@@ -2143,20 +2223,41 @@ def quota_setup(cell: dict[str, Any], *, provider: str = "trymorse",
 
 
 def quota_proxy_start(cell: dict[str, Any]) -> dict[str, Any]:
+    """Start the cellquota proxy (spec §7).
+
+    Isolated cells run the proxy *inside the cell's sandbox* (same loopback-
+    only netns as DSH) as a supervisor service, so the profile's rewritten
+    `baseURL http://127.0.0.1:<quota-port>` is reachable from the cell. The
+    proxy state stays controller-owned (0700, outside the cell-readable
+    paths) and the real provider key never enters the cell profile.
+    """
     cid = cell["id"]
     cdir = _cell_dir(cid)
     state = _quota_state_dir(cdir)
     port = cell["quota"]["port"]
+    iso = _isolation_active(cell)
+    cmd = [*_quota_proxy_bin(isolated=iso), "--state", str(state), "serve",
+           "--host", "127.0.0.1", "--port", str(port)]
+    if iso:
+        if not _supervisor_alive(cdir):
+            return {"started": False, "port": port,
+                    "error": "cell supervisor not running (start comms first)"}
+        # Inside the cell netns the proxy is reached at 127.0.0.1:<port>.
+        if _cell_port_open(cell, port):
+            return {"already_running": True, "port": port}
+        ok = _supervisor_ctl(cell, "add", "quota", cmd)
+        if not ok:
+            return {"started": False, "port": port,
+                    "error": "supervisor refused quota service"}
+        started = _wait_port(port, 15, cell=cell)
+        return {"started": started, "port": port, "in_cell_netns": True}
     if _port_open(port):
         return {"already_running": True, "port": port}
     run = cdir / "run"
     run.mkdir(exist_ok=True)
     lf = open(run / "quota.log", "ab")
-    p = subprocess.Popen(
-        [*_quota_proxy_bin(), "--state", str(state), "serve",
-         "--host", "127.0.0.1", "--port", str(port)],
-        stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-        start_new_session=True)
+    p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
     (run / "quota.pid").write_text(f"{p.pid}\n")
     if not _wait_port(port, 15):
         return {"started": False, "port": port, "pid": p.pid}
@@ -2166,6 +2267,9 @@ def quota_proxy_start(cell: dict[str, Any]) -> dict[str, Any]:
 def quota_proxy_stop(cell: dict[str, Any]) -> bool:
     cid = cell["id"]
     cdir = _cell_dir(cid)
+    if _isolation_active(cell) and _supervisor_alive(cdir):
+        _supervisor_ctl(cell, "stop", "quota")
+        return True
     pf = cdir / "run" / "quota.pid"
     stopped = False
     if pf.exists():
@@ -2216,7 +2320,6 @@ def cell_start(args) -> int:
     if cell["status"] == "QUARANTINED":
         return _err("cell is QUARANTINED; cannot start", "quarantined")
     q = quota_setup(cell)
-    qs = quota_proxy_start(cell)
     key = None
     kf = _quota_state_dir(_cell_dir(cid)) / "cell-key.json"
     if kf.exists():
@@ -2225,15 +2328,19 @@ def cell_start(args) -> int:
         except Exception:
             key = None
     _rewrite_profile_for_quota(cell, key, cell["quota"]["port"])
+    # comms first: it starts the cell sandbox (supervisor) the quota proxy
+    # and DSH join so they share the cell's loopback-only netns.
+    rc = comms_start(args)
+    if rc != 0:
+        return rc
+    cell = _read_cell(cid)
+    qs = quota_proxy_start(cell)
     cell["quota"]["proxy"] = {"started": qs.get("started", False),
                               "port": cell["quota"]["port"],
                               "key_id": q.get("key_id")}
     _write_cell(cid, cell)
     _audit(cid, "cell.quota.proxy", {"port": cell["quota"]["port"],
                                      "started": qs.get("started", False)})
-    rc = comms_start(args)
-    if rc != 0:
-        return rc
     rc = dsh_start(args)
     if rc != 0:
         return rc
@@ -2334,20 +2441,14 @@ def cell_clone(args) -> int:
         "display_base": plan["display_base"],
         "port_base": plan["port_base"], "ports": plan["ports"],
         "status": "created", "created_at": _now(),
-        "uid": plan["uid"] if new_cell["tier"] == "service-account"
-        else os.geteuid(),
-        "gid": plan["uid"] if new_cell["tier"] == "service-account"
-        else os.getegid(),
-        "service_account": (f"agentctl-cell-{new_id}"
-                            if new_cell["tier"] == "service-account"
-                            else None),
         "cloned_from": cid,
     })
     new_cell["xmpp"] = {"domain": domain, "c2s_port": plan["ports"]["xmpp_c2s"],
                         "muc_domain": f"conference.{domain}"}
     new_cell["msgboard"] = {"port": plan["ports"]["msgboard"]}
     new_cell["dsh"]["web_port"] = plan["ports"]["dsh_web"]
-    new_cell["quota"]["port"] = plan["ports"]["quota"]
+    # Apply the target specification (tier, resources, quota, lifecycle, …).
+    _apply_spec_to_cell(new_cell, spec, plan)
     # regenerate credentials + chains (new domain, new genesis)
     acct = new_dir / "agent-xmpp" / "accounts.json"
     if acct.exists():
