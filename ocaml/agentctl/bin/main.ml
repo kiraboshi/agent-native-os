@@ -387,7 +387,7 @@ let session_cua root sid = print_json (Session_cua_service.run ~root ~sid); 0
 let session_start root sid = print_json (Session_start_service.run ~root ~sid); 0
 let session_status root sid = match Session_status.status_view ~runtime:(session_runtime root) ~sid with Ok j -> print_json j; 0 | Error e -> fail "no_such_session" e
 let session_stop root sid = print_json (Session_stop_service.run ~root ~sid); 0
-let session_destroy root sid = match Session_store.destroy ~runtime:(session_runtime root) ~sid with Ok j -> print_json j; 0 | Error e -> fail "no_such_session" e
+let session_destroy root sid = print_json (Session_destroy_service.run ~root ~sid); 0
 
 let session_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"SESSION_ID")
 let display_arg = Arg.(value & opt int 98 & info [ "display" ] ~docv:"N")

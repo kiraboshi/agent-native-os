@@ -909,3 +909,9 @@
  (name test_session_stop_service)
  (modules test_session_stop_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_destroy_service)
+ (modules test_session_destroy_service)
+ (libraries agentctl_core yojson unix str))
