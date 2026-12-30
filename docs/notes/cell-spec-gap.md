@@ -374,13 +374,15 @@ Closed in this cycle:
 
 Still open (tracked here):
 
-- The in-daemon account quota applies to in-band registration
-  (`user-registering`). `prosodyctl register` runs in a separate process that
-  does not load host modules (verified: the quota module never loads, so
-  wrapping the auth provider cannot intercept it), and `prosodyctl` writes
-  storage directly without firing `user-registering`. The controller-side
-  budget check in `cell comms register` is therefore the enforcement for the
-  provisioning path; the in-daemon quota covers in-band registration only.
+- The in-daemon account quota covers in-band registration (`user-registering`)
+  and admin-shell account creation (`user:create` inside the daemon): the
+  quota module now also wraps the host auth provider's `create_user`
+  (`prosody.hosts[host].users.create_user`), which both paths go through.
+  `prosodyctl register` still bypasses it: it runs in a separate process that
+  does not load host modules (verified: the module never loads there) and
+  writes storage directly without firing `user-registering`. The
+  controller-side budget check in `cell comms register` is therefore the
+  enforcement for the `prosodyctl` provisioning path.
 - The QEMU test VM's `nix-install` snapshot now includes the cell runtime
   prerequisites (`prosody`, `bubblewrap`, `nftables`, with the default
   `prosody.service` disabled so it does not bind 5222); `seed/user-data` lists
