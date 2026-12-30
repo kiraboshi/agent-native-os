@@ -397,3 +397,8 @@
  (name test_session_start_contract)
  (modules test_session_start_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_terminate_contract)
+ (modules test_terminate_contract)
+ (libraries agentctl_core yojson unix))
