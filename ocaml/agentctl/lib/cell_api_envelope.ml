@@ -30,7 +30,8 @@ let normalize ~rc ~out ~err =
   let parsed =
     if String.trim text = "" then `Assoc [ ("ok", `Bool (rc = 0)) ]
     else match Yojson.Safe.from_string text with
-      | j -> j
+      | (`Assoc _ as j) -> j
+      | _ -> `Assoc [ ("ok", `Bool false); ("raw", `String text) ]
       | exception Yojson.Json_error _ -> `Assoc [ ("ok", `Bool false); ("raw", `String text) ]
   in
   let parsed = if rc <> 0 && Json_util.has_ok parsed <> Some false then cell_error (if String.trim text <> "" then text else Printf.sprintf "rc=%d" rc) else parsed in
