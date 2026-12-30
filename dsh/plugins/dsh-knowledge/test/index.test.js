@@ -134,6 +134,8 @@ test('config defaults and validation', () => {
   assert.equal(c.memory.enabled, false)
   assert.equal(c.memory.tokenEnv, 'DSH_KNOWLEDGE_MEMORY_TOKEN')
   assert.equal(c.ingest.pushOnTurnEnd, true)
+  assert.equal(c.ingest.pushMemoryOnTurnEnd, true)
+  assert.equal(c.ingest.memorySyncMinSeconds, 60)
   assert.deepEqual(c.wake, { enabled: true, maxLines: 24, maxBytes: 8000, verbatimLines: 6 })
   assert.throws(() => normalizeConfig({ wake: { enabled: 'yes' } }), /wake\.enabled/)
   assert.throws(() => normalizeConfig({ wake: { maxLines: 0 } }), /wake\.maxLines/)
@@ -414,9 +416,56 @@ test('turn/end nudges the project sync when a project matches the cwd', async ()
   }
 })
 
-test('pushOnTurnEnd: false registers no listener', () => {
-  const f = mount({ ingest: { pushOnTurnEnd: false } })
+test('pushOnTurnEnd and pushMemoryOnTurnEnd: false registers no listener', () => {
+  const f = mount({ ingest: { pushOnTurnEnd: false, pushMemoryOnTurnEnd: false } })
   assert.equal(f.listeners.length, 0)
+})
+
+test('turn/end nudges a memory sync when memory is enabled (throttled)', async () => {
+  const svc = await fakeService((req) => {
+    if (req.url === '/kb/v1/memory/sync') return { status: 200, body: { jobId: 1, kind: 'memory-sync' } }
+    return { status: 200, body: { knowledgeBase: 'proj', synced: false } }
+  })
+  const f = mount(
+    { serviceUrl: svc.url, memory: { enabled: true }, ingest: { pushOnTurnEnd: false, memorySyncMinSeconds: 60 } },
+    { DSH_KNOWLEDGE_MEMORY_TOKEN: 'sk-kb-mem' },
+  )
+  try {
+    // With memory enabled there are two session/event listeners (wake
+    // refresh + ingest/memory-sync nudge); call them all like the harness does.
+    const listeners = f.listeners.filter((l) => l.event === 'session/event').map((l) => l.fn)
+    assert.equal(listeners.length, 2)
+    for (const fn of listeners) fn({ header: { cwd: '/elsewhere' } }, { type: 'turn/end' })
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(svc.requests.length, 1)
+    assert.equal(svc.requests[0].method, 'POST')
+    assert.equal(svc.requests[0].url, '/kb/v1/memory/sync')
+    assert.equal(svc.requests[0].headers.authorization, 'Bearer sk-kb-mem')
+    // throttled: a second turn/end inside the window sends nothing
+    for (const fn of listeners) fn({ header: { cwd: '/elsewhere' } }, { type: 'turn/end' })
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(svc.requests.length, 1)
+    // non turn/end events are ignored
+    for (const fn of listeners) fn({ header: { cwd: '/elsewhere' } }, { type: 'turn/start' })
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(svc.requests.length, 1)
+  } finally {
+    f.restore()
+    await svc.close()
+  }
+})
+
+test('turn/end sends no memory sync without memory.enabled', async () => {
+  const svc = await fakeService(() => ({ status: 200, body: {} }))
+  const f = mount({ serviceUrl: svc.url, ingest: { pushOnTurnEnd: false } }, { DSH_KNOWLEDGE_TOKEN: 'sk-kb' })
+  try {
+    f.listeners[0].fn({ header: { cwd: '/elsewhere' } }, { type: 'turn/end' })
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(svc.requests.length, 0)
+  } finally {
+    f.restore()
+    await svc.close()
+  }
 })
 
 

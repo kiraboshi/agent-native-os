@@ -93,8 +93,12 @@ until it merges: the library indexes the default branch.
    is not structurally empty.
 
 A memory turn document is `## Request\n\n…\n\n## Response\n\n…`. A memory sync
-is triggered by the plugin's `turn/end` nudge (best effort, needs an admin
-token) or `POST /kb/v1/memory/sync`.
+runs automatically two ways: the DSH plugin's `turn/end` nudge (throttled,
+`ingest.memorySyncMinSeconds`, best effort, needs the memory token) and a
+systemd timer (`agentkb-memory-sync.timer`, every 20 minutes, so transcripts
+from harnesses that do not nudge — and sessions of a closed DSH — are indexed
+too). `POST /kb/v1/memory/sync` and `agentkb memory-sync` enqueue the same
+job; the service dedupes an already-queued sync.
 
 ### Turn summaries
 

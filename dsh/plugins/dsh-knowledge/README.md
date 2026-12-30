@@ -95,6 +95,8 @@ enabled.
 | `projectId` | — | Sent as `X-AgentOS-Project` for unprefixed handles. |
 | `tools.include` | all | Allow-list of tool names. |
 | `ingest.pushOnTurnEnd` | `true` | On `turn/end`, POST `/kb/v1/bases/{kb}/sync` for the project's library base (best effort, needs an admin token). |
+| `ingest.pushMemoryOnTurnEnd` | `true` | On `turn/end`, POST `/kb/v1/memory/sync` so the finished session is indexed into the central `sessions` base (best effort, needs the memory token; no-op without `memory.enabled`). |
+| `ingest.memorySyncMinSeconds` | `60` | Minimum interval between memory-sync nudges (one job at a time; the service dedupes). |
 | `maxResultBytes` | `32768` | Cap on one result's text. |
 
 Tokens are never written to configuration. See `docs/DETAIL.md` for limits.

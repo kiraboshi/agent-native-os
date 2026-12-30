@@ -1,0 +1,12 @@
+[Unit]
+Description=agentkb memory sync (enqueue a memory-sync job)
+After=agentkb.service
+Wants=agentkb.service
+
+[Service]
+Type=oneshot
+# The agentkb CLI calls the service over its Unix socket and needs the admin
+# token in AGENTKB_TOKEN (same environment file as the service).
+Environment=PATH=%h/.nix-profile/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.config/agentkb/agentkb.env
+ExecStart=%h/.local/share/agentkb/bin/agentkb memory-sync --bind %h/.local/share/agentkb/kb/run/knowledge.sock
