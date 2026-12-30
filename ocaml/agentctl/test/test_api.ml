@@ -8,7 +8,7 @@ let test_validation () =
   let r = req "status" (`Assoc []) in
   check (match Api.validation_error r with Error (`Assoc f) -> List.assoc_opt "error" f <> None | _ -> false) "missing id";
   let r = req "destroy" (`Assoc [ ("cell_id", `String "c-00000001") ]) in
-  check (match Api.validation_error r with Error j -> Json_util.string_default "message" (Option.get (Json_util.member "error" j)) "" = "destroy needs --confirm c-00000001 (or --json --yes)" | _ -> false) "confirm";
+  check (match Api.validation_error r with Error j -> Json_util.string_default "message" (Option.get (Json_util.member "error" j)) "" = "destroy needs confirm equal to c-00000001" | _ -> false) "confirm";
   let r = req "exec" (`Assoc [ ("cell_id", `String "c-00000001") ]) in
   check (match Api.validation_error r with Error _ -> true | _ -> false) "exec";
   let r = req "prompt" (`Assoc [ ("cell_id", `String "c-00000001") ]) in

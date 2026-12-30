@@ -101,7 +101,7 @@ let validation_error (r : request) : (unit, Yojson.Safe.t) result =
   else if r.action = "provision" && not (r.apply || r.check || r.uninstall) then
     Ok ()
   else if r.action = "destroy" && not r.yes && r.confirm <> r.cell_id then
-    Error (Json_util.error "confirm_required" (Printf.sprintf "destroy needs --confirm %s (or --json --yes)" (Option.value ~default:"" r.cell_id)))
+    Error (Json_util.error "confirm_required" (Printf.sprintf "destroy needs confirm equal to %s" (Option.value ~default:"" r.cell_id)))
   else Ok ()
 
 let dispatch_action (r : request) : Cli_dispatch.action =
