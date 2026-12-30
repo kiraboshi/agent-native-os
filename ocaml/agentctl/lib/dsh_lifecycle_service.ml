@@ -18,7 +18,7 @@ let start ~root ~cell_id =
             (match State_store.read_file (Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.pid") with Some s -> (try int_of_string (String.trim s) with _ -> 0) | None -> 0)
           else 0)
         else
-          Host_executor.spawn_detached_env ~argv:cmd ~env ~log_path:(Cell_lifecycle_service.logfile ~root cell_id "dsh") ~pidfile:(Cell_lifecycle_service.pidfile ~root cell_id "dsh")
+          Host_executor.spawn_detached_env ~argv:(Cell_isolation_service.wrap ~cell_id ~cell cmd) ~env ~log_path:(Cell_lifecycle_service.logfile ~root cell_id "dsh") ~pidfile:(Cell_lifecycle_service.pidfile ~root cell_id "dsh")
       in
       let ok = Host_executor.wait_port ~port ~secs:30.0 () in
       if not ok then Json_util.error "dsh_boot_failed" (Printf.sprintf "dsh did not open %d" port)

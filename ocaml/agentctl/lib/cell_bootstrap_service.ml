@@ -57,7 +57,7 @@ let run ~root ~cell_id ~only =
                       let profile = match Json_util.member "dsh" c with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
                       let env = Cell_lifecycle_service.base_env ~root ~cell_id ~cell:c in
                       let bin = try Cell_lifecycle_service.dsh_binary () with _ -> "dsh" in
-                      ignore (Host_executor.spawn_detached_env ~argv:[ bin; "--profile"; profile; "--port"; string_of_int p; "--no-open" ] ~env ~log_path:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.log") ~pidfile:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.pid"));
+                      ignore (Host_executor.spawn_detached_env ~argv:(Cell_isolation_service.wrap ~cell_id ~cell [ bin; "--profile"; profile; "--port"; string_of_int p; "--no-open" ]) ~env ~log_path:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.log") ~pidfile:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.pid"));
                       if Host_executor.wait_port ~port:p ~secs:30.0 () then (match ok_step "dsh" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
                       else fail "dsh" "dsh_start failed")
               | "seed" -> (match ok_step "seed" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
