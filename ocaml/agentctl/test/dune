@@ -1234,3 +1234,9 @@
  (name test_cell_tier2_probe_service)
  (modules test_cell_tier2_probe_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_audit_service)
+ (modules test_cell_audit_service)
+ (libraries agentctl_core yojson unix str))
