@@ -657,3 +657,8 @@
  (name test_bootstrap_tail_contract)
  (modules test_bootstrap_tail_contract)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_chain_mirror_contract)
+ (modules test_chain_mirror_contract)
+ (libraries agentctl_core yojson unix digestif))
