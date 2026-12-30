@@ -92,5 +92,8 @@ let reset ~root ~cell_id =
 let show ~root ~cell_id ~cell =
   let cdir = State_store.cell_dir root cell_id in
   let ledger = Filename.concat (Filename.concat cdir "budget") "quota.json" in
-  let data, err = match State_store.read_json ledger with Ok j -> (Some j, None) | Error e -> (None, Some e) in
+  let data, err =
+    if not (Sys.file_exists ledger) then (None, None)
+    else match State_store.read_json ledger with Ok j -> (Some j, None) | Error e -> (None, Some e)
+  in
   Quota_evidence.quota_state ~cell_id ~cell ~ledger_path:ledger ~ledger_data:data ~ledger_error:err

@@ -225,7 +225,7 @@ let cell_doctor root =
   if Json_util.bool_default "ok" j false then 0 else 1
 
 let cell_fleet root watch interval max_ticks =
-  let r = if watch then Cell_fleet_service.watch ~root ~interval ~max_ticks else Cell_fleet_service.status ~root in
+  let r = if watch then Cell_fleet_service.watch ~root ~interval ~max_ticks else Cell_fleet_service.status ~root () in
   print_json r;
   0
 
