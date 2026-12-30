@@ -963,3 +963,9 @@
  (name test_session_credentials_service)
  (modules test_session_credentials_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_ownership_service)
+ (modules test_session_ownership_service)
+ (libraries agentctl_core yojson unix str))
