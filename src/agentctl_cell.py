@@ -95,6 +95,11 @@ def _cells_dir() -> Path:
     return _root() / CELLS_DIRNAME
 
 
+def _checkout_root() -> Path:
+    """The checkout carrying spec/templates, dsh/, scripts/ (never --root)."""
+    return G["_CHECKOUT"]
+
+
 def _now() -> str:
     return G["now_iso"]()
 
@@ -392,7 +397,7 @@ def cell_create(args) -> int:
     if tier == "service-account" and os.geteuid() != 0:
         # tree exists, but principal/cgroup/netns need the root step (I13)
         print("NEEDS_ROOT: service-account cells need the provisioning step:\n"
-              f"  sudo {G['ROOT'] / 'scripts' / 'provision-cell.sh'} --apply "
+              f"  sudo {_checkout_root() / 'scripts' / 'provision-cell.sh'} --apply "
               f"--cell {cell_id}\n"
               "Then: agentctl cell provision {cell_id} --check",
               file=sys.stderr)
@@ -402,6 +407,18 @@ def cell_create(args) -> int:
     _log(f"created cell {cell_id} tier={tier} domain={domain} "
          f"ports={plan['port_base']}+ displays={plan['display_base']}+")
     print(json.dumps(cell, indent=2, sort_keys=True))
+    return 0
+
+
+def _cid(args) -> str:
+    cid = getattr(args, "id", None) or getattr(args, "cell_id", None)
+    if not cid:
+        raise SystemExit("agentctl cell: cell id required")
+    return cid
+
+
+def cell_show(args) -> int:
+    print(json.dumps(_read_cell(_cid(args)), indent=2, sort_keys=True))
     return 0
 
 
@@ -421,14 +438,13 @@ def cell_list(_args) -> int:
     return 0
 
 
-def cell_show(args) -> int:
-    print(json.dumps(_read_cell(args.id), indent=2, sort_keys=True))
-    return 0
+
 
 
 def cell_status(args) -> int:
-    cell = _read_cell(args.id)
-    cdir = _cell_dir(args.id)
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
     live: dict[str, Any] = {"dsh_pid": None, "prosody_pid": None,
                             "msgboard_pid": None}
     for name, key in (("dsh", "dsh_pid"), ("prosody", "prosody_pid")):
@@ -445,7 +461,7 @@ def cell_status(args) -> int:
     state = cell["status"]
     if state == "active" and not any(v for v in live.values()):
         state = "DEGRADED"
-    out = {"cell_id": args.id, "state": state, "live": live,
+    out = {"cell_id": cid, "state": state, "live": live,
            "tier": cell["tier"], "mirror_integrity": cell["mirror"]["integrity"],
            "isolation_caveat": cell.get("isolation_caveat"),
            "ports": cell["ports"], "xmpp_domain": cell["xmpp"]["domain"]}
@@ -454,13 +470,16 @@ def cell_status(args) -> int:
 
 
 def cell_destroy(args) -> int:
-    cell = _read_cell(args.id)
-    cdir = _cell_dir(args.id)
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
     if not getattr(args, "yes", False):
-        if getattr(args, "confirm", None) != args.id:
-            return _err(f"destroy needs --confirm {args.id} (or --json --yes)",
+        if getattr(args, "confirm", None) != cid:
+            return _err(f"destroy needs --confirm {cid} (or --json --yes)",
                         "confirm_required", 2)
-    # stop any live children (same-uid tier: our own processes)
+    # stop the cell's supervisor (its children share its sandbox), then any
+    # stray legacy pidfiles.
+    _stop_supervisor(cdir)
     for pidfile in cdir.rglob("*.pid"):
         try:
             pid = int(pidfile.read_text().strip())
@@ -473,15 +492,15 @@ def cell_destroy(args) -> int:
     adir = cdir / "audit"
     if adir.is_dir():
         for chain in adir.rglob("*.jsonl"):
-            dst = arch / f"cell-{args.id}-{chain.name}"
+            dst = arch / f"cell-{cid}-{chain.name}"
             shutil.copy2(chain, dst)
     shutil.rmtree(cdir, ignore_errors=True)
 
     def _free(reg):
-        reg["cells"].pop(args.id, None)
+        reg["cells"].pop(cid, None)
     _alloc_locked(_free)
-    _log(f"destroyed cell {args.id} (chains archived to {arch})")
-    print(json.dumps({"ok": True, "destroyed": args.id,
+    _log(f"destroyed cell {cid} (chains archived to {arch})")
+    print(json.dumps({"ok": True, "destroyed": cid,
                       "evidence_kept": True}, indent=2))
     return 0
 
@@ -549,32 +568,51 @@ def _prosodyctl_bin() -> str:
     return b
 
 
-def _msgboard_bin() -> str | None:
+def _msgboard_bin(cell: dict[str, Any] | None = None) -> str | None:
+    """Locate the msgboard binary.
+
+    Inside an isolated cell the binary must be reachable from the sandbox
+    (the cell's /home is masked), so a candidate under the controller's home
+    only counts for the non-isolated tier; the explicit
+    AGENTCTL_MSGBOARD_BIN override is always honoured.
+    """
     env = os.environ.get("AGENTCTL_MSGBOARD_BIN", "").strip()
     if env and os.access(env, os.X_OK):
         return env
+    isolated = cell is not None and _isolation_active(cell)
     cands = [
         Path.home() / "Documents/deepseek-harness/default-workspace/fleet/"
         "fireworks-deepseek/msgboard/venv/bin/msgboard",
         Path.home() / ".local/bin/msgboard",
     ]
     for c in cands:
+        if isolated and str(c).startswith(str(Path.home())):
+            continue
         if c.exists() and os.access(c, os.X_OK):
             return str(c)
-    return shutil.which("msgboard")
+    w = shutil.which("msgboard")
+    if w and isolated and w.startswith(str(Path.home())):
+        return None
+    return w
 
 
-def _render_prosody_cfg(cell: dict[str, Any]) -> Path:
+def _render_prosody_cfg(cell: dict[str, Any], isolated: bool | None = None) -> Path:
     cdir = _cell_dir(cell["id"])
-    tpl = (G["ROOT"] / "spec" / "templates" / "prosody.cell.cfg.lua").read_text()
+    if isolated is None:
+        isolated = _isolation_active(cell)
+    tpl = (_checkout_root() / "spec" / "templates" /
+           "prosody.cell.cfg.lua").read_text()
     domain = cell["xmpp"]["domain"]
+    c2s = (PORT_C2S + 5222) if isolated else cell["ports"]["xmpp_c2s"]
+    comp = (PORT_COMPONENT + 5347) if isolated else (
+        cell["port_base"] + PORT_COMPONENT)
     cfg = (tpl
            .replace("{{CELL_ID}}", cell["id"])
            .replace("{{DOMAIN}}", domain)
            .replace("{{DATA_DIR}}", str(cdir / "comms" / "prosody" / "data"))
            .replace("{{PIDFILE}}", str(cdir / "comms" / "prosody" / "prosody.pid"))
-           .replace("{{C2S_PORT}}", str(cell["ports"]["xmpp_c2s"]))
-           .replace("{{COMPONENT_PORT}}", str(cell["port_base"] + PORT_COMPONENT)))
+           .replace("{{C2S_PORT}}", str(c2s))
+           .replace("{{COMPONENT_PORT}}", str(comp)))
     out = cdir / "comms" / "prosody" / "prosody.cfg.lua"
     out.write_text(cfg)
     return out
@@ -588,12 +626,247 @@ def _port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool
         return False
 
 
+# --- isolation boundary (spec/cell.md §4) -----------------------------------
+
+# Directories never visible inside a cell's mount namespace. A cell sees the
+# immutable OS + toolchain (`/usr`, `/bin`, `/nix`, …) read-only, its own root
+# read-write at the same path, and a private tmpfs `/tmp`.
+CELL_MASK_DIRS = ("/home", "/root")
+
+
+def _setpriv_args(uid: int, gid: int) -> list[str]:
+    """Spec §4 principal drop: dedicated UID/GID, no groups, no new privs,
+    all capability sets cleared (closes the 'cell spawns its own setpriv'
+    hole in the one-tier-per-level rule)."""
+    return [
+        "setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
+        "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all",
+        "--bounding-set=-all", "--",
+    ]
+
+
+def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
+    """bubblewrap arguments for a cell process: private mount, pid, ipc, uts
+    and network namespaces.
+
+    * `--unshare-net` gives the cell its own loopback-only network stack
+      (new netns: `lo` up, no route to host loopback, siblings unreachable
+      even at identical ports). This is the tier-1 (same-UID) realisation of
+      the named netns `cell-<id>`; the tier-2 (service-account) principal
+      enters the root-created named netns via `nsenter` instead.
+    * `--unshare-user` is only used when unprivileged (no root to create a
+      mount namespace directly); the cell then runs as the controller UID.
+    * `--unshare-pid` hides the host process table and gives the cell a
+      reaping init.
+    * `--ro-bind / /` mounts the OS/toolchain read-only; `/home` and `/root`
+      are masked with empty tmpfs; `/tmp` is a private tmpfs; the cell root
+      is bound read-write at its own path.
+    """
+    cdir = str(_cell_dir(cell["id"]))
+    unprivileged = os.geteuid() != 0
+    # NOTE: no --die-with-parent: the supervisor must outlive the short-lived
+    # agentctl invocation that started it (it is stopped explicitly via its
+    # pidfile / `cell stop` / `cell destroy`).
+    args = ["--unshare-pid", "--unshare-ipc", "--unshare-uts",
+            "--unshare-net", "--new-session"]
+    if unprivileged:
+        args.insert(0, "--unshare-user")
+    args += ["--ro-bind", "/", "/"]
+    if Path("/nix").exists():
+        args += ["--ro-bind", "/nix", "/nix"]
+    for d in CELL_MASK_DIRS:
+        args += ["--tmpfs", d] if False else ["--tmpfs", d]
+    args += ["--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev"]
+    # The cell's controller scripts (supervisor, tools) live in the checkout,
+    # which may sit under a masked /home; expose it read-only.
+    ck = str(_checkout_root())
+    cur = ""
+    for part in [p for p in ck.split("/") if p][:-1]:
+        cur += "/" + part
+        args += ["--dir", cur]
+    args += ["--ro-bind", ck, ck]
+    # The cell root is bound rw at its own path. Its ancestors (cells/, the
+    # checkout, the user's home) may be masked above, so recreate the chain
+    # as empty dirs first (bwrap creates missing parents of a bind target).
+    parts = [p for p in cdir.split("/") if p]
+    cur = ""
+    for part in parts[:-1]:
+        cur += "/" + part
+        args += ["--dir", cur]
+    args += ["--bind", cdir, cdir]
+    return args
+
+
+def _wrap_cell_argv(cell: dict[str, Any], argv: list[str]) -> list[str]:
+    """Apply the isolation boundary to a cell process argv.
+
+    tier 1 (same-uid): bwrap unprivileged (user+mount+pid+net ns), runs as
+    the controller UID. tier 2 (service-account): bwrap as root sets up the
+    mount namespace, then setpriv drops to the cell UID/GID with all
+    capability sets cleared.
+    """
+    if not _isolation_active(cell):
+        return list(argv)
+    bwrap = shutil.which("bwrap") or "bwrap"
+    inner = list(argv)
+    if cell.get("tier") == "service-account":
+        inner = [*_setpriv_args(int(cell["uid"]), int(cell["gid"])), *inner]
+    return [bwrap, *_bwrap_isolation_args(cell), "--", *inner]
+
+
+def _isolation_active_ports(cell: dict[str, Any]) -> bool:
+    return _isolation_active(cell)
+
+
+def _isolation_active(cell: dict[str, Any]) -> bool:
+    """Whether cell processes get the namespace isolation (bwrap) layer."""
+    pol = (cell.get("network") or {}).get("policy", "loopback-only")
+    if pol == "none":
+        return False
+    return shutil.which("bwrap") is not None
+
+
+def _isolation_record(cell: dict[str, Any]) -> dict[str, Any]:
+    """What isolation is actually applied for this cell's processes."""
+    active = _isolation_active(cell)
+    tier = cell.get("tier", "same-uid")
+    rec: dict[str, Any] = {
+        "mount_ns": active, "pid_ns": active, "net_ns": active,
+        "loopback_only": active, "tmp_private": active,
+        "masked": list(CELL_MASK_DIRS) if active else [],
+        "ro_root": active,
+        "setpriv": tier == "service-account" and active,
+        "cgroup": bool((cell.get("cgroup") or {}).get("applied")),
+        "seccomp": False,   # no unshare/mount block yet; recorded honestly
+    }
+    if not active:
+        rec["caveat"] = ("isolation unavailable (bwrap missing or "
+                         "network.policy=none); cell runs unconfined")
+    return rec
+
+
+def _record_isolation(cell: dict[str, Any]) -> dict[str, Any]:
+    rec = _isolation_record(cell)
+    cell.setdefault("isolation", {}).update(rec)
+    return rec
+
+
+def _netns_is_loopback_only(netns_proc: Path) -> tuple[bool, str]:
+    """Verify a network namespace has only loopback and no route out.
+
+    Inspects `/proc/<pid>/net/dev` (interfaces) and `/proc/<pid>/net/route`
+    inside the namespace: anything other than `lo` or a default route means
+    the cell could reach host/sibling services → refuse (no silent shared-net
+    fallback, spec §4).
+    """
+    try:
+        devs = (netns_proc / "dev").read_text()
+        route = (netns_proc / "route").read_text()
+    except OSError as e:
+        return False, f"cannot read netns state: {e}"
+    ifaces = []
+    for line in devs.splitlines()[2:]:
+        name = line.split(":", 1)[0].strip()
+        if name:
+            ifaces.append(name)
+    extra = [i for i in ifaces if i != "lo"]
+    if extra:
+        return False, f"non-loopback interfaces present: {extra}"
+    for line in route.splitlines():
+        cols = line.split()
+        if cols and cols[0] != "Iface":
+            return False, f"route present: {line.strip()}"
+    return True, "loopback-only"
+
+
+def _supervisor_bin() -> str:
+    return str(Path(__file__).resolve().parent / "cell_supervisor.py")
+
+
+def _supervisor_argv(cell: dict[str, Any],
+                     services: list[tuple[str, list[str]]]) -> list[str]:
+    """argv that launches the cell supervisor (inside the sandbox) running
+    the given services as children of one process — so they share the cell's
+    single netns/mount ns/pid ns (spec §4/§5)."""
+    cdir = _cell_dir(cell["id"])
+    py = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
+    sup: list[str] = [py, _supervisor_bin(), "--run", str(cdir),
+                      "--log", str(cdir / "run" / "supervisor.log")]
+    for name, cmd in services:
+        sup += ["--service", name, "--", *cmd]
+    return _wrap_cell_argv(cell, sup)
+
+
+def _spawn_supervisor(cell: dict[str, Any],
+                      services: list[tuple[str, list[str]]],
+                      env: dict[str, str] | None = None) -> int:
+    """Start the cell supervisor detached; returns the sandbox pid."""
+    cdir = _cell_dir(cell["id"])
+    run = cdir / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    lf = open(run / "supervisor.out.log", "ab")
+    p = subprocess.Popen(_supervisor_argv(cell, services),
+                         stdout=lf, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, start_new_session=True,
+                         env=env)
+    # Host-side pid of the sandbox process (the supervisor inside has its
+    # own namespace-local pid in run/supervisor.inner.pid).
+    (run / "supervisor.pid").write_text(f"{p.pid}\n")
+    return p.pid
+
+
+def _supervisor_alive(cdir: Path) -> bool:
+    sup = cdir / "run" / "supervisor.pid"
+    if not sup.exists():
+        return False
+    try:
+        pid = int(sup.read_text().strip())
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _supervisor_ctl(cell: dict[str, Any], action: str, name: str,
+                    cmd: list[str] | None = None,
+                    timeout: float = 15.0) -> bool:
+    """Ask the running cell supervisor to add/stop a service (same netns)."""
+    cdir = _cell_dir(cell["id"])
+    ctl = cdir / "run" / "control"
+    (ctl / "add").mkdir(parents=True, exist_ok=True)
+    (ctl / "stop").mkdir(parents=True, exist_ok=True)
+    (ctl / "done").mkdir(parents=True, exist_ok=True)
+    fname = f"{action}-{name}-{secrets.token_hex(4)}.json"
+    req = ctl / action / fname
+    if action == "add":
+        req.write_text(json.dumps({"name": name, "cmd": cmd or []}))
+    else:
+        req.write_text(name)
+    done = ctl / "done" / fname
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if done.exists():
+            ok = done.read_text().strip() == "ok"
+            done.unlink(missing_ok=True)
+            return ok
+        time.sleep(0.05)
+    return False
+
+
 def _spawn_logged(argv: list[str], log_path: Path, pidfile: Path,
-                   env: dict[str, str] | None = None) -> int:
-    """Start a detached child, record its pid, return it."""
+                   env: dict[str, str] | None = None,
+                   cell: dict[str, Any] | None = None) -> int:
+    """Start a detached child, record its pid, return it.
+
+    With a cell, the child runs inside the cell's isolation boundary (mount,
+    pid and loopback-only network namespaces; tier-2 principals additionally
+    drop to the cell UID/GID via setpriv). The boundary is applied *before*
+    exec, so the service never runs outside its namespaces.
+    """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     lf = open(log_path, "ab")
-    p = subprocess.Popen(argv, stdout=lf, stderr=subprocess.STDOUT,
+    cmd = _wrap_cell_argv(cell, argv) if cell is not None else list(argv)
+    p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True,
                          env=env)
     pidfile.parent.mkdir(parents=True, exist_ok=True)
@@ -601,44 +874,123 @@ def _spawn_logged(argv: list[str], log_path: Path, pidfile: Path,
     return p.pid
 
 
-def _wait_port(port: int, secs: float = 10.0) -> bool:
+def _wait_port(port: int, secs: float = 10.0,
+               cell: dict[str, Any] | None = None) -> bool:
+    """Wait until a TCP port answers on the host loopback, or — when the
+    process runs inside the cell's private netns — inside that netns."""
     deadline = time.time() + secs
     while time.time() < deadline:
-        if _port_open(port):
+        if cell is not None and _isolation_active(cell):
+            if _cell_port_open(cell, port):
+                return True
+        elif _port_open(port):
             return True
         time.sleep(0.25)
     return False
 
 
+def _cell_exec_argv(cell: dict[str, Any], cmd: list[str]) -> list[str]:
+    """argv that runs `cmd` inside the cell's isolation boundary (one-shot).
+
+    For the isolated tier this is a *fresh* netns per invocation, so it can
+    only be used for namespace-local checks (filesystem masking, /proc,
+    capability drop) — not to reach services running in the cell's own netns.
+    """
+    return _wrap_cell_argv(cell, cmd)
+
+
+def _cell_service_probe(cell: dict[str, Any], script: str,
+                        timeout: float = 5.0) -> subprocess.CompletedProcess:
+    """Run a probe script inside the same netns as the cell's services.
+
+    The cell's services run under the supervisor in one sandbox. To probe a
+    port that only exists in that netns, the controller drops a probe request
+    into the cell's `run/probes/<id>/`; the supervisor executes it as a child
+    (same namespaces) and writes stdout/rc back.
+    """
+    cdir = _cell_dir(cell["id"])
+    run = cdir / "run"
+    probes = run / "probes"
+    probes.mkdir(parents=True, exist_ok=True)
+    req = probes / f"p-{os.getpid()}-{secrets.token_hex(3)}"
+    req.mkdir()
+    (req / "cmd").write_text(script)
+    out = req / "out"
+    rc = req / "rc"
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if rc.exists():
+            break
+        time.sleep(0.05)
+    try:
+        stdout = out.read_text() if out.exists() else ""
+        code = int(rc.read_text().strip()) if rc.exists() else 124
+    except Exception:
+        stdout, code = "", 124
+    finally:
+        shutil.rmtree(req, ignore_errors=True)
+    return subprocess.CompletedProcess([script], code, stdout, "")
+
+
+def _cell_port_open(cell: dict[str, Any], port: int,
+                    host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
+    """Probe a TCP port from inside the cell's netns (via its supervisor)."""
+    script = (f"import socket\ntry:\n socket.create_connection("
+              f"({host!r},{port}),{timeout}); print('open')\n"
+              f"except OSError: print('closed')")
+    r = _cell_service_probe(cell, script, timeout=timeout + 5)
+    return "open" in r.stdout
+
+
+def _cell_http_get(cell: dict[str, Any], port: int, path: str,
+                   timeout: float = 3.0) -> Any:
+    """GET a JSON endpoint from inside the cell's netns (via its supervisor)."""
+    script = (f"import urllib.request,sys\n"
+              f"with urllib.request.urlopen('http://127.0.0.1:{port}{path}',"
+              f"{timeout}) as r: sys.stdout.write(r.read().decode())")
+    r = _cell_service_probe(cell, script, timeout=timeout + 5)
+    if r.returncode != 0:
+        raise RuntimeError((r.stdout or "").strip()[-300:])
+    return json.loads(r.stdout)
+
+
+def _comms_ports(cell: dict[str, Any]) -> tuple[int, int]:
+    """(c2s_port, msgboard_port) for this cell.
+
+    Inside the cell's private netns every cell binds the same fixed loopback
+    ports (spec §5); without the netns (tier-1 fallback) the per-cell
+    port-base offsets are used.
+    """
+    iso = _isolation_active(cell)
+    if iso:
+        return 5222, 8080
+    return cell["ports"]["xmpp_c2s"], cell["ports"]["msgboard"]
+
+
 def comms_start(args) -> int:
-    cell = _read_cell(args.id)
-    cdir = _cell_dir(args.id)
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
     if cell["status"] not in ("created", "stopped", "active"):
         return _err(f"cell is {cell['status']}; cannot start comms",
                     "bad_state")
+    iso = _isolation_active(cell)
+    c2s, mport = _comms_ports(cell)
     started: dict[str, Any] = {}
+    services: list[tuple[str, list[str]]] = []
 
     # --- Prosody ---
-    cfg = _render_prosody_cfg(cell)
-    c2s = cell["ports"]["xmpp_c2s"]
-    if _port_open(c2s):
+    cfg = _render_prosody_cfg(cell, isolated=iso)
+    if not iso and _port_open(c2s):
         return _err(f"port {c2s} already in use; refusing (stale process?)",
                     "port_in_use")
-    pid = _spawn_logged([_prosody_bin(), "--config", str(cfg), "-F"],
-                        cdir / "comms" / "prosody" / "prosody.out.log",
-                        cdir / "comms" / "prosody" / "prosody.pid")
-    if not _wait_port(c2s, 15):
-        return _err(f"prosody (pid {pid}) did not open {c2s} in 15s; "
-                    f"see comms/prosody/prosody.out.log", "comms_failed")
-    started["prosody"] = {"pid": pid, "c2s_port": c2s,
-                          "domain": cell["xmpp"]["domain"]}
+    services.append(("prosody", [_prosody_bin(), "--config", str(cfg), "-F"]))
 
     # --- msgboard ---
-    mb = _msgboard_bin()
+    mb = _msgboard_bin(cell)
+    data = cdir / "comms" / "msgboard" / "board-data"
     if mb:
-        mport = cell["ports"]["msgboard"]
-        data = cdir / "comms" / "msgboard" / "board-data"
-        if _port_open(mport):
+        if not iso and _port_open(mport):
             return _err(f"port {mport} already in use", "port_in_use")
         if not (data / "board.db").exists():
             r = subprocess.run([mb, "init", "--data-dir", str(data)],
@@ -646,79 +998,123 @@ def comms_start(args) -> int:
             if r.returncode != 0:
                 return _err(f"msgboard init failed: {r.stderr.strip()}",
                             "comms_failed")
-        mpid = _spawn_logged([mb, "serve", "--data-dir", str(data),
-                              "--host", "127.0.0.1", "--port", str(mport)],
-                             cdir / "comms" / "msgboard" / "msgboard.log",
-                             cdir / "comms" / "msgboard" / "msgboard.pid")
-        if not _wait_port(mport, 15):
-            return _err(f"msgboard (pid {mpid}) did not open {mport}",
-                        "comms_failed")
-        started["msgboard"] = {"pid": mpid, "port": mport,
+        services.append(("msgboard", [mb, "serve", "--data-dir", str(data),
+                                      "--host", "127.0.0.1",
+                                      "--port", str(mport)]))
+
+    sup_pid = _spawn_supervisor(cell, services)
+    if not _wait_port(c2s, 20, cell=cell):
+        return _err(f"prosody did not open {c2s} in 20s (supervisor pid "
+                    f"{sup_pid}); see run/supervisor.log",
+                    "comms_failed")
+    started["prosody"] = {"c2s_port": c2s, "domain": cell["xmpp"]["domain"]}
+    if mb:
+        if not _wait_port(mport, 20, cell=cell):
+            return _err(f"msgboard did not open {mport} (supervisor pid "
+                        f"{sup_pid})", "comms_failed")
+        started["msgboard"] = {"port": mport,
                                "operator_token": str(data / "operator.token")}
     else:
         started["msgboard"] = {"skipped": "msgboard binary not found "
                                "(set AGENTCTL_MSGBOARD_BIN)"}
+    started["supervisor_pid"] = sup_pid
 
     cell["status"] = "active"
+    cell["lifecycle"] = cell.get("lifecycle", {})
     cell["lifecycle"]["last_activity"] = _now()
-    _write_cell(args.id, cell)
-    _audit(args.id, "comms.start", started)
-    print(json.dumps({"ok": True, "cell": args.id, "started": started},
+    _record_isolation(cell)
+    _write_cell(cid, cell)
+    _audit(cid, "comms.start", started)
+    print(json.dumps({"ok": True, "cell": cid, "started": started},
                      indent=2))
     return 0
 
 
-def comms_stop(args) -> int:
-    cell = _read_cell(args.id)
-    cdir = _cell_dir(args.id)
-    stopped = []
-    for name, pidfile in (
-            ("prosody", cdir / "comms" / "prosody" / "prosody.pid"),
-            ("msgboard", cdir / "comms" / "msgboard" / "msgboard.pid")):
-        if not pidfile.exists():
-            continue
+def _stop_pid(pid: int, sig: int = 15, secs: float = 5.0) -> bool:
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        return True
+    deadline = time.time() + secs
+    while time.time() < deadline:
         try:
-            pid = int(pidfile.read_text().strip())
-            os.kill(pid, 15)
-            for _ in range(40):
-                try:
-                    os.kill(pid, 0)
-                except OSError:
-                    break
-                time.sleep(0.25)
-            try:
-                os.kill(pid, 0)
-                os.kill(pid, 9)
-            except OSError:
-                pass
-            stopped.append({"name": name, "pid": pid})
+            os.kill(pid, 0)
+        except OSError:
+            return True
+        time.sleep(0.1)
+    try:
+        os.kill(pid, 9)
+    except OSError:
+        pass
+    return False
+
+
+def _stop_supervisor(cdir: Path) -> list[int]:
+    """Stop the cell's service supervisor (which stops its children)."""
+    stopped: list[int] = []
+    run = cdir / "run"
+    sup = run / "supervisor.pid"
+    if sup.exists():
+        try:
+            pid = int(sup.read_text().strip())
+            _stop_pid(pid, 15, 8.0)
+            stopped.append(pid)
         except Exception:
-            continue
-        finally:
+            pass
+        sup.unlink(missing_ok=True)
+    # Legacy direct pidfiles (pre-supervisor cells / tier-1 no-netns).
+    for pidfile in (
+            cdir / "comms" / "prosody" / "prosody.pid",
+            cdir / "comms" / "msgboard" / "msgboard.pid"):
+        if pidfile.exists():
+            try:
+                pid = int(pidfile.read_text().strip())
+                _stop_pid(pid, 15, 5.0)
+                stopped.append(pid)
+            except Exception:
+                pass
             pidfile.unlink(missing_ok=True)
+    return stopped
+
+
+def comms_stop(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
+    stopped = _stop_supervisor(cdir)
     if cell["status"] == "active":
         cell["status"] = "stopped"
-        _write_cell(args.id, cell)
-    _audit(args.id, "comms.stop", {"stopped": stopped})
-    print(json.dumps({"ok": True, "cell": args.id, "stopped": stopped},
+        _write_cell(cid, cell)
+    _audit(cid, "comms.stop", {"stopped": stopped})
+    print(json.dumps({"ok": True, "cell": cid, "stopped": stopped},
                      indent=2))
     return 0
 
 
 def comms_status(args) -> int:
-    cell = _read_cell(args.id)
-    out = {"cell": args.id,
-           "prosody": {"port": cell["ports"]["xmpp_c2s"],
-                       "open": _port_open(cell["ports"]["xmpp_c2s"])},
-           "msgboard": {"port": cell["ports"]["msgboard"],
-                        "open": _port_open(cell["ports"]["msgboard"])}}
-    if out["msgboard"]["open"]:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    iso = _isolation_active(cell)
+    c2s, mport = _comms_ports(cell)
+    if iso:
+        p_open = _cell_port_open(cell, c2s)
+        m_open = _cell_port_open(cell, mport)
+    else:
+        p_open, m_open = _port_open(c2s), _port_open(mport)
+    out = {"cell": cid, "isolated": iso,
+           "prosody": {"port": c2s, "open": p_open},
+           "msgboard": {"port": mport, "open": m_open}}
+    if m_open:
         try:
-            import urllib.request
-            with urllib.request.urlopen(
-                    f"http://127.0.0.1:{cell['ports']['msgboard']}/v1/health",
-                    timeout=3) as r:
-                out["msgboard"]["health"] = json.loads(r.read())
+            if iso:
+                out["msgboard"]["health"] = _cell_http_get(cell, mport,
+                                                           "/v1/health")
+            else:
+                import urllib.request
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{mport}/v1/health",
+                        timeout=3) as r:
+                    out["msgboard"]["health"] = json.loads(r.read())
         except Exception as e:
             out["msgboard"]["health_error"] = str(e)
     print(json.dumps(out, indent=2))
@@ -727,8 +1123,9 @@ def comms_status(args) -> int:
 
 def comms_register(args) -> int:
     """Provision an XMPP account via prosodyctl (controller-only path)."""
-    cell = _read_cell(args.id)
-    cdir = _cell_dir(args.id)
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
     cfg = cdir / "comms" / "prosody" / "prosody.cfg.lua"
     if not cfg.exists():
         return _err("comms not rendered yet; run cell comms start first",
@@ -757,7 +1154,7 @@ def comms_register(args) -> int:
                    "password": password}
     acct_file.write_text(json.dumps(accts, indent=2))
     os.chmod(acct_file, 0o600)
-    _audit(args.id, "comms.account.create",
+    _audit(cid, "comms.account.create",
            {"jid": accts[name]["jid"],
             "password_sha256": hashlib.sha256(password.encode()).hexdigest()})
     print(json.dumps({"ok": True, "jid": accts[name]["jid"]}))
@@ -797,9 +1194,10 @@ def _read_credential(key: str) -> str | None:
 
 def dsh_init(args) -> int:
     """Materialize the cell DSH profile, skills, and fleet roles."""
-    cell = _read_cell(args.id)
-    cdir = _cell_dir(args.id)
-    repo = G["ROOT"]
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
+    repo = _checkout_root()
     domain = cell["xmpp"]["domain"]
 
     prof_tpl = repo / "dsh" / "cell-profile"
@@ -812,7 +1210,7 @@ def dsh_init(args) -> int:
     (prof_dir / "package.json").write_text(pkg)
 
     patch = ((prof_tpl / "cordis.patch.yml").read_text()
-             .replace("{{CELL_ID}}", args.id)
+             .replace("{{CELL_ID}}", cid)
              .replace("{{DOMAIN}}", domain)
              .replace("{{MUC_DOMAIN}}", cell["xmpp"]["muc_domain"])
              .replace("{{XMPP_PORT}}", str(cell["ports"]["xmpp_c2s"]))
@@ -851,8 +1249,8 @@ def dsh_init(args) -> int:
         os.symlink(wake_link, link)
 
     cell["dsh"]["profile_digest"] = digest
-    _write_cell(args.id, cell)
-    _audit(args.id, "dsh.profile.init", {"profile": cell["dsh"]["profile"],
+    _write_cell(cid, cell)
+    _audit(cid, "dsh.profile.init", {"profile": cell["dsh"]["profile"],
                                          "digest": digest})
     out = {"ok": True, "profile_dir": str(prof_dir), "digest": digest}
     if getattr(args, "install", False):
@@ -875,19 +1273,23 @@ def dsh_init(args) -> int:
 
 def _cell_env(cell: dict[str, Any]) -> dict[str, str]:
     cdir = _cell_dir(cell["id"])
+    c2s, mport = _comms_ports(cell)
+    dsh_web = (PORT_DSH_WEB + 3080) if _isolation_active_ports(cell) else \
+        cell["ports"]["dsh_web"]
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(cdir / "workspace"),
         "DSH_HOME": str(cdir / "dsh-home"),
         "DSH_PROFILE": cell["dsh"]["profile"],
         "AGENT_XMPP_HOST": "127.0.0.1",
-        "AGENT_XMPP_PORT": str(cell["ports"]["xmpp_c2s"]),
+        "AGENT_XMPP_PORT": str(c2s),
         "AGENT_XMPP_DOMAIN": cell["xmpp"]["domain"],
         "AGENT_XMPP_MUC_DOMAIN": cell["xmpp"]["muc_domain"],
         "AGENT_XMPP_CONFIG_DIR": str(cdir / "agent-xmpp"),
         "AGENT_XMPP_NAME": "cell-lead",
         "CELL_ID": cell["id"],
-        "CELL_MSGBOARD_URL": f"http://127.0.0.1:{cell['ports']['msgboard']}",
+        "CELL_MSGBOARD_URL": f"http://127.0.0.1:{mport}",
+        "CELL_DSH_WEB_URL": f"http://127.0.0.1:{dsh_web}",
     }
     key = _read_credential("TRYMORSE_API_KEY")
     if key:
@@ -896,54 +1298,66 @@ def _cell_env(cell: dict[str, Any]) -> dict[str, str]:
 
 
 def dsh_start(args) -> int:
-    cell = _read_cell(args.id)
-    cdir = _cell_dir(args.id)
-    port = cell["ports"]["dsh_web"]
-    if _port_open(port):
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
+    iso = _isolation_active(cell)
+    port = (PORT_DSH_WEB + 3080) if iso else cell["ports"]["dsh_web"]
+    if not iso and _port_open(port):
         return _err(f"port {port} already in use", "port_in_use")
     run = cdir / "run"
     run.mkdir(exist_ok=True)
-    pid = _spawn_logged(
-        [_dsh_bin(), "--profile", cell["dsh"]["profile"],
-         "--port", str(port), "--no-open"],
-        cdir / "run" / "dsh.log", run / "dsh.pid",
-        env=_cell_env(cell))
-    if not _wait_port(port, 30):
+    cmd = [_dsh_bin(), "--profile", cell["dsh"]["profile"],
+           "--port", str(port), "--no-open"]
+    env = _cell_env(cell)
+    if iso and _supervisor_alive(cdir):
+        # Join the comms sandbox (same netns) by asking the supervisor.
+        if not _supervisor_ctl(cell, "add", "dsh", cmd):
+            return _err("supervisor refused dsh service", "dsh_boot_failed")
+        pid = None
+        dpid = run / "dsh.pid"
+        if dpid.exists():
+            try:
+                pid = int(dpid.read_text().strip())
+            except Exception:
+                pid = None
+    else:
+        pid = _spawn_logged(cmd, cdir / "run" / "dsh.log", run / "dsh.pid",
+                            env=env, cell=cell)
+    if not _wait_port(port, 30, cell=cell):
         return _err(f"dsh (pid {pid}) did not open {port} in 30s; "
                     f"see run/dsh.log", "dsh_boot_failed")
     cell["dsh"]["pid"] = pid
-    _write_cell(args.id, cell)
-    _audit(args.id, "dsh.start", {"pid": pid, "port": port})
+    _write_cell(cid, cell)
+    _audit(cid, "dsh.start", {"pid": pid, "port": port})
     print(json.dumps({"ok": True, "pid": pid, "port": port}))
     return 0
 
 
 def dsh_stop(args) -> int:
-    cell = _read_cell(args.id)
-    pidfile = _cell_dir(args.id) / "run" / "dsh.pid"
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    cdir = _cell_dir(cid)
+    pidfile = cdir / "run" / "dsh.pid"
     stopped = None
     if pidfile.exists():
         try:
-            pid = int(pidfile.read_text().strip())
-            os.kill(pid, 15)
-            for _ in range(40):
-                try:
-                    os.kill(pid, 0)
-                except OSError:
-                    break
-                time.sleep(0.25)
-            stopped = pid
+            stopped = int(pidfile.read_text().strip())
         except Exception:
-            pass
-        finally:
-            pidfile.unlink(missing_ok=True)
-    _audit(args.id, "dsh.stop", {"pid": stopped})
+            stopped = None
+    if _supervisor_alive(cdir):
+        _supervisor_ctl(cell, "stop", "dsh")
+    elif stopped is not None:
+        _stop_pid(stopped, 15, 10.0)
+    pidfile.unlink(missing_ok=True)
+    _audit(cid, "dsh.stop", {"pid": stopped})
     print(json.dumps({"ok": True, "stopped": stopped}))
     return 0
 
 
 def cell_bootstrap(args) -> int:
     """Fixed order (spec/cell.md §6): comms -> profile -> engine -> seed."""
+    cid = _cid(args)
     steps = getattr(args, "only", None)
     only = set(steps.split(",")) if steps else None
 
@@ -953,45 +1367,45 @@ def cell_bootstrap(args) -> int:
     if want("comms"):
         rc = comms_start(args)
         if rc != 0:
-            _audit(args.id, "cell.bootstrap_failed", {"step": "comms"})
+            _audit(cid, "cell.bootstrap_failed", {"step": "comms"})
             return rc
     if want("dsh"):
         rc = dsh_init(args)
         if rc != 0:
-            _audit(args.id, "cell.bootstrap_failed", {"step": "dsh"})
+            _audit(cid, "cell.bootstrap_failed", {"step": "dsh"})
             return rc
         rc = dsh_start(args)
         if rc != 0:
-            _audit(args.id, "cell.bootstrap_failed", {"step": "dsh"})
+            _audit(cid, "cell.bootstrap_failed", {"step": "dsh"})
             return rc
     if want("seed"):
         # Post the seed task to the cell's #tasks channel; the xmpp-wake
         # plugin (createTask: true) turns it into the root agent's first
         # task. The root agent must post cell.online within 60 s.
-        cell = _read_cell(args.id)
-        cdir = _cell_dir(args.id)
+        cell = _read_cell(cid)
+        cdir = _cell_dir(cid)
         env = dict(os.environ,
                    AGENT_XMPP_HOST="127.0.0.1",
                    AGENT_XMPP_PORT=str(cell["ports"]["xmpp_c2s"]),
                    AGENT_XMPP_DOMAIN=cell["xmpp"]["domain"],
                    AGENT_XMPP_CONFIG_DIR=str(cdir / "agent-xmpp"),
                    AGENT_XMPP_NAME="cell-controller")
-        seed = (f"cell {args.id} bootstrap: read your cell-lead role in "
+        seed = (f"cell {cid} bootstrap: read your cell-lead role in "
                 f".dsh/agents/roles/, then post cell.online to the msgboard")
         r = subprocess.run(["agent-xmpp", "--as", "cell-controller",
                             "send", "tasks", seed],
                            capture_output=True, text=True, env=env, timeout=60)
         if r.returncode != 0:
-            _audit(args.id, "cell.bootstrap_failed",
+            _audit(cid, "cell.bootstrap_failed",
                    {"step": "seed", "error": (r.stderr or r.stdout)[-300:]})
             return _err(f"seed post failed: {(r.stderr or r.stdout)[-300:]}",
                         "bootstrap_failed")
-        _audit(args.id, "cell.bootstrap_ok", {"seed": "posted to #tasks"})
-    cell = _read_cell(args.id)
+        _audit(cid, "cell.bootstrap_ok", {"seed": "posted to #tasks"})
+    cell = _read_cell(cid)
     cell["status"] = "active"
     cell["lifecycle"]["last_activity"] = _now()
-    _write_cell(args.id, cell)
-    print(json.dumps({"ok": True, "cell": args.id, "status": "active"}))
+    _write_cell(cid, cell)
+    print(json.dumps({"ok": True, "cell": cid, "status": "active"}))
     return 0
 
 
