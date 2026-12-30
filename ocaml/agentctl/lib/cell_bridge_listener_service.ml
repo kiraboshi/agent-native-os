@@ -19,10 +19,14 @@ let run ~root ~socket ~timeout ~once ?(drain=false) ?(gap_timeout=0.0) ?cell ?ke
            let sep = String.index_opt body '.' in
            let payload_opt = match sep with Some i -> let mac = String.sub body 0 i in let payload = String.sub body (i+1) (n-i-1) in if Cell_bridge_service.verify_envelope ~key:k ~body:payload ~mac then Some payload else None | None -> None in
            (match payload_opt with
-            | None -> loop ()
+            | None ->
+                (match cell with Some cid -> ignore (Audit_store.append_cell root cid ~action:"cell.report_bad_sig" ~detail:(`Assoc [ ("seq", `Int 0) ])) | None -> ());
+                loop ()
             | Some payload ->
                 let seq = match Yojson.Safe.from_string payload with `Assoc f -> Json_util.int_default "seq" (`Assoc f) 0 | _ -> 0 in
-                if Cell_bridge_sequence_service.update ~state:sequences ~cell:(Option.value ~default:"default" cell) ~seq then incr received)
+                if Cell_bridge_sequence_service.update ~state:sequences ~cell:(Option.value ~default:"default" cell) ~seq then (
+                  (match cell with Some cid -> ignore (Audit_store.append_cell root cid ~action:"cell.report" ~detail:(`Assoc [ ("seq", `Int seq) ])) | None -> ());
+                  incr received))
        | None -> incr received);
       let health = match cell with
         | Some cid -> Cell_bridge_health_service.update ~path:(Cell_bridge_service.health_path root) ~cell:cid ~now:(Unix.gettimeofday ()) ~gap_timeout
