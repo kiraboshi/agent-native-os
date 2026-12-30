@@ -742,3 +742,8 @@
  (name test_cua_contract)
  (modules test_cua_contract)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_cell_status_health)
+ (modules test_cell_status_health)
+ (libraries agentctl_core yojson unix str))

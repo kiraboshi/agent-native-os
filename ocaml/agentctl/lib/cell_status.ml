@@ -26,7 +26,15 @@ let mirror_lag ~cell_dir =
 let health ~cell_dir ~cgroup_path =
   let lag = mirror_lag ~cell_dir in
   let cg_available = match cgroup_path with Some p -> Sys.file_exists p && Sys.is_directory p | None -> false in
-  { Cell_state.memory_pressure_avg10 = 0.0; oom_kill = 0; mirror_lag = lag; cgroup_available = cg_available; shared_budget = None }
+  let pressure, oom_kill =
+    match cgroup_path with
+    | Some p when cg_available ->
+        let read name = match State_store.read_file (Filename.concat p name) with Some t -> t | None -> "" in
+        (Cell_health_parse.parse_memory_pressure (read "memory.pressure"),
+         Cell_health_parse.parse_oom_kill (read "memory.events"))
+    | _ -> (0.0, 0)
+  in
+  { Cell_state.memory_pressure_avg10 = pressure; oom_kill; mirror_lag = lag; cgroup_available = cg_available; shared_budget = None }
 
 let status_view ~root ~cell_id =
   match State_store.read_cell root cell_id with
