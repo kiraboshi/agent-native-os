@@ -40,4 +40,7 @@ let append_cell root cell_id ~action ~detail =
         ("detail", detail);
       ]
   in
-  append (State_store.cell_audit_path root cell_id) rec_
+  let appended = append (State_store.cell_audit_path root cell_id) rec_ in
+  let runtime = Filename.concat root "runtime" in
+  ignore (Mirror_store.append_mirror_record ~runtime ~cid:cell_id ~cell_rec:appended);
+  appended
