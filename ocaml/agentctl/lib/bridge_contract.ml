@@ -49,6 +49,35 @@ let status_response ~data ~now ~gap_timeout =
              | None -> ("gap_timeout", `Float gap_timeout) :: fields))
   | _ -> `Assoc [ ("cells", `Assoc cells); ("gap_timeout", `Float gap_timeout) ]
 let no_data_response = `Assoc [ ("cells", `Assoc []); ("note", `String "no bridge listener data") ]
+let write_health ~runtime ~now ~gap_timeout ~last_hb =
+  let path = health_path runtime in
+  let payload = health_update ~now ~gap_timeout ~last_hb in
+  State_store.rec_mkdir (Filename.dirname path);
+  let tmp = path ^ ".tmp" in
+  let text = Yojson.Safe.pretty_to_string payload ^ "\n" in
+  let oc = open_out_gen [ Open_creat; Open_trunc; Open_wronly; Open_binary ] 0o600 tmp in
+  output_string oc text;
+  close_out oc;
+  Unix.rename tmp path;
+  payload
+
+let status_from_file ~runtime ~now =
+  let path = health_path runtime in
+  if not (Sys.file_exists path) then no_data_response
+  else
+    let data =
+      match State_store.read_json path with
+      | Ok j -> j
+      | Error _ -> `Assoc [ ("cells", `Assoc []) ]
+    in
+    let gap_timeout =
+      match Json_util.member "gap_timeout" data with
+      | Some (`Float x) -> x
+      | Some (`Int x) -> float_of_int x
+      | _ -> 0.0
+    in
+    status_response ~data ~now ~gap_timeout
+
 let listen_response ~received = `Assoc [ ("ok", `Bool true); ("received", `Int received) ]
 let heartbeat_kind = "bridge.heartbeat"
 let report_action = "cell.report"
