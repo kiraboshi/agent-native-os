@@ -87,7 +87,11 @@ let run ~root ~sid =
          State_store.rec_mkdir profile;
          let chrome_cmd = [ chrome; "--no-sandbox"; "--disable-dev-shm-usage"; "--disable-gpu"; "--force-renderer-accessibility"; "--password-store=basic"; "--no-first-run"; "--no-default-browser-check"; "--user-data-dir=" ^ profile; Printf.sprintf "--remote-debugging-port=%d" cdp; "--remote-debugging-address=127.0.0.1"; Printf.sprintf "http://127.0.0.1:%d/index.html" http ] in
          let data = if pid_alive_name data "chrome" then data else update_pid runtime sid data "chrome" (spawn ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp)) in
-         let cua = Session_cua_service.run ~root ~sid in
+         let cua_ready = pid_alive_name data "cua" && (Json_util.string_default "cua_mode" data "standard" <> "bounded" || pid_alive_name data "cua_browser") in
+         let cua =
+           if cua_ready then Json_util.with_ok true (`Assoc [ ("already_running", `Bool true); ("cua_mode", `String (Json_util.string_default "cua_mode" data "standard")) ])
+           else Session_cua_service.run ~root ~sid
+         in
          if not (Json_util.bool_default "ok" cua false) && Json_util.bool_default "fail_closed" data false then failwith (Json_util.string_default "error" cua "CUA startup failed");
          let data = match State_store.read_session runtime sid with Ok (_, d) -> d | Error _ -> data in
          let data = match data with `Assoc f -> `Assoc (("status", `String "running") :: List.remove_assoc "status" f) | _ -> data in
