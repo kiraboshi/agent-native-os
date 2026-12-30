@@ -252,15 +252,18 @@ module For (S : Store_sig.S) = struct
     in
     loop projects
 
-  let changed (prev : Store_sig.memory_file option) (engine : H.engine) (fv : string) (src : H.source) =
+  let changed ?(central = false) (prev : Store_sig.memory_file option) (engine : H.engine) (fv : string) (src : H.source) =
     match prev with
     | None -> true
     | Some m ->
-        not
-          (m.Store_sig.engine = H.engine_to_string engine
-          && m.Store_sig.format_version = fv
-          && m.Store_sig.mtime_ms = src.H.mtime_ms
-          && m.Store_sig.size_bytes = src.H.size_bytes)
+        (* A file recorded "unmapped" had no base to go to; once a central
+           sessions base exists it must be re-parsed and indexed. *)
+        (central && m.Store_sig.status = "unmapped")
+        || not
+             (m.Store_sig.engine = H.engine_to_string engine
+             && m.Store_sig.format_version = fv
+             && m.Store_sig.mtime_ms = src.H.mtime_ms
+             && m.Store_sig.size_bytes = src.H.size_bytes)
 
   let file_row ~engine ~fv (src : H.source) ~status ~thread_id ~base_id ~turns =
     {
@@ -316,7 +319,7 @@ module For (S : Store_sig.S) = struct
                     match S.get_memory_file store ~path:src.H.key with
                     | Error e -> fail e
                     | Ok prev ->
-                        if changed prev engine fv src then (
+                        if changed ~central:(central <> None) prev engine fv src then (
                           incr changed_n;
                           if !parsed_n >= max 1 cfg.max_files then incr remaining_n
                           else (
