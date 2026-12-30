@@ -20,7 +20,7 @@ let action_name = function
   | Doctor -> "doctor"
 
 let requires_cell_id = function
-  | Status | Show | Start | Stop | Destroy | Bootstrap | Provision | Quota_show | Dsh_session | Prompt | Exec -> true
+  | Status | Show | Start | Stop | Destroy | Bootstrap | Provision | Quota_show | Dsh_session -> true
   | _ -> false
 
 let validate ~action ~cell_id ~text ~command ~confirm ~yes =
