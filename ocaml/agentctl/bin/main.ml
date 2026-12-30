@@ -453,5 +453,31 @@ let identity_t = Term.(const identity_cmd $ root_arg_cell $ session_opt_arg)
 let doctor_cmd_v = Cmd.v (Cmd.info "doctor" ~doc:"Run top-level agentctl doctor checks.") doctor_t
 let identity_cmd_v = Cmd.v (Cmd.info "identity" ~doc:"Show resolved controller identity.") identity_t
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd ]
+
+let approve_request root action detail ttl agent session =
+  let r = Approval_cli_service.request ~root ~action ~detail ~ttl ~agent ~session in
+  print_json r;
+  if Json_util.bool_default "ok" r false then 0 else 1
+let approve_list root =
+  let r = Approval_cli_service.list ~root in
+  print_json r;
+  if Json_util.bool_default "ok" r false then 0 else 1
+let approve_answer root nonce yes =
+  let r = Approval_cli_service.answer ~root ~nonce ~yes in
+  print_json r;
+  if Json_util.bool_default "ok" r false then 0 else 1
+
+let approve_action_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"ACTION")
+let approve_detail_arg = Arg.(value & opt string "" & info [ "detail" ] ~docv:"DETAIL")
+let approve_ttl_arg = Arg.(value & opt int 600 & info [ "ttl" ] ~docv:"SECONDS")
+let approve_agent_arg = Arg.(value & opt string "agent" & info [ "agent" ] ~docv:"NAME")
+let approve_session_arg = Arg.(value & opt (some string) None & info [ "session" ] ~docv:"SESSION")
+let approve_nonce_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"NONCE")
+let approve_yes_arg = Arg.(value & flag & info [ "yes" ] ~doc:"Approve instead of deny")
+let approve_request_t = Term.(const approve_request $ root_arg_cell $ approve_action_arg $ approve_detail_arg $ approve_ttl_arg $ approve_agent_arg $ approve_session_arg)
+let approve_list_t = Term.(const approve_list $ root_arg_cell)
+let approve_answer_t = Term.(const approve_answer $ root_arg_cell $ approve_nonce_arg $ approve_yes_arg)
+let approve_cmd_v = Cmd.group (Cmd.info "approve" ~version ~doc:"Approval broker commands.") [ Cmd.v (Cmd.info "request" ~doc:"Request approval.") approve_request_t; Cmd.v (Cmd.info "list" ~doc:"List pending approvals.") approve_list_t; Cmd.v (Cmd.info "answer" ~doc:"Answer an approval request.") approve_answer_t ]
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v ]
 let () = exit (Cmd.eval' main_cmd)
