@@ -515,5 +515,14 @@ let service_account_arg = Arg.(required & pos 0 (some string) None & info [] ~do
 let service_account_check_t = Term.(const service_account_check $ service_account_arg)
 let service_account_check_cmd = Cmd.v (Cmd.info "service-account-check" ~doc:"Check a service account.") service_account_check_t
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd ]
+
+let session_exec root sid cmd timeout =
+  match Session_exec_service.run ~root ~sid ~cmd ~timeout with
+  | Ok j -> print_json j; if Json_util.bool_default "ok" j false then 0 else 1
+  | Error e -> fail "session_error" e
+let session_exec_timeout_arg = Arg.(value & opt float 60.0 & info [ "timeout" ] ~docv:"SECONDS")
+let session_exec_t = Term.(const session_exec $ root_arg_cell $ session_id_arg $ exec_cmd_arg $ session_exec_timeout_arg)
+let session_exec_cmd = Cmd.v (Cmd.info "exec" ~doc:"Run a command in a session.") session_exec_t
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd ]
 let () = exit (Cmd.eval' main_cmd)
