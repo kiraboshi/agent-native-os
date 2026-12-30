@@ -524,5 +524,21 @@ let session_exec_timeout_arg = Arg.(value & opt float 60.0 & info [ "timeout" ] 
 let session_exec_t = Term.(const session_exec $ root_arg_cell $ session_id_arg $ exec_cmd_arg $ session_exec_timeout_arg)
 let session_exec_cmd = Cmd.v (Cmd.info "exec" ~doc:"Run a command in a session.") session_exec_t
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd ]
+
+let audit_verify root session all central =
+  let r = Audit_cli_service.verify ~root ~session ~all ~central in
+  print_json r; if Json_util.bool_default "ok" r false then 0 else 1
+let audit_tail root session central agent n =
+  let r = Audit_cli_service.tail ~root ~session ~central ~agent ~n in
+  print_json r; 0
+let audit_session_arg = Arg.(value & opt (some string) None & info [ "session" ] ~docv:"SESSION")
+let audit_all_arg = Arg.(value & flag & info [ "all" ] ~doc:"Verify all sessions")
+let audit_central_arg = Arg.(value & flag & info [ "central" ] ~doc:"Use host audit")
+let audit_agent_arg = Arg.(value & opt (some string) None & info [ "agent" ] ~docv:"ACTOR")
+let audit_n_arg = Arg.(value & opt int 20 & info [ "n" ] ~docv:"N")
+let audit_verify_t = Term.(const audit_verify $ root_arg_cell $ audit_session_arg $ audit_all_arg $ audit_central_arg)
+let audit_tail_t = Term.(const audit_tail $ root_arg_cell $ audit_session_arg $ audit_central_arg $ audit_agent_arg $ audit_n_arg)
+let audit_cmd = Cmd.group (Cmd.info "audit" ~version ~doc:"Verify or tail audit logs.") [ Cmd.v (Cmd.info "verify" ~doc:"Verify audit chains.") audit_verify_t; Cmd.v (Cmd.info "tail" ~doc:"Tail audit records.") audit_tail_t ]
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd ]
 let () = exit (Cmd.eval' main_cmd)

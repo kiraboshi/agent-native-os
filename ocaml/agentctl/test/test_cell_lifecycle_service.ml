@@ -21,8 +21,19 @@ let test_start_stop () =
   with_root (fun root ->
       let bindir = Filename.concat root "bin" in
       Unix.mkdir bindir 0o700;
-      ignore (write_fake_tool bindir "prosody" "exec python3 -m http.server 19300\n");
-      ignore (write_fake_tool bindir "dsh" "exec python3 -m http.server 19301\n");
+      let free_port () =
+        let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+        Unix.setsockopt fd Unix.SO_REUSEADDR true;
+        Unix.bind fd (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+        let p = match Unix.getsockname fd with Unix.ADDR_INET (_, p) -> p | _ -> 19300 in
+        Unix.close fd; p
+      in
+      let p_c2s = free_port () in
+      let p_dsh = free_port () in
+      let p_board = free_port () in
+      let p_quota = free_port () in
+      ignore (write_fake_tool bindir "prosody" (Printf.sprintf "exec python3 -m http.server %d\n" p_c2s));
+      ignore (write_fake_tool bindir "dsh" (Printf.sprintf "exec python3 -m http.server %d\n" p_dsh));
       let old_path = Sys.getenv_opt "PATH" in
       Unix.putenv "PATH" (bindir ^ ":" ^ (match old_path with Some p -> p | None -> "/usr/bin:/bin"));
       let spec = Spec.parse Spec.default_toml in
@@ -33,10 +44,10 @@ let test_start_stop () =
           let cell = match Json_util.member "ports" cell with _ -> cell in
           let ports = match Json_util.member "ports" cell with Some (`Assoc f) -> f | _ -> [] in
           let set_port name v xs = List.map (fun (k, x) -> if k = name then (k, `Int v) else (k, x)) xs in
-          let ports = set_port "xmpp_c2s" 19300 ports in
-          let ports = set_port "msgboard" 19302 ports in
-          let ports = set_port "dsh_web" 19301 ports in
-          let ports = set_port "quota" 19303 ports in
+          let ports = set_port "xmpp_c2s" p_c2s ports in
+          let ports = set_port "msgboard" p_board ports in
+          let ports = set_port "dsh_web" p_dsh ports in
+          let ports = set_port "quota" p_quota ports in
           let cell = match cell with `Assoc f -> `Assoc (("ports", `Assoc ports) :: List.remove_assoc "ports" f) | _ -> cell in
           State_store.write_cell root cid cell;
           let j = Cell_lifecycle_service.start ~root ~cell_id:cid in
