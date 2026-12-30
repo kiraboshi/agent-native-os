@@ -306,12 +306,24 @@ Closed in this cycle:
   the Prosody binary is on PATH and the shared data dir is writable,
   reporting what is missing (the operator-provisioned part).
 
+Closed in this cycle:
+
+- **Shared-vhost per-VirtualHost budget enforcement** — each shared-vhost
+  cell has `xmpp.shared_accounts_max` / `xmpp.shared_bytes_max` (spec
+  `[xmpp]`, defaults 50 accounts / 100 MiB). `_shared_vhost_budget_check`
+  compares the cell's shared data-dir accounting (sqlite `users` count +
+  bytes) against the budget; `cell comms start` refuses with
+  `budget_exceeded` (audited as `budget_exceeded{scope=shared-vhost}`) when
+  over; `cell status`/`fleet status` mark the cell `DEGRADED` and expose
+  `health.shared_budget`; `cell comms shared-vhost status` lists per-cell
+  `budgets`.
+
 Still open (tracked here):
 
-- The host-level shared Prosody daemon itself is still started by the
-  controller command; the VM base snapshot has no Prosody installed (the
-  operator installs it), so end-to-end shared-vhost XMPP is not exercised in
-  the automated tests.
-- Shared-vhost accounting is observational (recorded, not enforced as a hard
-  per-cell cap); the spec's "documented degrade" has no per-VirtualHost
-  budget enforcement yet.
+- The shared-vhost budget is enforced at `comms start` and reported in
+  status; there is no hard in-daemon quota (Prosody itself does not enforce
+  per-VirtualHost account/byte limits) — the controller refuses new starts
+  and flags DEGRADED instead.
+- The host-level shared Prosody daemon is still operator-provisioned (the VM
+  base snapshot has no Prosody), so end-to-end shared-vhost XMPP is not
+  exercised in the automated tests.
