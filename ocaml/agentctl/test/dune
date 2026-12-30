@@ -617,3 +617,8 @@
  (name test_profile_rewrite_contract)
  (modules test_profile_rewrite_contract)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_cell_start_stop_contract)
+ (modules test_cell_start_stop_contract)
+ (libraries agentctl_core yojson unix))
