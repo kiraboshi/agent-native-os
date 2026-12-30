@@ -139,6 +139,28 @@ let cell_stop root cid =
 let cell_start_t = Term.(const cell_start $ root_arg_cell $ cell_id_arg)
 let cell_stop_t = Term.(const cell_stop $ root_arg_cell $ cell_id_arg)
 
+let dsh_session root cid =
+  let j = Dsh_service.session ~root ~cell_id:cid in
+  print_json j;
+  if Json_util.bool_default "ok" j false then 0 else 1
+
+let dsh_prompt root cid text session mode =
+  let j = Dsh_service.prompt ~root ~cell_id:cid ~text ~mode ~session_id:session in
+  print_json j;
+  if Json_util.bool_default "ok" j false then 0 else 1
+
+let dsh_text_arg = Arg.(value & opt string "" & info [ "text" ] ~docv:"TEXT")
+let dsh_session_opt_arg = Arg.(value & opt (some string) None & info [ "session" ] ~docv:"SESSION_ID")
+let dsh_mode_arg = Arg.(value & opt string "queue" & info [ "mode" ] ~docv:"MODE")
+let cell_dsh_session_t = Term.(const dsh_session $ root_arg_cell $ cell_id_arg)
+let cell_dsh_prompt_t = Term.(const dsh_prompt $ root_arg_cell $ cell_id_arg $ dsh_text_arg $ dsh_session_opt_arg $ dsh_mode_arg)
+
+let cell_dsh_cmd =
+  let info = Cmd.info "dsh" ~doc:"Run cell DSH operations." in
+  Cmd.group info
+    [ Cmd.v (Cmd.info "session" ~doc:"Create or reuse the cell root DSH session.") cell_dsh_session_t;
+      Cmd.v (Cmd.info "prompt" ~doc:"Send a prompt to the cell root DSH session.") cell_dsh_prompt_t ]
+
 let cell_list_t = Term.(const cell_list $ root_arg_cell)
 let cell_show_t = Term.(const cell_show $ root_arg_cell $ cell_id_arg)
 let cell_audit_t = Term.(const cell_audit $ root_arg_cell $ cell_id_arg)
@@ -167,7 +189,8 @@ let cell_cmd =
       Cmd.v (Cmd.info "stop" ~doc:"Stop cell services.") cell_stop_t;
       Cmd.v (Cmd.info "status" ~doc:"Show state-derived cell status.") cell_status_t;
       Cmd.v (Cmd.info "gc" ~doc:"Find expired cells.") cell_gc_t;
-      Cmd.v (Cmd.info "destroy" ~doc:"Destroy a cell state root.") cell_destroy_t ]
+      Cmd.v (Cmd.info "destroy" ~doc:"Destroy a cell state root.") cell_destroy_t;
+      cell_dsh_cmd ]
 
 
 let host_list root = print_json (Host_commands.host_list ~root); 0
