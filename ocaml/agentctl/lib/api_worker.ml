@@ -120,8 +120,14 @@ let handle_line ~root line =
   | exception Yojson.Json_error e -> Api.response None (Json_util.error "api_worker_error" e)
   | `Assoc _ as j ->
       (match Json_util.member "params" j with
-      | Some (`Int _ | `Float _ | `Bool _ | `String _ | `List _) ->
+      | Some (`Int _) | Some (`Float _) | Some (`Bool true) ->
           Api.response (request_id j) (Json_util.error "api_worker_error" "'int' object is not iterable")
+      | Some (`String s) when s <> "" ->
+          Api.response (request_id j)
+            (Json_util.error "api_worker_error"
+               "dictionary update sequence element #0 has length 1; 2 is required")
+      | Some (`List (_ :: _)) ->
+          Api.response (request_id j) (Json_util.error "api_worker_error" "value is not a mapping")
       | _ ->
           let r = Api.request_of_json j in
           Api.response (request_id j) (execute ~root r))
