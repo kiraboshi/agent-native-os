@@ -27,6 +27,15 @@ let test_evidence () =
   check (Json_util.int_default "bytes" a 0 = 1) "bytes";
   check (String.length (Json_util.string_default "sha256" a "") = 64) "sha";
   check (Sys.file_exists (Filename.concat out "audit/dsh/a.jsonl")) "copied";
-  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote root)))
+  let root2 = Filename.temp_file "agentctl-evidence2-" "" in
+  Sys.remove root2; Unix.mkdir root2 0o700;
+  let cdir2 = Filename.concat root2 "cells/c-1" in
+  State_store.rec_mkdir (Filename.concat cdir2 "audit/dsh");
+  write (Filename.concat cdir2 "audit/dsh/a.jsonl");
+  let _, path, arts2 = Evidence_collect_contract.collect_report ~root:root2 ~cell_id:"c-1" ~report_id:"r-1" ~ts:"now" ~tier:"same-uid" ~isolation:None ~mirror_integrity:"best" ~isolation_caveat:None ~audit_heads:(`Assoc []) in
+  check (Sys.file_exists path) "report";
+  check (List.length arts2 = 1) "report arts";
+  check (Sys.file_exists (State_store.cell_audit_path root2 "c-1")) "audit";
+  ignore (Sys.command (Printf.sprintf "rm -rf %s %s" (Filename.quote root) (Filename.quote root2)))
 
 let () = test_evidence (); print_endline "ok - evidence collect contract"
