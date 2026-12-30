@@ -13,6 +13,27 @@ let test_provision () =
   check (match Json_util.member "hint" r with Some _ -> true | None -> false) "hint";
   check (Cell_provision_contract.needs_root_exit = 3) "root";
   check (Cell_provision_contract.apply_flag = "--apply") "flag";
-  check (Cell_provision_contract.provisioned_status = "provisioned") "status"
+  check (Cell_provision_contract.provisioned_status = "provisioned") "status";
+  let cell =
+    `Assoc
+      [
+        ("status", `String "created");
+        ("tier", `String "same-uid");
+        ("isolation", `Assoc [ ("kept", `Bool true) ]);
+      ]
+  in
+  let updated =
+    Cell_provision_contract.apply_state_update ~cell ~rc:0 ~uninstall:false
+      ~tier:"same-uid" ~active:true ~cgroup_applied:true ~seccomp_supported:true
+  in
+  check (Json_util.string_default "status" updated "" = "provisioned") "promoted";
+  let iso = Option.get (Json_util.member "isolation" updated) in
+  check (Json_util.bool_default "mount_ns" iso false) "isolation";
+  check (Json_util.bool_default "kept" iso false) "preserved";
+  let failed =
+    Cell_provision_contract.apply_state_update ~cell ~rc:1 ~uninstall:false
+      ~tier:"same-uid" ~active:true ~cgroup_applied:true ~seccomp_supported:true
+  in
+  check (Json_util.string_default "status" failed "" = "created") "failed unchanged"
 
 let () = test_provision (); print_endline "ok - cell provision contract"
