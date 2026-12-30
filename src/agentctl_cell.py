@@ -3125,7 +3125,34 @@ def cell_mirror(args) -> int:
 # --- quota (spec/cell.md §7) ------------------------------------------------
 
 def _llmproxy_bin() -> list[str]:
-    return [sys.executable, str(Path(__file__).resolve().parent / "llmproxy.py")]
+    """Locate the OCaml llmproxy gateway binary.
+
+    Order: the installed stage dir (provisioned by
+    provision-service-account.sh), the repo wrapper `bin/llmproxy`, then
+    `llmproxy` on PATH. The Python implementation was removed from master, so
+    there is no python fallback.
+    """
+    cands: list[Path] = []
+    stage = Path("/var/lib/agentctl-service/llmproxy/bin/llmproxy")
+    cands.append(stage)
+    root = Path(__file__).resolve().parent.parent
+    cands.append(root / "bin" / "llmproxy")
+    w = shutil.which("llmproxy")
+    if w:
+        cands.append(Path(w))
+    for c in cands:
+        if c.exists() and os.access(c, os.X_OK):
+            # Resolve the repo wrapper to its built binary when possible so
+            # the sandboxed (isolated) launch uses a concrete path.
+            if c.name == "llmproxy" and c.parent.name == "bin":
+                root = c.parent.parent
+                for cand in (root / "result-llmproxy" / "bin" / "llmproxy",
+                             root / "ocaml" / "llmproxy" / "_build" /
+                             "default" / "bin" / "main.exe"):
+                    if cand.exists() and os.access(cand, os.X_OK):
+                        return [str(cand)]
+            return [str(c)]
+    return [str(cands[1])]
 
 
 def _quota_ledger(cdir: Path) -> Path:
@@ -3310,12 +3337,35 @@ def _sandbox_python() -> str:
 
 
 def _quota_proxy_bin(isolated: bool = False) -> list[str]:
-    py = _sandbox_python() if isolated else sys.executable
-    return [py, str(Path(__file__).resolve().parent / "llmproxy.py")]
+    """The cellquota proxy is the OCaml llmproxy gateway binary.
+
+    `isolated` is kept for callers: the sandbox ro-binds `/` and `/nix`, so
+    the resolved absolute binary path is visible inside the cell too.
+    """
+    del isolated
+    return _llmproxy_bin()
+
+
+def _parse_cli_json(stdout: str) -> dict[str, Any]:
+    """Parse JSON emitted by the llmproxy CLI (one-line or pretty-printed)."""
+    text = (stdout or "").strip()
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    # take the last {...} block
+    start = text.rfind("{")
+    while start != -1:
+        try:
+            return json.loads(text[start:])
+        except Exception:
+            start = text.rfind("{", 0, start)
+    raise ValueError("no JSON object in llmproxy output")
 
 
 def _quota_run(args, state: Path, *rest: str) -> subprocess.CompletedProcess:
-    return subprocess.run([*_quota_proxy_bin(), "--state", str(state), *rest],
+    # The OCaml llmproxy CLI (Cmdliner) takes --state after the subcommand.
+    return subprocess.run([*_quota_proxy_bin(), *rest, "--state", str(state)],
                           capture_output=True, text=True, timeout=60)
 
 
@@ -3377,7 +3427,7 @@ def quota_setup(cell: dict[str, Any], *, provider: str = "trymorse",
                        str(cell["quota"]["tokens_per_hour"]))
         if r.returncode == 0:
             try:
-                data = json.loads(r.stdout.strip().splitlines()[-1])
+                data = _parse_cli_json(r.stdout)
                 key = data.get("key")
                 key_file.write_text(json.dumps(
                     {"id": data.get("id"), "key": key}, indent=2))
@@ -3405,8 +3455,8 @@ def quota_proxy_start(cell: dict[str, Any]) -> dict[str, Any]:
     state = _quota_state_dir(cdir)
     port = cell["quota"]["port"]
     iso = _isolation_active(cell)
-    cmd = [*_quota_proxy_bin(isolated=iso), "--state", str(state), "serve",
-           "--host", "127.0.0.1", "--port", str(port)]
+    cmd = [*_quota_proxy_bin(isolated=iso), "serve", "--host", "127.0.0.1",
+           "--port", str(port), "--state", str(state)]
     if iso:
         if not _supervisor_alive(cdir):
             return {"started": False, "port": port,
