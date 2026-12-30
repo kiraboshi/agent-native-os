@@ -13,6 +13,12 @@ let write_manifest path j =
   output_string oc (Yojson.Safe.to_string j);
   close_out oc
 
+let bounded_argv ~cua ~socket ~pidfile ~manifest =
+  [ cua; "serve"; "--socket"; socket; "--pid-file"; pidfile; "--permission-mode"; "bounded"; "--capability-manifest"; manifest; "--approve-capability-manifest" ]
+
+let standard_argv ~cua ~socket ~pidfile =
+  [ cua; "serve"; "--socket"; socket; "--pid-file"; pidfile; "--permission-mode"; "standard"; "--grant"; "existing-profile" ]
+
 let run ~root ~sid =
   let runtime = Filename.concat root "runtime" in
   match State_store.read_session runtime sid with
@@ -20,16 +26,41 @@ let run ~root ~sid =
   | Ok (_, data) ->
       let cua = Option.value ~default:"cua-driver" (find_binary "cua-driver") in
       let socket = cua_socket sid in
+      let browser_socket = cua_browser_socket sid in
       let env = Session_start_service.base_env runtime sid data in
       let pidfile = cua_pidfile runtime sid in
-      let log = Filename.concat (Filename.concat (State_store.session_dir runtime sid) "logs") "cua.log" in
+      let sdir = State_store.session_dir runtime sid in
+      let logdir = Filename.concat sdir "logs" in
       let chrome_pid = match Json_util.member "pids" data with Some (`Assoc xs) -> (match List.assoc_opt "chrome" xs with Some (`Int p) -> p | _ -> 0) | _ -> 0 in
       let http_port = Json_util.int_default "http_port" data 18765 in
       let display = Json_util.int_default "display" data 98 in
       let window_id = match X11_window_service.run ~display ~pid:chrome_pid ~timeout:2.0 with Some w -> w | None -> 0 in
-      let _ = Session_cua_manifest.write_for_session ~session_dir:(State_store.session_dir runtime sid) ~origin:(Printf.sprintf "http://127.0.0.1:%d" http_port) ~pid:chrome_pid ~window_id in
-      let pid = Host_executor.spawn_detached_env ~argv:[ cua; "serve"; "--socket"; socket; "--pid-file"; pidfile ] ~env ~log_path:log ~pidfile in
-      let data = Session_start_service.update_pid runtime sid data "cua" pid in
-      State_store.write_session runtime sid data;
-      ignore (Audit_store.append_cell root sid ~action:"cua_started" ~detail:(`Assoc [ ("pid", `Int pid); ("socket", `String socket) ]));
-      Json_util.with_ok true (`Assoc [ ("pid", `Int pid); ("socket", `String socket); ("status", `String "started") ])
+      let bp, dp = Session_cua_manifest.write_for_session ~session_dir:sdir ~origin:(Printf.sprintf "http://127.0.0.1:%d" http_port) ~pid:chrome_pid ~window_id in
+      let bounded_ok =
+        if window_id = 0 || Json_util.bool_default "atspi" data false = false then false
+        else
+          try
+            let dp_pid = Host_executor.spawn_detached_env ~argv:(bounded_argv ~cua ~socket ~pidfile:(Filename.concat logdir "cua.pid") ~manifest:dp) ~env ~log_path:(Filename.concat logdir "cua.log") ~pidfile:(Filename.concat logdir "cua.pid") in
+            let bp_pid = Host_executor.spawn_detached_env ~argv:(bounded_argv ~cua ~socket:browser_socket ~pidfile:(Filename.concat logdir "cua-browser.pid") ~manifest:bp) ~env ~log_path:(Filename.concat logdir "cua-browser.log") ~pidfile:(Filename.concat logdir "cua-browser.pid") in
+            let data = Session_start_service.update_pid runtime sid data "cua" dp_pid in
+            let data = Session_start_service.update_pid runtime sid data "cua_browser" bp_pid in
+            State_store.write_session runtime sid data;
+            true
+          with _ -> false
+      in
+      if bounded_ok then (
+        let data = match State_store.read_session runtime sid with Ok (_, d) -> d | Error _ -> data in
+        let data = match data with `Assoc f -> `Assoc (("cua_mode", `String "bounded") :: List.remove_assoc "cua_mode" f) | _ -> data in
+        State_store.write_session runtime sid data;
+        ignore (Audit_store.append_cell root sid ~action:"cua_started" ~detail:(`Assoc [ ("permission_mode", `String "bounded"); ("window_id", `Int window_id); ("socket", `String socket); ("browser_socket", `String browser_socket) ]));
+        Json_util.with_ok true (`Assoc [ ("socket", `String socket); ("browser_socket", `String browser_socket); ("cua_mode", `String "bounded"); ("window_id", `Int window_id) ]))
+      else if Json_util.bool_default "fail_closed" data false then
+        Json_util.error "cua_bounded_unavailable" "bounded CUA runtimes unavailable; refusing weaker standard daemon"
+      else (
+        ignore (Audit_store.append_cell root sid ~action:"cua_bounded_failed" ~detail:(`Assoc [ ("reason", `String "bounded runtime unavailable") ]));
+        let pid = Host_executor.spawn_detached_env ~argv:(standard_argv ~cua ~socket ~pidfile) ~env ~log_path:(Filename.concat logdir "cua.log") ~pidfile in
+        let data = Session_start_service.update_pid runtime sid data "cua" pid in
+        let data = match data with `Assoc f -> `Assoc (("cua_mode", `String "standard") :: List.remove_assoc "cua_mode" f) | _ -> data in
+        State_store.write_session runtime sid data;
+        ignore (Audit_store.append_cell root sid ~action:"cua_started" ~detail:(`Assoc [ ("pid", `Int pid); ("socket", `String socket); ("permission_mode", `String "standard") ]));
+        Json_util.with_ok true (`Assoc [ ("pid", `Int pid); ("socket", `String socket); ("cua_mode", `String "standard") ]))
