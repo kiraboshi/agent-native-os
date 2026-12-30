@@ -80,7 +80,22 @@ let status_view ~root ~cell_id =
       let cgroup = match Json_util.member "cgroup" cell with Some (`Assoc f) -> List.assoc_opt "path" f | _ -> None in
       let cg_path = match cgroup with Some (`String p) -> Some p | _ -> None in
       let runtime = Filename.concat root "runtime" in
-      Ok (Cell_state.status_view ~cell_id ~cell ~live ~health:(health ~cell_dir:cdir ~cgroup_path:cg_path ~runtime ~cell))
+      let view = Cell_state.status_view ~cell_id ~cell ~live ~health:(health ~cell_dir:cdir ~cgroup_path:cg_path ~runtime ~cell) in
+      let memory_max =
+        match Json_util.member "cgroup" cell with
+        | Some (`Assoc f) -> Json_util.string_default "memory_max" (`Assoc f) "8G"
+        | _ -> "8G"
+      in
+      let budget =
+        Policy.session_budget_check ~memory_max ~requested_sessions:1
+          ~session_memory_bytes:(Int64.of_int (4 * 1024 * 1024 * 1024))
+      in
+      let fields =
+        match view with
+        | `Assoc f -> `Assoc (("budget", budget) :: List.remove_assoc "budget" f)
+        | _ -> view
+      in
+      Ok fields
 
 let gc_candidates ~root ~now =
   let base = Filename.concat root "cells" in
