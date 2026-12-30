@@ -126,11 +126,21 @@ let handle_line ~root line =
           Api.response (request_id j)
             (Json_util.error "api_worker_error"
                "dictionary update sequence element #0 has length 1; 2 is required")
-      | Some (`List xs) when xs <> [] && List.for_all (function `String s -> String.length s = 2 | _ -> false) xs ->
+      | Some (`List xs)
+        when xs <> []
+             && List.for_all
+                  (function
+                    | `String s -> String.length s = 2
+                    | `List [ `String a; `String b ] when String.length a = 1 && String.length b = 1 -> true
+                    | _ -> false)
+                  xs ->
           let params =
             `Assoc
               (List.map
-                 (function `String s -> (String.make 1 s.[0], `String (String.make 1 s.[1])) | _ -> assert false)
+                 (function
+                   | `String s -> (String.make 1 s.[0], `String (String.make 1 s.[1]))
+                   | `List [ `String a; `String b ] -> (a, `String b)
+                   | _ -> assert false)
                  xs)
           in
           let r = Api.request_of_json (`Assoc (("params", params) :: List.remove_assoc "params" (Json_util.assoc j))) in
