@@ -1119,3 +1119,9 @@
  (name test_cell_bridge_listener_service)
  (modules test_cell_bridge_listener_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_health_service)
+ (modules test_cell_bridge_health_service)
+ (libraries agentctl_core yojson unix str))
