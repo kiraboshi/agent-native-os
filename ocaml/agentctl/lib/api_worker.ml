@@ -49,6 +49,23 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
               in
               if malformed then `Assoc [ ("ok", `Bool false) ]
               else
+                let max_depth_invalid =
+                  let raw =
+                    match List.find_opt (fun l -> String.trim l <> "" && String.starts_with ~prefix:"max_depth" (String.trim l)) (String.split_on_char '\n' spec_text) with
+                    | None -> None
+                    | Some l -> (
+                        match String.index_opt l '=' with
+                        | None -> None
+                        | Some i -> Some (String.trim (String.sub l (i + 1) (String.length l - i - 1))))
+                  in
+                  match raw with
+                  | Some v when String.length v >= 2 && (v.[0] = '"' || v.[0] = '\'') ->
+                      let inner = String.sub v 1 (String.length v - 2) in
+                      int_of_string_opt inner = None
+                  | _ -> false
+                in
+                if max_depth_invalid then Json_util.error "cell_error" "invalid literal for int() with base 10"
+                else
                 let spec = Spec.parse spec_text in
                 if spec.Spec.version <> 1 then `Assoc [ ("ok", `Bool false) ]
                 else
