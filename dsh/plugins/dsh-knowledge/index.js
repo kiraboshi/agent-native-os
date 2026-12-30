@@ -159,6 +159,13 @@ export function normalizeConfig(raw = {}) {
   if (ingest.pushOnTurnEnd !== undefined && typeof ingest.pushOnTurnEnd !== 'boolean') {
     throw new TypeError('knowledge: ingest.pushOnTurnEnd must be a boolean')
   }
+  if (ingest.pushMemoryOnTurnEnd !== undefined && typeof ingest.pushMemoryOnTurnEnd !== 'boolean') {
+    throw new TypeError('knowledge: ingest.pushMemoryOnTurnEnd must be a boolean')
+  }
+  if (ingest.memorySyncMinSeconds !== undefined
+    && (typeof ingest.memorySyncMinSeconds !== 'number' || !Number.isFinite(ingest.memorySyncMinSeconds) || ingest.memorySyncMinSeconds < 0)) {
+    throw new TypeError('knowledge: ingest.memorySyncMinSeconds must be a non-negative number')
+  }
   const wake = raw.wake ?? {}
   if (wake === null || typeof wake !== 'object' || Array.isArray(wake)) {
     throw new TypeError('knowledge: wake must be an object')
@@ -175,7 +182,11 @@ export function normalizeConfig(raw = {}) {
     },
     projectId: typeof raw.projectId === 'string' && raw.projectId.trim() !== '' ? raw.projectId.trim() : undefined,
     tools: { include: stringList(tools.include, 'tools.include') },
-    ingest: { pushOnTurnEnd: ingest.pushOnTurnEnd !== false },
+    ingest: {
+      pushOnTurnEnd: ingest.pushOnTurnEnd !== false,
+      pushMemoryOnTurnEnd: ingest.pushMemoryOnTurnEnd !== false,
+      memorySyncMinSeconds: typeof ingest.memorySyncMinSeconds === 'number' ? ingest.memorySyncMinSeconds : 60,
+    },
     wake: {
       enabled: wake.enabled !== false,
       maxLines: positiveInt(wake.maxLines, 'wake.maxLines', 24),
@@ -964,10 +975,33 @@ export function apply(ctx, rawConfig = {}) {
       timeoutMs: Math.min(cfg.timeoutMs, 5000),
     })
   }
-  if (cfg.ingest.pushOnTurnEnd && typeof ctx.on === 'function') {
+  // Memory sync nudge: on turn/end, ask the service to enqueue a memory sync
+  // so the session just finished becomes searchable (the central sessions
+  // base; the service scans every harness's logs). Best effort, needs an
+  // admin token (the memory token when memory is enabled), throttled so a
+  // busy session does not enqueue one job per turn.
+  let lastMemorySync = 0
+  async function nudgeMemorySync() {
+    if (!cfg.ingest.pushMemoryOnTurnEnd) return
+    if (!memoryEnabled) return
+    const now = Date.now()
+    if (now - lastMemorySync < cfg.ingest.memorySyncMinSeconds * 1000) return
+    const token = await readToken(ctx, cfg.memory.tokenEnv, env)
+    if (token === undefined) return
+    lastMemorySync = now
+    await request(serviceUrlFor(cfg, env), {
+      method: 'POST',
+      path: '/kb/v1/memory/sync',
+      headers: { authorization: `Bearer ${token}` },
+      body: {},
+      timeoutMs: Math.min(cfg.timeoutMs, 5000),
+    })
+  }
+  if ((cfg.ingest.pushOnTurnEnd || cfg.ingest.pushMemoryOnTurnEnd) && typeof ctx.on === 'function') {
     ctx.on('session/event', (session, event) => {
       if (event?.type !== 'turn/end') return
       void nudgeIngest(session).catch(() => {})
+      void nudgeMemorySync().catch(() => {})
     })
   }
 }

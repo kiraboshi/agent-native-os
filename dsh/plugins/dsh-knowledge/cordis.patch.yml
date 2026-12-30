@@ -21,3 +21,5 @@
           maxBytes: 8000
         ingest:
           pushOnTurnEnd: true
+          pushMemoryOnTurnEnd: true
+          memorySyncMinSeconds: 60
