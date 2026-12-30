@@ -489,5 +489,22 @@ let approve_ui_t = Term.(const approve_ui $ root_arg_cell $ approve_display_arg 
 
 let approve_cmd_v = Cmd.group (Cmd.info "approve" ~version ~doc:"Approval broker commands.") [ Cmd.v (Cmd.info "request" ~doc:"Request approval.") approve_request_t; Cmd.v (Cmd.info "list" ~doc:"List pending approvals.") approve_list_t; Cmd.v (Cmd.info "answer" ~doc:"Answer an approval request.") approve_answer_t; Cmd.v (Cmd.info "ui" ~doc:"Run approval controller UI.") approve_ui_t ]
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v ]
+
+let toolchain_show root flake out_link =
+  let flake = Option.value ~default:(Filename.concat root "flake.nix") flake in
+  let out_link = Option.value ~default:"/var/lib/agentctl-service/current" out_link in
+  print_json (Toolchain_service.show ~flake ~out_link); 0
+let toolchain_build root flake out_link =
+  let flake = Option.value ~default:(Filename.concat root "flake.nix") flake in
+  let out_link = Option.value ~default:"/var/lib/agentctl-service/current" out_link in
+  match Toolchain_service.build ~flake ~out_link with
+  | Ok j -> print_json j; 0
+  | Error e -> prerr_endline e; if String.starts_with ~prefix:"NEEDS_ROOT" e then 3 else 1
+let toolchain_flake_arg = Arg.(value & opt (some string) None & info [ "flake" ] ~docv:"FILE")
+let toolchain_out_arg = Arg.(value & opt (some string) None & info [ "out-link" ] ~docv:"PATH")
+let toolchain_show_t = Term.(const toolchain_show $ root_arg_cell $ toolchain_flake_arg $ toolchain_out_arg)
+let toolchain_build_t = Term.(const toolchain_build $ root_arg_cell $ toolchain_flake_arg $ toolchain_out_arg)
+let toolchain_cmd = Cmd.group (Cmd.info "toolchain" ~version ~doc:"Inspect or build the flake toolchain.") [ Cmd.v (Cmd.info "show" ~doc:"Show toolchain state.") toolchain_show_t; Cmd.v (Cmd.info "build" ~doc:"Build the flake toolchain.") toolchain_build_t ]
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd ]
 let () = exit (Cmd.eval' main_cmd)
