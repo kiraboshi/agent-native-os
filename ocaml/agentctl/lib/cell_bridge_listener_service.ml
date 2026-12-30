@@ -9,6 +9,7 @@ let run ~root ~socket ~timeout ~once ?(drain=false) ?(gap_timeout=0.0) ?cell ?ke
   Unix.setsockopt_float fd Unix.SO_RCVTIMEO timeout;
   let buf = Bytes.create 65536 in
   let received = ref 0 in
+  let sequences = Hashtbl.create 8 in
   let rec loop () =
     try
       let n = Unix.recv fd buf 0 65536 [] in
@@ -16,8 +17,12 @@ let run ~root ~socket ~timeout ~once ?(drain=false) ?(gap_timeout=0.0) ?cell ?ke
       (match key with
        | Some k ->
            let sep = String.index_opt body '.' in
-           let ok = match sep with Some i -> let mac = String.sub body 0 i in let payload = String.sub body (i+1) (n-i-1) in Cell_bridge_service.verify_envelope ~key:k ~body:payload ~mac | None -> false in
-           if not ok then loop () else incr received
+           let payload_opt = match sep with Some i -> let mac = String.sub body 0 i in let payload = String.sub body (i+1) (n-i-1) in if Cell_bridge_service.verify_envelope ~key:k ~body:payload ~mac then Some payload else None | None -> None in
+           (match payload_opt with
+            | None -> loop ()
+            | Some payload ->
+                let seq = match Yojson.Safe.from_string payload with `Assoc f -> Json_util.int_default "seq" (`Assoc f) 0 | _ -> 0 in
+                if Cell_bridge_sequence_service.update ~state:sequences ~cell:(Option.value ~default:"default" cell) ~seq then incr received)
        | None -> incr received);
       let health = match cell with
         | Some cid -> Cell_bridge_health_service.update ~path:(Cell_bridge_service.health_path root) ~cell:cid ~now:(Unix.gettimeofday ()) ~gap_timeout
