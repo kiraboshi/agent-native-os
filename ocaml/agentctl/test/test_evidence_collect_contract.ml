@@ -9,6 +9,10 @@ let test_evidence () =
   check (Json_util.int_default "artifacts" r 0 = 2) "response";
   check (Evidence_collect_contract.collect_subcommand = "collect") "sub";
   check (Evidence_collect_contract.report_json_name = "report.json") "json";
+  let tm = Unix.localtime 0.0 in
+  check (Evidence_collect_contract.timestamp_of_time tm = "19700101-000000" || String.length (Evidence_collect_contract.timestamp_of_time tm) = 15) "timestamp";
+  let id = Evidence_collect_contract.report_id_now ~time:0.0 () in
+  check (String.length id > 10 && String.sub id 0 2 = "r-") "report id";
   let root = Filename.temp_file "agentctl-evidence-" "" in
   Sys.remove root; Unix.mkdir root 0o700;
   let cdir = Filename.concat root "cells/c-1" in

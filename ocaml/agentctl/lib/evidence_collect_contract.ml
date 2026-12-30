@@ -1,6 +1,15 @@
 (** Pure evidence collection and report contracts. *)
 
 let report_id ~timestamp ~suffix = Printf.sprintf "r-%s-%s" timestamp suffix
+let timestamp_of_time tm =
+  Printf.sprintf "%04d%02d%02d-%02d%02d%02d"
+    (tm.Unix.tm_year + 1900) (tm.Unix.tm_mon + 1) tm.Unix.tm_mday
+    tm.Unix.tm_hour tm.Unix.tm_min tm.Unix.tm_sec
+
+let report_id_now ?(time = Unix.time ()) () =
+  report_id ~timestamp:(timestamp_of_time (Unix.localtime time))
+    ~suffix:(Printf.sprintf "%04x" (Random.bits () land 0xffff))
+
 let evidence_dir ~cell_dir = Filename.concat cell_dir "evidence"
 let report_dir ~cell_dir ~report_id = Filename.concat (evidence_dir ~cell_dir) report_id
 let report_path ~cell_dir ~report_id = Filename.concat (report_dir ~cell_dir ~report_id) "report.json"
