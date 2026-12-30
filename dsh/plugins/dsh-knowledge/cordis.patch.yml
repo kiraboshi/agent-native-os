@@ -1,0 +1,23 @@
+# Inserts the agentos knowledge plugin. The service is reached over its Unix
+# socket by default; override serviceUrl for a TCP listener
+# (http://127.0.0.1:<port>). Tokens are never written here: the plugin reads
+# them from the environment at call time (DSH_KNOWLEDGE_TOKEN, and
+# DSH_KNOWLEDGE_MEMORY_TOKEN when memory.enabled is true). Memory tools are
+# registered but refused (and their guidance hidden) unless memory.enabled is
+# true and the memory token is present. The knowledge skill ships in the
+# bundle (skills/knowledge) and is registered at runtime.
+- insert:
+    - id: knowledge
+      name: '@local/dsh-knowledge'
+      config:
+        serviceUrl: unix:/run/agent-native-os/knowledge/knowledge.sock
+        tokenEnv: DSH_KNOWLEDGE_TOKEN
+        memory:
+          enabled: false
+          tokenEnv: DSH_KNOWLEDGE_MEMORY_TOKEN
+        wake:
+          enabled: true
+          maxLines: 24
+          maxBytes: 8000
+        ingest:
+          pushOnTurnEnd: true

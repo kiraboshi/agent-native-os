@@ -1,0 +1,36 @@
+{
+  "name": "@local/dsh-knowledge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Native knowledge tools, prompt guidance and the knowledge skill for the agentos knowledge service (agentkb). Memory tools stay off unless a memory token is configured.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "skills"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.5"
+  }
+}

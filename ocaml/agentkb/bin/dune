@@ -1,0 +1,6 @@
+(executable
+ (name main)
+ (public_name agentkb)
+ (package agentkb)
+ (libraries agentkb cmdliner eio_main eio cohttp-eio yojson unix str)
+ (link_flags (-cclib %{env:ZSTD_STUBS=} -cclib -lzstd)))

@@ -1,0 +1,24 @@
+[Unit]
+Description=agentkb database backup (pg_dump -Fc of the agentkb database)
+After=agentpg.service
+Requires=agentpg.service
+
+[Service]
+Type=oneshot
+User=agentpg
+Group=agentpg
+# Socket directory created by agentpg.service; this unit only uses it.
+RuntimeDirectory=agent-native-os/pg
+RuntimeDirectoryMode=0750
+# 7 daily dumps kept: /var/backups/agentkb/<date>.dump. Restore with
+# pg_restore --clean --if-exists into a fresh cluster.
+ExecStart=/bin/sh -c 'set -eu; umask 077; install -d -m 0700 /var/backups/agentkb; out=/var/backups/agentkb/$(date +%Y%m%d).dump; /var/lib/agentctl-service/agentpg/bin/pg_dump -h /run/agent-native-os/pg -U agentpg -Fc -f "$out.tmp" agentkb; mv -f "$out.tmp" "$out"; ls -1t /var/backups/agentkb/*.dump | tail -n +8 | xargs -r rm -f'
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/var/backups/agentkb

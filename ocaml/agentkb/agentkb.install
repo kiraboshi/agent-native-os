@@ -1,0 +1,8 @@
+lib: [
+  "_build/install/default/lib/agentkb/META"
+  "_build/install/default/lib/agentkb/dune-package"
+  "_build/install/default/lib/agentkb/opam"
+]
+bin: [
+  "_build/install/default/bin/agentkb"
+]

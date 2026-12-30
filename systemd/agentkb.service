@@ -1,0 +1,39 @@
+[Unit]
+Description=agentkb (agentos knowledge service)
+After=network.target agentpg.service
+Wants=agentpg.service
+
+[Service]
+Type=simple
+User=agentkb
+# Group agentos: the socket (/run/agent-native-os/knowledge/knowledge.sock,
+# mode 0660) is then reachable by the controller user and DSH clients in the
+# agentos group.
+Group=agentos
+EnvironmentFile=/etc/agent-native-os/agentkb.env
+RuntimeDirectory=agent-native-os/knowledge
+RuntimeDirectoryMode=0750
+StateDirectory=agent-native-os/knowledge
+StateDirectoryMode=0700
+# The nix-built binary (packages.x86_64-linux.agentkb), staged by
+# scripts/provision-knowledge.sh as $STAGE_DIR/agentkb/bin/agentkb.
+ExecStart=/var/lib/agentctl-service/agentkb/bin/agentkb --state /var/lib/agent-native-os/knowledge serve
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+# The service reads Git repositories in registered project roots under /home;
+# ProtectHome=read-only (not yes) plus the ReadOnlyPaths below keep that
+# possible while writes stay confined to its state and runtime dirs.
+ProtectHome=read-only
+ReadOnlyPaths=/home/kirakira/code
+ReadWritePaths=/var/lib/agent-native-os/knowledge /run/agent-native-os/knowledge
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
