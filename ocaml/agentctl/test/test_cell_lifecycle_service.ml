@@ -60,6 +60,8 @@ let test_start_stop () =
 
 let test_stop_order () =
   check (Cell_lifecycle_commands.stop_order = [ "dsh"; "comms"; "quota" ]) "stop order";
+  let rec_ = Cell_lifecycle_commands.quota_proxy_record ~started:true ~port:9 ~key_id:None in
+  check (Json_util.int_default "port" rec_ 0 = 9) "quota record";
   print_endline "ok - stop order"
 
 let () = List.iter (fun (name, f) -> try f (); print_endline ("ok - " ^ name) with e -> Printf.eprintf "FAIL - %s: %s\\n" name (Printexc.to_string e); exit 1) [ ("start/stop", test_start_stop); ("stop order", test_stop_order) ]

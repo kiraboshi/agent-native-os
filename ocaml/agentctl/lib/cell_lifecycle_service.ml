@@ -171,7 +171,23 @@ let start ~root ~cell_id =
           if not (Json_util.bool_default "ok" comms false) then comms
           else
             let _mb = Msgboard_service.start ~root ~cell_id ~cell in
-            let _quota = Quota_proxy_service.start ~root ~cell_id ~cell in
+            let quota = Quota_proxy_service.start ~root ~cell_id ~cell in
+            let qs = Json_util.bool_default "started" quota false in
+            let qport = Quota_proxy_service.quota_port ~cell in
+            let updated_with_quota =
+              match cell with
+              | `Assoc f ->
+                  let q = match Json_util.member "quota" cell with Some v -> v | None -> `Assoc [] in
+                  let q =
+                    match q with
+                    | `Assoc qf -> `Assoc (("proxy", Cell_lifecycle_commands.quota_proxy_record ~started:qs ~port:qport ~key_id:None) :: List.remove_assoc "proxy" qf)
+                    | _ -> q
+                  in
+                  `Assoc (("quota", q) :: List.remove_assoc "quota" f)
+              | _ -> cell
+            in
+            State_store.write_cell root cell_id updated_with_quota;
+            ignore (Audit_store.append_cell root cell_id ~action:"cell.quota.proxy" ~detail:(`Assoc [ ("port", `Int qport); ("started", `Bool qs) ]));
             let _dsh_pid, dsh_ok = start_dsh ~root ~cell_id ~cell in
             if not dsh_ok then Json_util.error "dsh_boot_failed" "dsh did not open port"
             else
