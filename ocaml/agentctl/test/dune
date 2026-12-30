@@ -217,3 +217,8 @@
  (name test_cell_quota_commands)
  (modules test_cell_quota_commands)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_comms_snapshot)
+ (modules test_comms_snapshot)
+ (libraries agentctl_core yojson unix))
