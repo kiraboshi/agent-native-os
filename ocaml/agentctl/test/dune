@@ -562,3 +562,8 @@
  (name test_shared_prosody_contract)
  (modules test_shared_prosody_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_shared_vhost_accounting_contract)
+ (modules test_shared_vhost_accounting_contract)
+ (libraries agentctl_core yojson unix))
