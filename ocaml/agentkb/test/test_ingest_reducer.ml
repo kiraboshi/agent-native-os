@@ -179,7 +179,7 @@ let test_turn_doc () =
   Alcotest.(check string) "path" "threads/th-1/turn-1" doc.Store_sig.path;
   Alcotest.(check string) "title = first request line" "line one" doc.title;
   Alcotest.(check string) "content" "## Request\n\nline one\nline two\n\n## Response\n\nanswer\n" doc.content;
-  Alcotest.(check string) "hash" ("sha256:" ^ Digestif.SHA256.(to_hex (digest_string doc.content))) doc.content_hash;
+  Alcotest.(check string) "hash" (Digestif.SHA256.(to_hex (digest_string doc.content))) doc.content_hash;
   let m = doc.metadata in
   Alcotest.(check (option string)) "threadId" (Some "th-1") (Json.string_opt "threadId" m);
   Alcotest.(check (option int)) "index" (Some 1) (Json.int_opt "index" m);

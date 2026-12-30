@@ -548,7 +548,20 @@ module Suite (H : HARNESS) = struct
         let index2 = "ix_kn_bm25t_" ^ String.concat "" (String.split_on_char '-' b2.id) ^ "_g1" in
         expect_ok (S.ensure_bm25_index st ~base_id:b2.id ~generation:1 ~index_name:index2);
         check_bool "empty index not created" false
-          (expect_ok (S.bm25_index_ready st ~base_id:b2.id ~generation:1 ~index_name:index2)))
+          (expect_ok (S.bm25_index_ready st ~base_id:b2.id ~generation:1 ~index_name:index2));
+        (* Regression: a failed CREATE INDEX inside an open transaction must
+           not poison the transaction (the sync/rebuild path calls ensure
+           inside one). An invalid index name makes the CREATE fail; the
+           error is named and the transaction is still usable. *)
+        (match S.with_tx st (fun st' ->
+             match S.ensure_bm25_index st' ~base_id:b.id ~generation:1 ~index_name:index with
+             | Error e -> Error e
+             | Ok () -> Ok ())
+         with
+        | Error e -> fail ("ensure inside a transaction failed: " ^ Err.code_name e.Err.code)
+        | Ok () -> ());
+        check_bool "transaction still usable after ensure in tx" true
+          (expect_ok (S.bm25_index_ready st ~base_id:b.id ~generation:1 ~index_name:index)))
 
   let t_jobs () =
     with_store (fun st ->

@@ -120,6 +120,7 @@ let fake_api () : Http.Api.t =
     generations = (fun ~ctx:_ ~kb -> ignore kb; Ok (`Assoc [ ("generations", `List []) ]));
     jobs = (fun ~ctx:_ ~limit ~status -> ignore (limit, status); Ok (`Assoc [ ("jobs", `List []) ]));
     content_resolve = (fun ~ctx:_ ~kb ~path ~revision -> ignore (kb, revision); Ok (`Assoc [ ("path", `String path) ]));
+    memory_sync = (fun ~ctx:_ () -> Ok (`Assoc [ ("kind", `String "memory-sync") ]));
   }
 
 let meta () : Http.meta =

@@ -59,6 +59,7 @@ val config_of_env :
     1,500 files, [AGENTKB_AUTOMATED_ROOTS], now. *)
 
 val project_for_cwd : Store_sig.project list -> string -> Store_sig.project option
+val project_for_worktree : Store_sig.project list -> string -> Store_sig.project option
 (** Longest registered root that is a prefix of the cwd. *)
 
 val git_common_dir_of_cwd : string -> string option

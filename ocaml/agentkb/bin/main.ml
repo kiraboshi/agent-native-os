@@ -209,7 +209,9 @@ let token_cmd cfg action token_id principal caps memory_owner project_scope =
   in
   match action with
   | "mint" ->
-      let principal = Option.value principal ~default:(fail "token mint requires --principal") in
+      (* explicit match: the [Option.value ~default:(fail ...)] form evaluated
+         the default eagerly in this build and always exited. *)
+      let principal = match principal with Some p -> p | None -> fail "token mint requires --principal" in
       let caps = if caps = [] then [ Store_sig.Read ] else caps in
       authed cfg (fun store _svc token ->
           ignore store;
@@ -247,12 +249,16 @@ let rebuild_cmd cfg kb =
 
 (* ---- query verbs (HTTP client over the Unix socket / TCP) --------------- *)
 
+(** [AGENTKB_URL] overrides; otherwise the bind address. A Unix socket is
+    addressed as [httpunix://<urlencoded socket path>] — cohttp-eio's client
+    takes the socket path from the URI host (percent-encoded, since '/' is not
+    valid in a host). *)
 let base_url cfg =
   match Sys.getenv_opt "AGENTKB_URL" with
   | Some u when u <> "" -> u
   | _ -> (
       match Http.listen_address cfg.Config.bind with
-      | `Unix path -> "httpunix://" ^ path
+      | `Unix path -> "httpunix://" ^ Uri.pct_encode path
       | `Tcp (host, port) -> Printf.sprintf "http://%s:%d" host port)
 
 let call cfg ~meth ?(query = []) ?body path =
@@ -346,6 +352,10 @@ let links_cmd cfg ref_ =
     call_json cfg ~meth:`POST ~body:(Json.to_string (`Assoc [ ("ref", `String ref_) ]))
       "/kb/v1/refs/links"
   in
+  json_out j
+
+let memory_sync_cmd cfg =
+  let j = call_json cfg ~meth:`POST ~body:"{}" "/kb/v1/memory/sync" in
   json_out j
 
 let clusters_cmd cfg kb json =
@@ -531,6 +541,7 @@ let cmd =
     Cmd.v (info "links" "Outbound links of a reference.") links_t;
     Cmd.v (info "clusters" "Discovery clusters.") clusters_t;
     Cmd.v (info "stats" "Service status or base manifest.") stats_t;
+    Cmd.v (info "memory-sync" "Enqueue a memory sync job for all registered projects.") (Term.(const memory_sync_cmd $ cfg_term));
     Cmd.v (info "sql" "Run one read-only SELECT/WITH/EXPLAIN statement (admin only).") sql_t;
     Cmd.v (info "mcp" "Run the MCP server on stdio.") mcp_t;
   ]

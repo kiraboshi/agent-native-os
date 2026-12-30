@@ -120,6 +120,7 @@ module Api : sig
     content_resolve :
       ctx:ctx -> kb:string -> path:string ->
       revision:string option -> (Yojson.Safe.t, Err.t) result;
+    memory_sync : ctx:ctx -> unit -> (Yojson.Safe.t, Err.t) result;
   }
 end
 

@@ -100,6 +100,7 @@ module Api = struct
     content_resolve :
       ctx:ctx -> kb:string -> path:string ->
       revision:string option -> (Yojson.Safe.t, Err.t) result;
+    memory_sync : ctx:ctx -> unit -> (Yojson.Safe.t, Err.t) result;
   }
 end
 
@@ -631,6 +632,8 @@ let route_authed (meta : meta) ~(principal : ctx) ~meth ~path ~query ~body :
                 (fun args ->
                   api.jobs ~ctx:principal ~limit:(opt_int "limit" args)
                     ~status:(opt_str "status" args))
+          | `POST, "/kb/v1/memory/sync" ->
+              with_json "agentkb_memory_sync" [] (fun _ -> api.memory_sync ~ctx:principal ())
           | _ -> Error (Err.make Err.Not_found ("no such endpoint: " ^ path))))
 
 let parse_auth_header (h : string option) : [ `None | `Bearer of string ] =

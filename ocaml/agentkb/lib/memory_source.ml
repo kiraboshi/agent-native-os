@@ -155,6 +155,46 @@ let git_common_dir_of_cwd (cwd : string) : string option =
   in
   walk (normalize cwd) 8
 
+(** §3.6/§2.4: a cwd inside a worktree of a registered repository maps to
+    that project even when it is not under the project's root path (the
+    worktree lives elsewhere, e.g. `.agents/worktrees/<name>`). The walk in
+    [git_common_dir_of_cwd] normalises a worktree's [.git] file to the main
+    checkout's `.git`; a project's [git_common_dir] is compared by resolved
+    path. When several projects match (impossible for one common dir), the
+    longest root wins. *)
+let project_for_worktree (projects : Store_sig.project list) (cwd : string) :
+    Store_sig.project option =
+  match git_common_dir_of_cwd cwd with
+  | None -> None
+  | Some common ->
+      let common =
+        match (try Some (Unix.realpath common) with Unix.Unix_error _ -> None) with
+        | Some r -> normalize r
+        | None -> common
+      in
+      List.fold_left
+        (fun best (p : Store_sig.project) ->
+          if p.removed_at <> None then best
+          else
+            match p.Store_sig.git_common_dir with
+            | None -> best
+            | Some g ->
+                let g =
+                  match (try Some (Unix.realpath g) with Unix.Unix_error _ -> None) with
+                  | Some r -> normalize r
+                  | None -> normalize g
+                in
+                if g = common then
+                  match best with
+                  | None -> Some (p, String.length (normalize p.root_path))
+                  | Some (_, l) ->
+                      if String.length (normalize p.root_path) > l then
+                        Some (p, String.length (normalize p.root_path))
+                      else best
+                else best)
+        None projects
+      |> Option.map fst
+
 let is_automated_cwd (roots : string list) (cwd : string) : bool =
   let cwd = normalize cwd in
   List.exists (fun r -> is_under ~root:(normalize r) cwd) roots
@@ -273,7 +313,18 @@ module For (S : Store_sig.S) = struct
                                     | None -> None
                                     | Some cwd -> (
                                         match project_for_cwd projects cwd with
-                                        | None -> None
+                                        | None -> (
+                                            (* a worktree outside the registered root
+                                               maps through its git common dir (§2.4) *)
+                                            match project_for_worktree projects cwd with
+                                            | None -> None
+                                            | Some project -> (
+                                                match Hashtbl.find_opt bases (Ids.memory_base_name project.Store_sig.slug) with
+                                                | None -> None
+                                                | Some (_, base) -> (
+                                                    match base.Store_sig.active_generation with
+                                                    | None -> None
+                                                    | Some generation -> Some (project, base, generation))))
                                         | Some project -> (
                                             match Hashtbl.find_opt bases (Ids.memory_base_name project.Store_sig.slug) with
                                             | None -> None

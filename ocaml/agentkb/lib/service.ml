@@ -2903,9 +2903,17 @@ module Make (S : Store_sig.S) = struct
 
   let run_job (t : t) (job : Store_sig.job) ?(checkpoint = fun _ -> ()) () :
       (Jobs.outcome, Err.t) result =
-    let* b = S.get_base_by_id t.store job.base_id in
+    (* memory-sync is project-wide and has no knowledge_base_id; the other job
+       kinds name a base (the payload's "base" for retire, the row's base for
+       rebuild/sync). *)
+    let base () = S.get_base_by_id t.store job.base_id in
     match job.kind with
+    | Store_sig.Memory_sync -> (
+        match memory_sync t () with
+        | Ok r -> Ok (Jobs.Done r)
+        | Error e -> Error e)
     | Store_sig.Rebuild -> (
+        let* b = base () in
         let name =
           match Json.string_opt "base" job.payload with
           | Some n -> n
@@ -2922,10 +2930,6 @@ module Make (S : Store_sig.S) = struct
     | Store_sig.Retire -> (
         let name = Json.string_opt "name" job.payload in
         match retire_generations t ?name () with
-        | Ok r -> Ok (Jobs.Done r)
-        | Error e -> Error e)
-    | Store_sig.Memory_sync -> (
-        match memory_sync t () with
         | Ok r -> Ok (Jobs.Done r)
         | Error e -> Error e)
     | Store_sig.Sync -> (
@@ -3104,5 +3108,6 @@ module To_api (S : Store_sig.S) = struct
     content_resolve =
       (fun ~ctx ~kb ~path ~revision ->
         content_resolve svc ~token:(tok ctx) ~kb ~path ~revision);
+    memory_sync = (fun ~ctx () -> enqueue_memory_sync_job svc ~token:(tok ctx));
   }
 end

@@ -165,12 +165,12 @@ let status_of_sql = function
   | "failed" -> Ok Failed
   | s -> Error (Err.make (Err.Invalid_row ("knowledge_index_generations.status: " ^ s)) "")
 
-let job_kind_to_sql = function Rebuild -> "rebuild" | Retire -> "retire" | Memory_sync -> "memory_sync" | Sync -> "sync"
+let job_kind_to_sql = function Rebuild -> "rebuild" | Retire -> "retire" | Memory_sync -> "memory-sync" | Sync -> "sync"
 
 let job_kind_of_sql = function
   | "rebuild" -> Ok Rebuild
   | "retire" -> Ok Retire
-  | "memory_sync" -> Ok Memory_sync
+  | "memory-sync" -> Ok Memory_sync
   | "sync" -> Ok Sync
   | s -> Error (Err.make (Err.Invalid_row ("knowledge_index_jobs.kind: " ^ s)) "")
 
@@ -1411,11 +1411,33 @@ let ensure_bm25_index (st : t) ~(base_id : string) ~(generation : int) ~(index_n
              (qi index_name) (tbl st "knowledge_search_documents") (lit base_id) generation)
         |> ignore
     in
+    (* A failed CREATE INDEX aborts the surrounding transaction (inside a
+       sync/rebuild transaction this runs in), so run it under a savepoint:
+       the failure is recorded as a named state and the caller falls back to
+       the lexical scan instead of poisoning the transaction. *)
+    let sp = Printf.sprintf "agentkb_bm25_%d" st.savepoints in
+    st.savepoints <- st.savepoints + 1;
+    let in_tx = st.tx in
+    if in_tx then with_pool st (fun q -> Pgx_eio.execute_unit q ("SAVEPOINT " ^ sp));
+    let release () =
+      if in_tx then
+        (try with_pool st (fun q -> Pgx_eio.execute_unit q ("RELEASE SAVEPOINT " ^ sp)) with _ -> ())
+    in
+    let rollback () =
+      if in_tx then
+        try
+          with_pool st (fun q ->
+              Pgx_eio.execute_unit q ("ROLLBACK TO SAVEPOINT " ^ sp);
+              Pgx_eio.execute_unit q ("RELEASE SAVEPOINT " ^ sp))
+        with _ -> ()
+    in
     match create () with
     | () ->
+        release ();
         set_state "ready" None;
         Ok ()
     | exception Store_sig.Pg_error m ->
+        rollback ();
         set_state "failed" (Some m);
         Error (Err.make Err.Bm25_not_created ("creating bm25 index failed: " ^ m))
 
@@ -1513,10 +1535,11 @@ let enqueue_job (st : t) ~(kind : job_kind) ~(base_id : string) ~(dedupe_key : s
         exec st
           (Printf.sprintf
              "INSERT INTO %s (kind, knowledge_base_id, dedupe_key, payload, priority, max_attempts, available_at) \
-              VALUES (%s, %s::uuid, %s, %s, %d, %d, now()) \
+              VALUES (%s, %s, %s, %s, %d, %d, now()) \
               ON CONFLICT (dedupe_key) WHERE status IN ('queued', 'running') DO NOTHING RETURNING %s"
-             (tbl st "knowledge_index_jobs") (lit (job_kind_to_sql kind)) (lit base_id) (lit key)
-             (json_lit payload) priority (max 1 max_attempts) job_cols)
+             (tbl st "knowledge_index_jobs") (lit (job_kind_to_sql kind))
+             (if base_id = "" then "NULL" else lit base_id ^ "::uuid")
+             (lit key) (json_lit payload) priority (max 1 max_attempts) job_cols)
       in
       match inserted with
       | [ r ] -> decode_job r
