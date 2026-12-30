@@ -41,7 +41,11 @@ let test_mirror () =
 
 let test_bridge () =
   let env = `Assoc [ ("cell_id", `String "c-1"); ("seq", `Int 1); ("hash", `String "h"); ("kind", `String "heartbeat"); ("payload", `Assoc []); ("ts", `String "now"); ("sig", `String "bad") ] in
-  check (not (Cell_audit.bridge_verify ~key:"k" env)) "bad sig"
+  check (not (Cell_audit.bridge_verify ~key:"k" env)) "bad sig";
+  let body = Cell_audit.bridge_body env in
+  let sig_ = Digestif.SHA256.(to_hex (hmac_string ~key:"k" (Json_util.canonical_json body))) in
+  let signed = match env with `Assoc f -> `Assoc (("sig", `String sig_) :: List.remove_assoc "sig" f) | _ -> env in
+  check (Cell_audit.bridge_verify ~key:"k" signed) "good sig"
 
 let () =
   List.iter (fun (name, f) -> try f (); print_endline ("ok - " ^ name) with e -> Printf.eprintf "FAIL - %s: %s\n" name (Printexc.to_string e); exit 1)
