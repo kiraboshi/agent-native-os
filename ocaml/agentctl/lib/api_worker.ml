@@ -30,8 +30,8 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
                   (fun raw ->
                     let line = String.trim raw in
                     line <> ""
-                    && not (line.[0] = '[' && line.[String.length line - 1] = ']')
-                    && not (String.contains line '='))
+                    && (not (line.[0] = '[' && line.[String.length line - 1] = ']'))
+                    && (not (String.contains line '=') || String.trim (snd (String.split_on_char '=' line |> fun xs -> (List.hd xs, String.concat "=" (List.tl xs)))) = ""))
                   lines
               in
               if malformed then `Assoc [ ("ok", `Bool false) ]
