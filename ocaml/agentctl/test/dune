@@ -232,3 +232,8 @@
  (name test_shared_vhost)
  (modules test_shared_vhost)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_api_envelope)
+ (modules test_cell_api_envelope)
+ (libraries agentctl_core yojson unix))
