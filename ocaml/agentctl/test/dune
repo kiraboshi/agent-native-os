@@ -387,3 +387,8 @@
  (name test_spawn_contract)
  (modules test_spawn_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_session_env_contract)
+ (modules test_session_env_contract)
+ (libraries agentctl_core yojson unix))
