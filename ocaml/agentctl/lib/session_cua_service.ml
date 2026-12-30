@@ -36,6 +36,7 @@ let run ~root ~sid =
       let socket = cua_socket sid in
       let browser_socket = cua_browser_socket sid in
       let env = Session_start_service.base_env runtime sid data in
+      let _telemetry_ok = disable_telemetry ~cua ~env in
       let pidfile = cua_pidfile runtime sid in
       let sdir = State_store.session_dir runtime sid in
       let logdir = Filename.concat sdir "logs" in
@@ -50,6 +51,10 @@ let run ~root ~sid =
           try
             let dp_pid = Host_executor.spawn_detached_env ~argv:(bounded_argv ~cua ~socket ~pidfile:(Filename.concat logdir "cua.pid") ~manifest:dp) ~env ~log_path:(Filename.concat logdir "cua.log") ~pidfile:(Filename.concat logdir "cua.pid") in
             let bp_pid = Host_executor.spawn_detached_env ~argv:(bounded_argv ~cua ~socket:browser_socket ~pidfile:(Filename.concat logdir "cua-browser.pid") ~manifest:bp) ~env ~log_path:(Filename.concat logdir "cua-browser.log") ~pidfile:(Filename.concat logdir "cua-browser.pid") in
+            let wait_socket path =
+              let rec loop n = if Sys.file_exists path then true else if n <= 0 then false else (Unix.sleepf 0.1; loop (n - 1)) in loop 100
+            in
+            if not (wait_socket socket && wait_socket browser_socket) then failwith "bounded CUA socket did not appear";
             let data = Session_start_service.update_pid runtime sid data "cua" dp_pid in
             let data = Session_start_service.update_pid runtime sid data "cua_browser" bp_pid in
             State_store.write_session runtime sid data;
@@ -67,6 +72,8 @@ let run ~root ~sid =
       else (
         ignore (Audit_store.append_cell root sid ~action:"cua_bounded_failed" ~detail:(`Assoc [ ("reason", `String "bounded runtime unavailable") ]));
         let pid = Host_executor.spawn_detached_env ~argv:(standard_argv ~cua ~socket ~pidfile) ~env ~log_path:(Filename.concat logdir "cua.log") ~pidfile in
+        let rec wait_socket n = if Sys.file_exists socket then true else if n <= 0 then false else (Unix.sleepf 0.1; wait_socket (n - 1)) in
+        if not (wait_socket 150) then failwith "CUA daemon socket did not appear";
         let data = Session_start_service.update_pid runtime sid data "cua" pid in
         let data = match data with `Assoc f -> `Assoc (("cua_mode", `String "standard") :: List.remove_assoc "cua_mode" f) | _ -> data in
         State_store.write_session runtime sid data;
