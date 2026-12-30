@@ -582,3 +582,8 @@
  (name test_cell_provision_contract)
  (modules test_cell_provision_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_audit_contract)
+ (modules test_cell_audit_contract)
+ (libraries agentctl_core yojson unix))
