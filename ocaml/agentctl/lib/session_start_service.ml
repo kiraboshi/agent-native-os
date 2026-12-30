@@ -37,6 +37,14 @@ let run ~root ~sid =
   | Error e -> Json_util.error "no_such_session" e
   | Ok (_, data) ->
       (try
+         let required = Session_start_contract.required_processes ~network_mode:(Json_util.string_default "network_mode" data "host") ~atspi:(Json_util.bool_default "atspi" data false) ~cua_mode:(Json_util.string_default "cua_mode" data "standard") in
+         let pids = match Json_util.member "pids" data with Some (`Assoc xs) -> xs | _ -> [] in
+         let alive = List.for_all (fun k -> match List.assoc_opt k pids with Some (`Int pid) -> Host_executor.pid_alive pid | _ -> false) required in
+         if Session_start_contract.already_running ~status:(Json_util.string_default "status" data "") ~alive then
+           Json_util.with_ok true (`Assoc [ ("session", `String sid); ("status", `String "running"); ("already_running", `Bool true) ])
+         else (
+         let data = match data with `Assoc f -> `Assoc (("status", `String "starting") :: List.remove_assoc "status" f) | _ -> data in
+         State_store.write_session runtime sid data;
          let display = Json_util.int_default "display" data 98 in
          let http = Json_util.int_default "http_port" data 18765 in
          let cdp = Json_util.int_default "cdp_port" data 9225 in
@@ -73,5 +81,5 @@ let run ~root ~sid =
          let data = match data with `Assoc f -> `Assoc (("status", `String "running") :: List.remove_assoc "status" f) | _ -> data in
          State_store.write_session runtime sid data;
          ignore (Audit_store.append_cell root sid ~action:"session_started" ~detail:(`Assoc [ ("session", `String sid) ]));
-         Json_util.with_ok true (`Assoc [ ("session", `String sid); ("status", `String "running"); ("pids", (match Json_util.member "pids" data with Some v -> v | None -> `Assoc [])) ])
+         Json_util.with_ok true (`Assoc [ ("session", `String sid); ("status", `String "running"); ("pids", (match Json_util.member "pids" data with Some v -> v | None -> `Assoc [])) ]))
        with Failure e -> Json_util.error "session_start_failed" e)
