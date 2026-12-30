@@ -132,3 +132,8 @@
  (name test_demo_evidence)
  (modules test_demo_evidence)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_mirror_store)
+ (modules test_mirror_store)
+ (libraries agentctl_core yojson unix))
