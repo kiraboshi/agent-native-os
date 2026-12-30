@@ -1071,3 +1071,9 @@
  (name test_audit_cli_service)
  (modules test_audit_cli_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_task_service)
+ (modules test_session_task_service)
+ (libraries agentctl_core yojson unix str))
