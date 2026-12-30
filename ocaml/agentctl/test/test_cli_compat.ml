@@ -23,4 +23,7 @@ let () =
   check (Cli_compat.normalize [ "host"; "create"; "--id"; "h1"; "--network-policy"; "host" ] = [ "host"; "create"; "h1"; "--network-policy"; "host" ]) "host id";
   check (Cli_compat.normalize [ "host"; "show"; "--id"; "h1" ] = [ "host"; "show"; "h1" ]) "host show";
   check (Cli_compat.normalize [ "approve"; "request"; "--action"; "exec"; "--detail"; "{}"; "--ttl"; "60" ] = [ "approve"; "request"; "exec"; "{}"; "--ttl"; "60" ]) "approve request";
+  let n = Cli_compat.normalize [ "--root"; "/tmp/r"; "--host"; "h1"; "list" ] in
+  check (List.mem "--root" n && List.mem "/tmp/r/hosts/h1" n) "host root rewrite";
+  check (not (List.mem "--host" n)) "host removed";
   print_endline "ok - cli compat"

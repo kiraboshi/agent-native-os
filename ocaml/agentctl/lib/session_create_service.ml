@@ -22,10 +22,46 @@ let parse_env items =
   in
   go [] items
 
-let create ~root ~display ~cdp_port ~http_port ~network_mode ~fail_closed ~sandbox ~fs_grants ~device_grants ~service_account ~force ~environment =
+let host_policy_of_root root =
+  match State_store.read_json (Filename.concat root "state.json") with
+  | Ok j -> Policy.host_network_policy ~state:j ()
+  | Error _ -> "isolated"
+
+let toolchain_record () =
+  let stage = match Sys.getenv_opt "AGENTCTL_STAGE_DIR" with Some v when String.trim v <> "" -> String.trim v | _ -> "/var/lib/agentctl-service" in
+  let cur = Filename.concat stage "current" in
+  if not (Sys.file_exists (Filename.concat cur "bin") && Sys.is_directory (Filename.concat cur "bin")) then None
+  else
+    let lock =
+      match State_store.read_file (Filename.concat stage "current.lock") with Some s -> String.trim s | None -> ""
+    in
+    let real =
+      try Unix.realpath cur with _ -> cur
+    in
+    Some (`Assoc [ ("store_path", `String real); ("bin", `String (Filename.concat cur "bin")); ("out_link", `String cur); ("lock", `String lock) ])
+
+let port_in_use port =
+  Net_probe.tcp_open ~host:"127.0.0.1" ~port ~timeout:0.2
+
+let normalize_fs_grants fs =
+  List.map (fun g -> match g with `Assoc f -> `Assoc (List.map (fun (k, v) -> if k = "path" then (k, `String (try Unix.realpath (Json_util.string_default "path" g "") with _ -> Json_util.string_default "path" g "")) else (k, v)) f) | _ -> g) fs
+
+let create ?(host_id = None) ~root ~display ~cdp_port ~http_port ~network_mode ~fail_closed ~sandbox ~fs_grants ~device_grants ~service_account ~force ~environment () =
+  let host_policy = host_policy_of_root root in
+  let resolved_network =
+    match Session_create_validation.network_mode ~host_policy ~requested:(Some network_mode) with
+    | Ok m -> m
+    | Error e -> ignore e; network_mode
+  in
+  let network_mode = if host_policy = "isolated" then "isolated" else resolved_network in
   let rt = runtime root in
   let sid = Session_store.session_id_of_display display in
   let sdir = State_store.session_dir rt sid in
+  if port_in_use cdp_port then Error (Session_create.port_in_use_error ~kind:"cdp" ~port:cdp_port)
+  else if port_in_use http_port then Error (Session_create.port_in_use_error ~kind:"http" ~port:http_port)
+  else if Sys.file_exists (Printf.sprintf "/tmp/.X11-unix/X%d" display) then Error (Session_create.display_socket_error ~display)
+  else if List.exists (fun p -> String.length p = 0 || p.[0] <> '/') device_grants then Error "agentctl: --device-grant expects an absolute path"
+  else
   if Sys.file_exists (State_store.session_state_path rt sid) && not force then Error (Session_create_validation.existing_session_error ~id:sid)
   else
     let missing = Session_create_validation.missing_isolation_tools ~network_mode ~available:[ "unshare"; "nsenter"; "ip" ] in
@@ -50,9 +86,14 @@ let create ~root ~display ~cdp_port ~http_port ~network_mode ~fail_closed ~sandb
             | Ok data ->
                 let data = match data with
                   | `Assoc f ->
-                      let fields = [ ("fail_closed", `Bool fail_closed); ("sandbox", `Bool sandbox); ("fs_grants", `List fs); ("device_grants", `List (List.map (fun p -> `String p) device_grants)) ]
+                      let fs = normalize_fs_grants fs in
+                      let fields =
+                        [ ("fail_closed", `Bool fail_closed); ("sandbox", `Bool sandbox); ("fs_grants", `List fs); ("device_grants", `List (List.map (fun p -> `String p) device_grants)) ]
                         @ (match service_account with Some a -> [ ("service_account", `String a) ] | None -> [])
-                        @ (match env with [] -> [] | xs -> [ ("environment", `Assoc (List.map (fun (k, v) -> (k, `String v)) xs)) ]) in
+                        @ (match host_id with Some h -> [ ("host_id", `String h) ] | None -> [])
+                        @ (match toolchain_record () with Some tc -> [ ("toolchain", tc) ] | None -> [])
+                        @ (match env with [] -> [] | xs -> [ ("environment", `Assoc (List.map (fun (k, v) -> (k, `String v)) xs)) ])
+                      in
                       `Assoc (fields @ f)
                   | _ -> data
                 in

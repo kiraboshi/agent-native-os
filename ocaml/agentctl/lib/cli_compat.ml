@@ -42,6 +42,21 @@ let split_positionals_flags args =
 
 let normalize argv =
   let globals, rest = take_globals argv in
+  (* `--host h` selects <root>/hosts/h (Python configure_host semantics). *)
+  let host_opt = List.find_opt (fun (k, _) -> k = "--host") globals in
+  let root_opt = List.find_opt (fun (k, _) -> k = "--root") globals in
+  let globals =
+    match host_opt with
+    | None -> globals
+    | Some (_, h) ->
+        let base =
+          match root_opt with
+          | Some (_, r) when r <> "" -> r
+          | _ -> (match Sys.getenv_opt "AGENTCTL_ROOT" with Some v when String.trim v <> "" -> String.trim v | _ -> Sys.getcwd ())
+        in
+        let new_root = Filename.concat (Filename.concat base "hosts") h in
+        ("--root", new_root) :: List.filter (fun (k, _) -> k <> "--host" && k <> "--root") globals
+  in
   let global_args = List.concat_map (fun (k, v) -> if v = "" then [ k ] else [ k; v ]) globals in
   match rest with
   | "cell" :: action :: tail ->

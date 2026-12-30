@@ -446,7 +446,7 @@ let host_cmd =
 let session_runtime root = Filename.concat root "runtime"
 let session_list root = print_json (Session_store.list (session_runtime root)); 0
 let session_create root display cdp http network service_account fail_closed sandbox fs_grants device_grants environment force =
-  match Session_create_service.create ~root ~display ~cdp_port:cdp ~http_port:http ~network_mode:network ~fail_closed ~sandbox ~fs_grants ~device_grants ~service_account ~force ~environment with
+  match Session_create_service.create ~root ~display ~cdp_port:cdp ~http_port:http ~network_mode:network ~fail_closed ~sandbox ~fs_grants ~device_grants ~service_account ~force ~environment () with
   | Ok j -> print_json j; 0 | Error e -> fail "session_error" e
 let session_cua root sid = print_json (Session_cua_service.run ~root ~sid); 0
 let session_start root sid = print_json (Session_start_service.run ~root ~sid); 0
