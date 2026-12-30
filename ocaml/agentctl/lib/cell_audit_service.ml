@@ -18,8 +18,11 @@ let verify ~root ~cell_id =
       let out = Cell_audit.audit_view ~cell_id ~chains:!chains in
       let head_hash = Json_util.string_opt "head_hash" out in
       let updated = Cell_audit_commands.head_update ~cell ~head_hash in
-      if Json_util.bool_default "ok" out false then State_store.write_cell root cell_id updated
+      let ok = Json_util.bool_default "ok" out false in
+      if ok then (
+        if head_hash <> None then State_store.write_cell root cell_id updated;
+        Ok (out, true))
       else (
         State_store.write_cell root cell_id (Cell_audit_commands.quarantine_update ~cell:updated ~head_hash);
-        ignore (Audit_store.append_cell root cell_id ~action:"audit.broken" ~detail:(Cell_audit_commands.audit_broken_detail ~chains:!chains)));
-      Ok (out, Json_util.bool_default "ok" out false)
+        ignore (Audit_store.append_cell root cell_id ~action:"audit.broken" ~detail:(Cell_audit_commands.audit_broken_detail ~chains:!chains));
+        Ok (out, false))

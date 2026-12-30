@@ -25,31 +25,11 @@ let cell_show root cid =
   | Error e -> fail "no_such_cell" e
 
 let cell_audit root cid =
-  let cell = load_cell root cid in
-  let cdir = State_store.cell_dir root cid in
-  let main = Cell_audit.cell_verify_chain (Filename.concat (Filename.concat cdir "audit") "cell.jsonl") in
-  let chains = ref [ ("audit/cell.jsonl", main) ] in
-  let dsh_dir = Filename.concat (Filename.concat cdir "audit") "dsh" in
-  if Sys.file_exists dsh_dir then
-    Sys.readdir dsh_dir |> Array.to_list |> List.sort String.compare
-    |> List.iter (fun name ->
-           if Filename.check_suffix name ".jsonl" then
-             let p = Filename.concat dsh_dir name in
-             chains := !chains @ [ ("audit/dsh/" ^ name, Cell_audit.cell_verify_chain p) ]);
-  let comms = Filename.concat (Filename.concat (Filename.concat cdir "comms") "audit") "comms.jsonl" in
-  if Sys.file_exists comms then chains := !chains @ [ ("comms/audit/comms.jsonl", Cell_audit.cell_verify_chain comms) ];
-  let out = Cell_audit.audit_view ~cell_id:cid ~chains:!chains in
-  let head_hash = Json_util.string_opt "head_hash" out in
-  let updated = Cell_audit_commands.head_update ~cell ~head_hash in
-  if not (Json_util.bool_default "ok" out false) then
-    let quarantined = Cell_audit_commands.quarantine_update ~cell:updated ~head_hash in
-    State_store.write_cell root cid quarantined;
-    ignore
-      (Audit_store.append_cell root cid ~action:"audit.broken"
-         ~detail:(Cell_audit_commands.audit_broken_detail ~chains:!chains))
-  else if head_hash <> None then State_store.write_cell root cid updated;
-  print_json out;
-  if Json_util.bool_default "ok" out false then 0 else 1
+  match Cell_audit_service.verify ~root ~cell_id:cid with
+  | Error e -> fail "no_such_cell" e
+  | Ok (out, ok) ->
+      print_json out;
+      if ok then 0 else 1
 
 let cell_mirror root cid sub socket timeout =
   if sub = "listen" then (print_json (Cell_mirror_service.listen ~root ~socket ~timeout); 0)
