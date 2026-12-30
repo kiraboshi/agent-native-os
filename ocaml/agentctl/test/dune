@@ -432,3 +432,8 @@
  (name test_cell_api_result)
  (modules test_cell_api_result)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_cli_dispatch_contract)
+ (modules test_cell_cli_dispatch_contract)
+ (libraries agentctl_core yojson unix))
