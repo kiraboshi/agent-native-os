@@ -19,12 +19,15 @@ let msgboard_messages ~root ~cell_id ~channel ~limit =
   let port = port_of_cell c "msgboard" 8080 in
   let token = match Msgboard_service.operator_token ~root ~cell_id with Some t -> t | None -> "" in
   let headers = [ Msgboard_http_contract.auth_header ~token ] in
-  match Http_client.request ~host:"127.0.0.1" ~port ~method_:"GET" ~path:(Msgboard_http_contract.messages_path channel limit) ~headers ~body:None ~timeout:3.0 with
-  | { Dsh_api.status = 200; body; _ } -> (
-      try Msgboard_http_contract.messages_from_response ~data:(Yojson.Safe.from_string body) with _ -> [])
-  | _ -> []
+  (try
+     match Http_client.request ~host:"127.0.0.1" ~port ~method_:"GET" ~path:(Msgboard_http_contract.messages_path channel limit) ~headers ~body:None ~timeout:3.0 with
+     | { Dsh_api.status = 200; body; _ } -> (
+         try Msgboard_http_contract.messages_from_response ~data:(Yojson.Safe.from_string body) with _ -> [])
+     | _ -> []
+   with _ -> [])
 
 let online_wait ~root ~cell_id ~timeout =
+  let timeout = match Sys.getenv_opt "AGENTCTL_BOOTSTRAP_ONLINE_TIMEOUT" with Some v -> (try float_of_string v with _ -> timeout) | None -> timeout in
   let deadline = Unix.gettimeofday () +. timeout in
   let rec loop () =
     if List.exists (fun channel -> List.exists Bootstrap_tail_contract.is_online_message (msgboard_messages ~root ~cell_id ~channel ~limit:50)) Bootstrap_tail_contract.online_channels then true
