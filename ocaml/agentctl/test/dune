@@ -147,3 +147,8 @@
  (name test_cell_config)
  (modules test_cell_config)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_cell_lifecycle)
+ (modules test_cell_lifecycle)
+ (libraries agentctl_core yojson unix))
