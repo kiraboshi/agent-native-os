@@ -11,7 +11,7 @@ depends_on: [adr/0004-sandbox-policy-one-document]
 # Sandbox policy and backends
 
 **Status:** Current contract
-**Last verified:** 2026-12-30 — against `sandbox/config.py`, `sandbox/unkernel_mux.mjs`, `flake.nix` and README "unkernel sandbox spike" at `master` `8f99f7d`; the wasm tier remains experimental and live e2e results are not re-run here.
+**Last verified:** 2026-12-30 — checked against `sandbox/config.py` (keys, mount guard, `qemu-argv`, `qemu-mounts`, `qemu_disk_create_argv`, `unkernel_options`, `display-plan`, `policy`, `cgroup_limits`, `network_plan`, `egress_rules`, `egress_nft_script`), `sandbox/unkernel_mux.mjs`, `flake.nix`, `src/agentctl.py` (`_load_sandbox_policy`, `ensure_cgroup`, `apply_egress_policy`, `host_network_policy`) and README "unkernel sandbox spike" at `master` `8f99f7d`; the wasm tier remains experimental and live e2e results are not re-run here.
 **Decision:** [ADR-0004](../adr/0004-sandbox-policy-one-document.md).
 
 Exact keys, defaults and functions are owned by `sandbox/config.py` (`--help`, `validate`, `policy FILE`). The spike notes are in [spec/unkernel-sandbox-research.md](../../spec/unkernel-sandbox-research.md).
@@ -32,13 +32,13 @@ One JSON document describes a sandbox:
 | Function | Backend |
 |---|---|
 | `cgroup_limits()` | cgroup v2 `memory.max`/`cpu.max`/`pids.max` for the display tier |
-| `display-plan` | display session netns and loopback bind plan |
+| `display-plan` | display session netns mode, bind-mount and loopback-port plan |
 | `qemu-argv`, `qemu-mounts`, `qemu_disk_create_argv` | QEMU `-m`, `-smp`, `-virtfs`, `-netdev`, workspace qcow2 disk |
-| `unkernel_options()` | unkernel `memoryMiB`, `cpus`, 9p mounts, `directBackend`, `vm.connect` |
-| `network_plan()`, `egress_rules()`, `egress_nft_script()` | network mode and nftables `agentos_egress` rules |
+| `unkernel_options()` | unkernel `memoryMiB`, `cpus`, 9p mounts, `net` `none`/`host` (`unkernel_mux.mjs` maps `host` to `directBackend()`) |
+| `network_plan()`, `egress_rules()`, `egress_nft_script()` | network mode and nftables `inet agentos_egress` output chain (`out`, policy drop) |
 | `policy FILE` | prints limits, network plan and backend argv for a document |
 
-`agentctl create --sandbox-config FILE` records the policy on the session (`state.json`, `status` shows `sandbox_policy`) and derives cgroup limits from `resources` unless `AGENTCTL_CGROUP_*` overrides them.
+`agentctl create --sandbox-config FILE` records the policy on the session (`state.json`, `status` shows `sandbox_policy`) and derives cgroup limits from `resources` unless `AGENTCTL_CGROUP_PIDS_MAX`, `AGENTCTL_CGROUP_MEMORY_MAX` or `AGENTCTL_CGROUP_CPU_MAX` override them.
 
 ## Mount guard
 
@@ -52,14 +52,14 @@ Mounts: unkernel uses `nodeFs(host)` over 9p (`ro` enforced by the 9p server); Q
 
 ## Egress ownership
 
-Egress policy is owned by the control layer: `agentctl start` applies it inside the session netns (`apply_egress_policy`), records it as `egress_policy` and audits it. Host policy: `agentctl host create --network-policy isolated|host|egress`; an isolated host is a ceiling.
+Egress policy is owned by the control layer: `agentctl start` applies it inside the session netns (`apply_egress_policy`), records it as `egress_policy` and audits it. Host policy: `agentctl host create --network-policy isolated|host|egress`; an isolated host is a ceiling (an `egress` host keeps sessions in a loopback netns).
 
 ## Backends
 
 | Backend | Maturity |
 |---|---|
 | display (bwrap + netns) | production path for broker sessions |
-| QEMU | full VM; TCG works without KVM; test VM for privileged checks |
+| QEMU | full VM; TCG (`-cpu max`) works without KVM; test VM for privileged checks |
 | unkernel (wasm Linux) | experimental: aarch64 guest only, no GPU/display, no host x86-64 binaries |
 
 ## Related

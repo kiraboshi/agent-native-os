@@ -13,19 +13,21 @@ status: current
 
 # Adding the llmproxy gateway to a DSH profile
 
-The gateway runs as a user systemd unit on `127.0.0.1:18080`.
+The gateway runs as a system systemd unit on `127.0.0.1:18080` (installed and
+enabled by `sudo scripts/provision-host.sh --apply`).
 
 ## 1. Start the gateway
 
 ```sh
-systemctl --user status llmproxy.service      # should be active
-systemctl --user restart llmproxy.service     # after upgrading the binary
+systemctl status llmproxy.service      # should be active (root unit)
+sudo systemctl restart llmproxy.service  # after upgrading the binary
 curl -s http://127.0.0.1:18080/health
 ```
 
-The unit lives at `~/.config/systemd/user/llmproxy.service` and is enabled
-for `default.target`. `loginctl enable-linger $USER` keeps it running while
-you are logged out.
+The unit lives at `/etc/systemd/system/llmproxy.service` (from
+`systemd/llmproxy.service`, `WantedBy=multi-user.target`), runs as root and
+is enabled at boot by `provision-host.sh`; no `--user` unit or linger is
+involved.
 
 ## 2. Put the proxy key in the DSH credentials file
 

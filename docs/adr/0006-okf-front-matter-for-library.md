@@ -13,7 +13,7 @@ date: 2026-12-30
 **Date:** 2026-12-30
 **Confidence:** firm
 **Depends-on:** [ADR-0001](0001-documentation-as-context-architecture.md)
-**Constraints-established:** The knowledge service indexes the repository at the default branch and treats every Markdown file except `index.md` and `log.md` as an OKF concept; maintained pages declare `type`, `title`, `description`, `tags` and `status`, and `last_verified` where they describe implementation; library references (`doc:`, `decision:`, `plan:`, `evaluation:`) name paths under `docs/`.
+**Constraints-established:** The knowledge service indexes a registered project's path at the default branch (`docs/` unless registered otherwise; `project_register` currently sets `whole_repo = false`) and treats every Markdown file except `index.md` and `log.md` as an OKF concept; maintained pages declare `type`, `title`, `description`, `tags` and `status`, and `last_verified` where they describe implementation; library references (`doc:`, `decision:`, `plan:`, `evaluation:`) name paths under the library root (`docs/` for library references, as `library_resolve` assumes).
 **Supersedes:** none
 
 ## Context
@@ -22,7 +22,7 @@ The knowledge service (`ocaml/agentkb`) registers a project with a docs path (de
 
 ## Decision
 
-- The project is registered for the whole repository (`docs_path` set to the repository root) so `docs/`, `spec/` and `AGENTS.md` are indexed.
+- The target is that the project is registered for the whole repository (`docs_path` set to the repository root) so `docs/`, `spec/` and `AGENTS.md` are indexed. Current code: registration takes an optional `path` (default `docs/`) and always stores `whole_repo = false`; `agentkb project add` passes no path. Indexing `spec/` and `AGENTS.md` therefore needs a code change or a registration with `path: ""`, and until then those pages carry front matter but are not in the library.
 - Every maintained Markdown file starts with front matter: `type`, `title`, `description`, `tags`, `status`; `last_verified` where implementation is described; optional `supersedes`, `depends_on`, `links`.
 - Types and statuses follow the list in the [documentation policy](../DOCUMENTATION.md#front-matter).
 - Library references in `docs/` documents name paths under `docs/` (the library root is the repository, but library kinds resolve under `docs/`, as in `library_resolve`).

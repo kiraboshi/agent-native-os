@@ -10,18 +10,18 @@ last_verified: 2026-12-30
 # Testing and evidence
 
 **Status:** Current contract
-**Last verified:** 2026-12-30 — test locations at `master` `8f99f7d`; not re-run.
+**Last verified:** 2026-12-30 — test files, classes and commands checked against `sandbox/test_*.py`, `src/test_agentctl_*.py`, `ocaml/*/test/`, `dsh/plugins/*/package.json`, `scripts/test-shared-vhost-vm.sh` and `scripts/check-docs.py` at `master` `8f99f7d`; tests were not re-run.
 
 ## Tiers
 
 | Tier | Runs | Where |
 |---|---|---|
-| Policy unit tests | `sandbox/config.py` (`validate`, `qemu-argv`, `display-plan`, `policy`, mount guard) | host, no privileges |
-| Controller and cell unit tests | `src/test_agentctl_policy.py`, `src/test_agentctl_cell.py` (`python3 -m unittest`) | host, no privileges |
-| OCaml tests | `dune runtest` in `ocaml/agentkb` (live-PG contract skips without `pg_textsearch`), `ocaml/llmproxy` | host |
-| Plugin tests | `node --test` in `dsh/plugins/*/test/` | host, scratch `DSH_HOME` |
+| Policy unit tests | `sandbox/test_policy.py`, `sandbox/test_config.py` (run from `sandbox/` with `python3 -m unittest`, which imports `config.py`: `validate`, `qemu-argv`, `display-plan`, `policy`, system-tree mount guard); `sandbox/mount_e2e.sh` is a separate 9p mount e2e that needs node/QEMU | host, no privileges |
+| Controller and cell unit tests | `src/test_agentctl_policy.py`, `src/test_agentctl_cell.py` (`python3 -m unittest`; the VM classes in `test_agentctl_cell.py` skip without a reachable VM) | host, no privileges |
+| OCaml tests | `dune runtest` in `ocaml/agentkb` (unit suites plus `test_live_pg`, a throwaway-cluster contract that skips without PostgreSQL binaries and skips the bm25 test without `pg_textsearch`), `ocaml/llmproxy` (`test_proxy`) | host |
+| Plugin tests | `node --test` from the plugin directory (`npm test` in `dsh-knowledge`, `dsh-sandbox-agentos`, `dsh-xmpp-wake`; `dsh-sandbox-isolation-prompt` has no tests) | host, scratch `DSH_HOME` |
 | Documentation check | `python3 scripts/check-docs.py` | host |
-| VM tests | shared-vhost e2e, tier-2 `cell provision`, quota module: `scripts/test-shared-vhost-vm.sh` (`SharedVhostVmTests`, `Tier2VmTests`, `SharedVhostQuotaVmTests`) | QEMU test VM (prosody, bubblewrap, nftables in its `nix-install` snapshot); classes skip without a reachable VM |
+| VM tests | shared-vhost e2e, tier-2 `cell provision`, quota module: `scripts/test-shared-vhost-vm.sh` (`SharedVhostVmTests`, `Tier2VmTests`, `SharedVhostQuotaVmTests`) | QEMU test VM (prosody, bubblewrap, nftables in its `nix-install` snapshot); the script restores the `nix-install` snapshot when the VM is unreachable, runs the three classes, and stops the VM again unless it was already running or `--keep-running`; the classes skip without a reachable VM |
 | Live evidence | demo runs, probes | a named host and revision; recorded in `evidence/` |
 
 ## Rules
