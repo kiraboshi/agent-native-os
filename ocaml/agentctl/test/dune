@@ -502,3 +502,8 @@
  (name test_cell_quota_response)
  (modules test_cell_quota_response)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_comms_snapshot_response)
+ (modules test_comms_snapshot_response)
+ (libraries agentctl_core yojson unix))
