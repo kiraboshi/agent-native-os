@@ -336,6 +336,14 @@ let cell_snapshot root cid force =
 let cell_force_arg = Arg.(value & flag & info [ "force" ] ~doc:"Force snapshot")
 let cell_snapshot_t = Term.(const cell_snapshot $ root_arg_cell $ cell_id_arg $ cell_force_arg)
 
+
+let cell_clone root cid to_spec force =
+  match Cell_clone_service.clone ~root ~source_id:cid ~target_spec:to_spec ~_force:force with
+  | Ok j -> print_json j; 0
+  | Error e -> fail "clone_error" e
+let cell_to_arg = Arg.(value & opt (some string) None & info [ "to" ] ~docv:"SPEC")
+let cell_clone_t = Term.(const cell_clone $ root_arg_cell $ cell_id_arg $ cell_to_arg $ cell_force_arg)
+
 let cell_cmd =
   let doc = "Inspect agentctl cells using the pure OCaml state layer." in
   let info = Cmd.info "cell" ~version ~doc in
@@ -356,6 +364,7 @@ let cell_cmd =
       Cmd.v (Cmd.info "destroy" ~doc:"Destroy a cell state root.") cell_destroy_t;
       Cmd.v (Cmd.info "exec" ~doc:"Run a one-shot command in a cell.") cell_exec_t;
       Cmd.v (Cmd.info "snapshot" ~doc:"Create a cell snapshot.") cell_snapshot_t;
+      Cmd.v (Cmd.info "clone" ~doc:"Clone a stopped cell.") cell_clone_t;
       Cmd.v (Cmd.info "evidence" ~doc:"Collect cell evidence.") cell_evidence_t;
       Cmd.v (Cmd.info "provision" ~doc:"Run cell provisioning checks/actions.") cell_provision_t;
       Cmd.v (Cmd.info "doctor" ~doc:"Run cell runtime doctor checks.") cell_doctor_t;
