@@ -15,7 +15,7 @@ let validate_params ~action ~cell_id ~text ~command ~confirm ~yes =
   else if action = "prompt" && (match text with Some t -> String.trim t = "" | None -> true) then Error prompt_missing
   else if action = "exec" && command = [] then Error exec_missing
   else if action = "destroy" && not yes && confirm <> cell_id then
-    Error (Json_util.error "confirm_required" (Printf.sprintf "destroy needs confirm equal to %s" (Option.value ~default:"" cell_id)))
+    Error (Json_util.error "confirm_required" (Printf.sprintf "destroy needs --confirm %s (or --json --yes)" (Option.value ~default:"" cell_id)))
   else Ok ()
 
 let add_ok ~rc d =
