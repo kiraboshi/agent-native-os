@@ -447,3 +447,8 @@
  (name test_shared_vhost_commands)
  (modules test_shared_vhost_commands)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_dsh_web_commands)
+ (modules test_dsh_web_commands)
+ (libraries agentctl_core yojson unix str))
