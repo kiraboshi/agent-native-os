@@ -26,6 +26,7 @@ let test_spec () =
   check (List.exists (fun e -> String.contains e 't') (Spec.validate bad)) "bad tier";
   check (match Spec.parse_duration "8h" with Ok n -> n = 28800 | _ -> false) "duration";
   check (match Spec.parse_duration "-1h" with Error _ -> true | _ -> false) "negative duration";
+  check (match Spec.parse_duration "0h" with Ok n -> n = 0 | _ -> false) "zero duration";
   check (Spec.to_json s |> Yojson.Safe.to_string |> String.length > 0) "spec json"
 
 let test_canonical_json () =
