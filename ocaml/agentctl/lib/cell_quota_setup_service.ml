@@ -19,7 +19,21 @@ let setup ~root ~cell_id ~cell =
     | _ -> `Assoc [ ("provider_error", `String "no TRYMORSE_API_KEY credential on the controller") ]
   in
   let kf = key_file ~root ~cell_id in
-  let has_key = Sys.file_exists kf in
-  let base = [ ("state", `String state); ("has_key", `Bool has_key); ("tokens_per_hour", `Int (Quota_proxy_service.quota_tokens ~cell)) ] in
-  let merged = match provider_out with `Assoc f -> base @ f | _ -> base in
-  `Assoc merged
+  let key_out =
+    if Sys.file_exists kf then `Assoc [ ("has_key", `Bool true) ]
+    else
+      match run_llmproxy ~state ~args:[ "key"; "issue"; "--principal"; "cell-" ^ cell_id; "--provider"; provider; "--max-tokens-per-hour"; string_of_int (Quota_proxy_service.quota_tokens ~cell) ] with
+      | Error e -> `Assoc [ ("has_key", `Bool false); ("key_error", `String e) ]
+      | Ok out ->
+          let data = try Yojson.Safe.from_string out with _ -> `Assoc [] in
+          let key = Json_util.string_default "key" data "" in
+          if key <> "" then (
+            State_store.rec_mkdir (Filename.dirname kf);
+            let oc = open_out_gen [ Open_creat; Open_wronly; Open_text ] 0o600 kf in
+            output_string oc key; close_out oc);
+          `Assoc [ ("has_key", `Bool (key <> "")); ("key_id", match Json_util.member "id" data with Some v -> v | None -> `Null) ]
+  in
+  let base = [ ("state", `String state); ("tokens_per_hour", `Int (Quota_proxy_service.quota_tokens ~cell)) ] in
+  let provider_fields = match provider_out with `Assoc f -> f | _ -> [] in
+  let key_fields = match key_out with `Assoc f -> f | _ -> [] in
+  `Assoc (base @ provider_fields @ key_fields)
