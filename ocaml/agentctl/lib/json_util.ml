@@ -32,6 +32,12 @@ let with_ok ok (j : Yojson.Safe.t) : Yojson.Safe.t =
   | `Assoc f -> `Assoc (("ok", `Bool ok) :: f)
   | _ -> `Assoc [ ("ok", `Bool ok) ]
 
+let now_iso () =
+  let tm = Unix.gmtime (Unix.time ()) in
+  Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02d+00:00"
+    (tm.tm_year + 1900) (tm.tm_mon + 1) tm.tm_mday
+    tm.tm_hour tm.tm_min tm.tm_sec
+
 let rec canonical_json (j : Yojson.Safe.t) : string =
   match j with
   | `Assoc fields ->
