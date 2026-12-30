@@ -30,7 +30,7 @@ let validate ~action ~cell_id ~text ~command ~confirm ~yes =
       if requires_cell_id a && cell_id = None then Error (Json_util.error "cell_id_required" (Printf.sprintf "cell action %S needs cell_id" action))
       else if a = Prompt && (match text with Some t -> String.trim t = "" | None -> true) then Error (Json_util.error "prompt_missing" "cell prompt needs text")
       else if a = Exec && command = [] then Error (Json_util.error "exec_missing" "cell exec needs command")
-      else if a = Destroy && not yes && confirm <> cell_id then Error (Json_util.error "confirm_required" (Printf.sprintf "destroy needs confirm equal to %s" (Option.value ~default:"" cell_id)))
+      else if a = Destroy && not yes && confirm <> cell_id then Error (Json_util.error "confirm_required" (Printf.sprintf "destroy needs --confirm %s (or --json --yes)" (Option.value ~default:"" cell_id)))
       else Ok a
 
 let provision_defaults ~apply ~check ~uninstall =
