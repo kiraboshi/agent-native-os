@@ -35,6 +35,7 @@ let test_gateway_checks () =
   check (Cell_doctor_contract.gateway_config_not_configured_detail = "not configured (per-cell quota proxy mode)") "config not configured";
   check (not (ok (Cell_doctor_contract.gateway_bind_check ~host:"10.200.0.1" ~port:80 ~reachable:false))) "bind";
   check (ok (Cell_doctor_contract.gateway_bind_check ~host:"127.0.0.1" ~port:80 ~reachable:true)) "bind ok";
+  check (Cell_doctor_contract.gateway_bind_detail ~host:"127.0.0.1" ~port:80 ~reachable:true = "127.0.0.1:80 listening") "bind detail ok";
   check (not (ok (Cell_doctor_contract.cells_bridge_check ~ip_found:false ~present:false))) "bridge ip";
   check (Cell_doctor_contract.cells_bridge_failed_detail ~error:(String.make 200 'e') = "agentctl-cells0 check failed: " ^ String.make 120 'e') "bridge error detail";
   check (ok (Cell_doctor_contract.cells_bridge_check ~ip_found:true ~present:true)) "bridge ok";
