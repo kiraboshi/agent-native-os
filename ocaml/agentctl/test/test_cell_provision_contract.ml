@@ -6,6 +6,11 @@ let test_provision () =
   check (not (Cell_provision_contract.effective_check ~check:false ~uninstall:false ~apply:true)) "apply";
   let r = Cell_provision_contract.check_response ~cell_id:"c" ~check:true ~rc:0 ~stdout:"ok" ~stderr:"" in
   check (Json_util.bool_default "check" r false) "check";
+  let access = `Assoc [ ("ok", `Bool false) ] in
+  let fields = Tier2_access_contract.provision_check_access ~cell_id:"c" ~tier:"service-account" ~uid:1000 ~controller_access:access ~sudo_nsenter_ok:false in
+  let r = Cell_provision_contract.check_response_with_access ~cell_id:"c" ~check:true ~rc:0 ~stdout:"ok" ~stderr:"" ~access_fields:fields in
+  check (match Json_util.member "controller_access" r with Some _ -> true | None -> false) "access field";
+  check (match Json_util.member "hint" r with Some _ -> true | None -> false) "hint";
   check (Cell_provision_contract.needs_root_exit = 3) "root";
   check (Cell_provision_contract.apply_flag = "--apply") "flag";
   check (Cell_provision_contract.provisioned_status = "provisioned") "status"
