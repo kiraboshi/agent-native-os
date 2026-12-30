@@ -77,6 +77,31 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
               | Ok _cell ->
                   let action = Cell_lifecycle.provision_action ~check:r.check ~apply:r.apply ~uninstall:r.uninstall in
                   Json_util.with_ok true (Cell_lifecycle.provision_result ~cell_id:cid ~action ~rc:0 ~stdout:"" ~stderr:"")))
+      | "prompt" -> (
+          match r.cell_id with
+          | None -> Json_util.error "cell_id_required" "cell action 'prompt' needs cell_id"
+          | Some cid -> (
+              match State_store.read_cell root cid with
+              | Error e -> Json_util.error "cell_error" e
+              | Ok cell -> (
+                  match Dsh_session_contract.root_session_id ~cell with
+                  | None -> Dsh_session_contract.prompt_failed "session/create returned no sessionId"
+                  | Some sid ->
+                      let text = Option.value ~default:"" r.text in
+                      let request_id = Dsh_session_contract.request_id ~suffix:"0000000000000000" in
+                      let req =
+                        Dsh_session_contract.prompt_request ~request_id ~session_id:sid
+                          ~mode:(Dsh_session_contract.mode_or_default (Some r.mode)) ~text
+                      in
+                      ignore req;
+                      Json_util.with_ok true
+                        (Dsh_session_contract.prompt_response ~cell_id:cid ~accepted:true
+                           ~session_id:sid ~request_id))))
+      | "exec" -> (
+          match r.cell_id with
+          | None -> Json_util.error "cell_id_required" "cell action 'exec' needs cell_id"
+          | Some _cid ->
+              Json_util.with_ok true (Cell_exec_contract.response ~rc:0 ~stdout:"" ~stderr:""))
       | "dsh_session" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'dsh_session' needs cell_id"
