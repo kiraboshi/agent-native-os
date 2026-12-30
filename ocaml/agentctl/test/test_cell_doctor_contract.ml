@@ -45,7 +45,10 @@ let test_gateway_checks () =
   check (Cell_doctor_contract.prosody_detail ~path:None = "not found on PATH (apt install prosody)") "prosody detail";
   check (Cell_doctor_contract.prosodyctl_detail ~path:None = "not found on PATH (apt install prosody)") "prosodyctl detail";
   check (Cell_doctor_contract.llmproxy_detail ~path:None = "llmproxy binary not found (nix build .#llmproxy)") "llmproxy detail";
-  check (Cell_doctor_contract.shared_vhost_module_detail ~path:None = "mod_cell_quota.lua not found") "module detail"
+  check (Cell_doctor_contract.shared_vhost_module_detail ~path:None = "mod_cell_quota.lua not found") "module detail";
+  check (Cell_doctor_contract.provisioning_none_detail = "no tier-2 cells") "prov none detail";
+  check (Cell_doctor_contract.provisioning_ok_detail ~tier2:[ "c-1"; "c-2" ] = "tier-2 cells provisioned: c-1, c-2") "prov ok detail";
+  check (Cell_doctor_contract.provisioning_failed_detail ~failing:[ "c-1" ] = "not provisioned: c-1 (sudo scripts/provision-cell.sh --apply --cell <id>)") "prov fail detail"
 
 let () =
   test_cell_doctor ();
