@@ -43,22 +43,20 @@ let gateway_unreachable_check ~url ~error =
 
 let gateway_not_configured_check name detail =
   check ~name ~ok:true ~detail ~required:false
+let gateway_bind_detail ~host ~port ~reachable =
+  let base = Printf.sprintf "%s:%d" host port in
+  if reachable then base ^ " listening"
+  else if String.length host >= 7 && String.sub host 0 7 = "10.200." then
+    base ^ " not listening; bridge address " ^ host
+    ^ " requires agentctl-cells0 (sudo scripts/provision-cell.sh --apply --cell <id>)"
+  else base ^ " not listening"
 let gateway_health_detail ~url ~code = Printf.sprintf "%s/health HTTP %d" url code
 let gateway_unreachable_detail ~url ~error =
   Printf.sprintf "%s/health unreachable: %s" url (String.sub error 0 (min 120 (String.length error)))
 
 let gateway_bind_check ~host ~port ~reachable =
-  let base = Printf.sprintf "%s:%d" host port in
-  if reachable then
-    check ~name:"gateway-bind" ~ok:true ~detail:(base ^ " listening") ~required:false
-  else
-    let detail =
-      if String.length host >= 7 && String.sub host 0 7 = "10.200." then
-        base ^ " not listening; bridge address " ^ host
-        ^ " requires agentctl-cells0 (sudo scripts/provision-cell.sh --apply --cell <id>)"
-      else base ^ " not listening"
-    in
-    check ~name:"gateway-bind" ~ok:false ~detail ~required:false
+  check ~name:"gateway-bind" ~ok:reachable
+    ~detail:(gateway_bind_detail ~host ~port ~reachable) ~required:false
 
 let cells_bridge_failed_detail ~error =
   let err = String.sub error 0 (min 120 (String.length error)) in
