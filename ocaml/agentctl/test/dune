@@ -557,3 +557,8 @@
  (name test_msgboard_argv_contract)
  (modules test_msgboard_argv_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_shared_prosody_contract)
+ (modules test_shared_prosody_contract)
+ (libraries agentctl_core yojson unix))
