@@ -375,9 +375,14 @@ Closed in this cycle:
 Still open (tracked here):
 
 - The in-daemon account quota applies to in-band registration
-  (`user-registering`); `prosodyctl register` (the controller provisioning
-  path) writes storage directly and bypasses the hook, so it is guarded by
-  the controller-side budget check instead.
-- The VM base snapshot has no Prosody (operator installs it); `cell doctor`
-  now surfaces that. The unit tests run a throwaway Prosody on the host when
-  `prosody` is installed.
+  (`user-registering`). `prosodyctl register` runs in a separate process that
+  does not load host modules (verified: the quota module never loads, so
+  wrapping the auth provider cannot intercept it), and `prosodyctl` writes
+  storage directly without firing `user-registering`. The controller-side
+  budget check in `cell comms register` is therefore the enforcement for the
+  provisioning path; the in-daemon quota covers in-band registration only.
+- The VM base snapshot has no Prosody (operator installs it). `cell doctor`
+  and the README's "Cell runtime prerequisites" note now surface the required
+  packages; the unit tests run a throwaway Prosody on the host when
+  `prosody` is installed. The VM's own baseline is a shared resource and was
+  not modified.

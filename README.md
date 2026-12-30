@@ -650,6 +650,17 @@ client CLI.
 
 ## Notes and limitations
 
+- **Cell runtime prerequisites (operator-installed)**: the `agentctl cell`
+  stack needs packages the base OS image may not ship — `prosody` +
+  `prosodyctl` (XMPP, used by both per-cell and shared-vhost modes), the
+  `msgboard` source (host install or `MSGBOARD_SOURCE`), `bubblewrap` (tier-1
+  sandbox) and `nftables` (egress allowlist). Run `agentctl cell doctor` to
+  check them; it exits non-zero when a required dependency is missing. The
+  shared-vhost Prosody daemon is started by
+  `agentctl cell comms shared-vhost start` (with `run_as_root = true` for the
+  root-run controller), and its per-VirtualHost quota module lives in
+  `spec/prosody-modules/mod_cell_quota.lua`.
+
 - **Not yet in the full model**: per-task identities (tokens are per agent),
   the foreground lease / `ask`/`show`/`hide`/`borrow`/`point`, a policy engine
   finer than "admin = peer UID 0", a separate task/action ledger, and the
