@@ -1,6 +1,6 @@
 (** P2 cell bridge listener: bind, receive one envelope, update health. *)
 
-let run ~root ~socket ~timeout ~once ?(gap_timeout=0.0) ?cell ?key () =
+let run ~root ~socket ~timeout ~once ?(drain=false) ?(gap_timeout=0.0) ?cell ?key () =
   let path = Option.value ~default:(Cell_bridge_service.socket_path root) socket in
   if Sys.file_exists path then (try Unix.unlink path with _ -> ());
   let fd = Unix.socket Unix.PF_UNIX Unix.SOCK_DGRAM 0 in
@@ -24,7 +24,7 @@ let run ~root ~socket ~timeout ~once ?(gap_timeout=0.0) ?cell ?key () =
         | None -> `Assoc [ ("cells", `Assoc [ ("last_received_bytes", `Int n); ("last_received_at", `String (Json_util.now_iso ())) ]) ]
       in
       State_store.atomic_write ~mode:0o600 (Cell_bridge_service.health_path root) health;
-      if once then ()
+      if once || drain then ()
       else loop ()
     with Unix.Unix_error ((Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.EINTR), _, _) -> ()
   in

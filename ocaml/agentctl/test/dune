@@ -1150,3 +1150,9 @@
  (name test_registry_apply)
  (modules test_registry_apply)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_drain_service)
+ (modules test_cell_bridge_drain_service)
+ (libraries agentctl_core yojson unix str))

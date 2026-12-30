@@ -360,6 +360,7 @@ let cell_bridge root action socket timeout once gap_timeout cell key =
   match action with
   | "status" -> print_json (Cell_bridge_service.status ~root); 0
   | "listen" -> print_json (Cell_bridge_listener_service.run ~root ~socket ~timeout ~once ~gap_timeout ?cell ?key ()); 0
+  | "drain" -> print_json (Cell_bridge_listener_service.run ~root ~socket ~timeout ~once:false ~drain:true ~gap_timeout ?cell ?key ()); 0
   | _ -> fail "bridge_error" ("unknown bridge action: " ^ action)
 let cell_bridge_action_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"ACTION")
 let cell_bridge_socket_arg = Arg.(value & opt (some string) None & info [ "bridge-socket" ] ~docv:"PATH")
