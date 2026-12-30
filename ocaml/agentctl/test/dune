@@ -267,3 +267,8 @@
  (name test_egress_contract)
  (modules test_egress_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_host_audit)
+ (modules test_host_audit)
+ (libraries agentctl_core yojson unix))
