@@ -849,3 +849,9 @@
  (name test_fleet_service)
  (modules test_fleet_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bootstrap_service)
+ (modules test_cell_bootstrap_service)
+ (libraries agentctl_core yojson unix str))

@@ -1,0 +1,90 @@
+(** P2 bootstrap orchestration service. *)
+
+let port_of_cell cell name default =
+  match Json_util.member "ports" cell with
+  | Some (`Assoc f) -> (match List.assoc_opt name f with Some (`Int i) -> i | _ -> default)
+  | _ -> default
+
+let duration_seconds s =
+  let s = String.trim s in
+  if s = "" then 0.0
+  else
+    let n = String.length s in
+    let unit = s.[n - 1] in
+    let num = try float_of_string (String.sub s 0 (n - 1)) with _ -> (try float_of_string s with _ -> 0.0) in
+    match unit with 's' -> num | 'm' -> num *. 60.0 | 'h' -> num *. 3600.0 | 'd' -> num *. 86400.0 | _ -> num
+
+let run ~root ~cell_id ~only =
+  match State_store.read_cell root cell_id with
+  | Error e -> Json_util.error "no_such_cell" e
+  | Ok cell ->
+      if Json_util.string_default "status" cell "" = "QUARANTINED" then Bootstrap_contract.quarantined_error
+      else
+        let steps = Cell_bootstrap.selected_steps ~only in
+        let ok_step step detail =
+          ignore (Audit_store.append_cell root cell_id ~action:"cell.bootstrap_step" ~detail:(Bootstrap_contract.step_audit_record ~step ~detail));
+          Ok ()
+        in
+        let fail step msg =
+          ignore (Audit_store.append_cell root cell_id ~action:"cell.bootstrap_failed" ~detail:(Bootstrap_contract.failure_audit ~step ~error:msg));
+          let c = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> cell in
+          State_store.write_cell root cell_id (Bootstrap_contract.failed_update ~cell:c);
+          Error (Bootstrap_contract.failed_error ~step ~message:msg ~code:"bootstrap_failed")
+        in
+        let rec loop = function
+          | [] -> Ok ()
+          | step :: rest -> (
+              match step with
+              | "quota" -> (
+                  match State_store.read_cell root cell_id with
+                  | Error e -> fail "quota" e
+                  | Ok c ->
+                      let q = Quota_proxy_service.start ~root ~cell_id ~cell:c in
+                      if Json_util.bool_default "started" q false then ok_step "quota" (`Assoc [ ("port", `Int (Quota_proxy_service.quota_port ~cell:c)) ]) |> (function Ok () -> loop rest | Error e -> Error e)
+                      else fail "quota" (Json_util.string_default "error" q "quota proxy did not start"))
+              | "comms" -> (
+                  match State_store.read_cell root cell_id with
+                  | Error e -> fail "comms" e
+                  | Ok c -> (
+                      let r = Comms_service.start ~root ~cell_id ~cell:c in
+                      if Json_util.bool_default "ok" r false then (ignore (Msgboard_service.start ~root ~cell_id ~cell:c); match ok_step "comms" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
+                      else fail "comms" "comms_start failed"))
+              | "dsh" -> (
+                  match State_store.read_cell root cell_id with
+                  | Error e -> fail "dsh" e
+                  | Ok c ->
+                      let p = port_of_cell c "dsh_web" 3080 in
+                      let profile = match Json_util.member "dsh" c with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
+                      let env = Cell_lifecycle_service.base_env ~root ~cell_id ~cell:c in
+                      let bin = try Cell_lifecycle_service.dsh_binary () with _ -> "dsh" in
+                      ignore (Host_executor.spawn_detached_env ~argv:[ bin; "--profile"; profile; "--port"; string_of_int p; "--no-open" ] ~env ~log_path:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.log") ~pidfile:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.pid"));
+                      if Host_executor.wait_port ~port:p ~secs:30.0 () then (match ok_step "dsh" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
+                      else fail "dsh" "dsh_start failed")
+              | "seed" -> (match ok_step "seed" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
+              | "register" -> (
+                  let c = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> cell in
+                  let runtime = Filename.concat root "runtime" in
+                  let fleet_path = Fleet_register_contract.fleet_path ~runtime in
+                  let fleet = match State_store.read_json fleet_path with Ok j -> j | Error _ -> Fleet_register_contract.fleet_default in
+                  let rec_ = Fleet_register_contract.register_record ~cell_id ~tier:(Json_util.string_default "tier" c "same-uid") ~domain:(Comms_service.domain_of_cell c) ~port_base:(Json_util.int_default "port_base" c 0) ~display_base:(Json_util.int_default "display_base" c 0) ~registered_at:(Json_util.now_iso ()) in
+                  State_store.atomic_write fleet_path (Fleet_register_contract.register ~fleet ~cell_id ~record:rec_);
+                  match ok_step "register" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
+              | _ -> loop rest)
+        in
+        match loop steps with
+        | Error e -> e
+        | Ok () -> (
+            let c = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> cell in
+            let ttl = match Json_util.member "lifecycle" c with Some l -> Json_util.string_default "ttl" l "8h" | None -> "8h" in
+            let expires = Unix.gettimeofday () +. duration_seconds ttl in
+            let updated =
+              match c with
+              | `Assoc f ->
+                  let life = match List.assoc_opt "lifecycle" f with Some (`Assoc x) -> x | _ -> [] in
+                  let life = ("expires_at", `String (Printf.sprintf "%.0f" expires)) :: ("last_activity", `String (Json_util.now_iso ())) :: List.remove_assoc "expires_at" (List.remove_assoc "last_activity" life) in
+                  `Assoc (("status", `String "active") :: ("lifecycle", `Assoc life) :: List.remove_assoc "status" (List.remove_assoc "lifecycle" f))
+              | _ -> c
+            in
+            State_store.write_cell root cell_id updated;
+            ignore (Audit_store.append_cell root cell_id ~action:"cell.bootstrap_ok" ~detail:(`Assoc [ ("steps", `List (List.map (fun s -> `String s) (List.sort String.compare steps))) ]));
+            Bootstrap_contract.active_response ~cell_id)

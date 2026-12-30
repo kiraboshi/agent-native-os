@@ -112,13 +112,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
       | "bootstrap" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'bootstrap' needs cell_id"
-          | Some cid -> (
-              match State_store.read_cell root cid with
-              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
-              | Ok cell ->
-                  if Json_util.string_default "status" cell "" = "QUARANTINED" then
-                    Bootstrap_contract.quarantined_error
-                  else Json_util.with_ok true (Bootstrap_contract.active_response ~cell_id:cid)))
+          | Some cid -> Json_util.with_ok true (Cell_bootstrap_service.run ~root ~cell_id:cid ~only:None))
       | "provision" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'provision' needs cell_id"
