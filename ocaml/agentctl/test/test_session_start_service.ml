@@ -6,6 +6,10 @@ let () = with_root (fun root ->
   | Error _ -> failwith "create"
   | Ok data ->
       let sid = Json_util.string_default "id" data "" in
+      let bin = Filename.concat root "bin" in
+      State_store.rec_mkdir bin;
+      List.iter (fun n -> let p = Filename.concat bin n in let oc = open_out p in output_string oc "#!/bin/sh\nexit 0\n"; close_out oc; Unix.chmod p 0o755) [ "xauth"; "Xvfb"; "dbus-daemon"; "python3"; "xfwm4"; "chromium" ];
+      Unix.putenv "PATH" (bin ^ ":/usr/bin:/bin");
       let r = Session_start_service.run ~root ~sid in
       check (Json_util.bool_default "ok" r false || Json_util.member "error" r <> None) "response";
       print_endline "ok - session start service")
