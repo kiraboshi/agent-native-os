@@ -138,3 +138,43 @@ real-model run is one fixture/one question — it shows the summary tier can
 carry an older fact without a search, not a general win rate. Watch for wake
 bloat (a long wake taxes every step) — keep `wake.maxLines`/`maxBytes` and
 `wake.verbatimLines` bounded.
+
+
+## Eval: extracting from library + session memory
+
+`test/eval-knowledge.mjs` checks whether a new agent can use **both** sources
+and keep their authority straight. The fixture has a library (an accepted
+decision record and a plan) and a memory base (two turns, one carrying an
+older superseded claim); the questions need both, and the authority question
+is answered correctly only if the model trusts the library over memory.
+
+Arms: `full` (wake + library + memory tools), `no-memory` (memory disabled),
+`no-library` (memory tools only, run in a bare cwd with no library files).
+
+Real-model run (llmproxy Fireworks `deepseek-v4p1-flash-1214-ultrafast`,
+3 questions per arm; `pass` = required facts present, forbidden facts absent):
+
+| Arm | combine | authority | memory-only |
+|---|---|---|---|
+| full | pass | pass | pass |
+| no-memory | pass | pass | fail |
+| no-library | fail | fail | pass |
+
+So the eval discriminates: without memory the migration start date is
+missing; without the library the model trusts the superseded 30-day claim
+(and cannot confirm the 90-day decision). The mock-LLM mode (`EVAL_MODEL_PROFILE`
+unset) only checks the tool-call/wake mechanics, not answer quality.
+
+Run it with a real model by pointing at a profile that has a real provider
+route (e.g. the llmproxy route) and a live or mock service:
+
+```sh
+EVAL_MODEL_PROFILE=real EVAL_CWD=<fixture-project> DSH_HOME=<dsh-home> \
+DSH_KNOWLEDGE_TOKEN=… DSH_KNOWLEDGE_MEMORY_TOKEN=… \
+node test/eval-knowledge.mjs
+```
+
+Caveat: one fixture, three questions, one model — it is a discriminating
+smoke test, not a benchmark. The `no-library` arm is run in a bare temp cwd so
+the library cannot leak through the filesystem; without that isolation it
+would pass by reading `docs/` directly.

@@ -55,6 +55,9 @@ or the profile does not include the bundle.
 | `knowledge_pages_list` | Browse a directory in a base. |
 | `knowledge_discovery` | Orient in an unfamiliar base: concept catalog, clusters, entrypoints. |
 | `knowledge_entrypoints` | Ranked entrypoint pages (inbound/outbound links, headings); use when the base is unfamiliar or discovery is empty. |
+| `knowledge_graph` | The OKF concept graph of a base: typed concepts and edges (`supersedes`, `depends_on`, `relaxes`, `library_link`, `markdown_link`, `citation`). Use it for structure, then read the page. |
+| `knowledge_hypertext_ref` | A page's hypertext document in one call: title, headings with anchors, links with resolution state, backlinks. Prefer it over `links_ref` + `backlinks_ref` when orienting in a page. |
+| `knowledge_search_memory` | Targeted recall of session memory beyond the session-start wake. Memory only; cite turns by their `thread:` handle. |
 
 ## Workflow
 
@@ -69,9 +72,49 @@ or the profile does not include the bundle.
    product names, file names, headings) — not prose. No hits is usually
    phrasing: retry with different tokens.
 4. `knowledge_read_ref` the hit (add `#anchor` for a section). Follow
-   structure with `knowledge_links_ref` and `knowledge_backlinks_ref`.
+   structure with `knowledge_links_ref` and `knowledge_backlinks_ref`, or
+   read a page's whole hypertext document with `knowledge_hypertext_ref`.
+   For typed structure across a base use `knowledge_graph`.
 5. Cite. For evidence, decisions and provenance cite the result's
    `contentRef` (pinned to the exact bytes); a bare ref is navigation only.
+
+## Library and memory together
+
+The library is what the project has settled on; memory is what was said in
+past sessions. They answer different questions, and they can disagree.
+
+- **A question about what is true, decided or measured** → the library
+  first. Read the page; the library is authoritative within its scope.
+- **A question about what happened or what was tried** → memory (the wake,
+  then `knowledge_search_memory`). Memory is history, not authority.
+- **A question that spans both** ("what did we decide, and did we follow
+  through?") → library for the decision, memory for the follow-through.
+  When they disagree, the library wins; say so, and cite both.
+- **Never promote memory to authority.** A session statement is not a
+  decision until a library page says so. If memory holds something the
+  library lacks, say what the library is missing and propose the write-back.
+- The library indexes the default branch: a page edited in a worktree is
+  current in the checkout, not in the library, until it merges.
+
+## Extracting knowledge
+
+Extraction is a separate job from lookup: turning what you read (a page, a
+turn, a whole session) into something durable and cited. See
+references/extraction.md for the checklist; the short form:
+
+- **Decide the kind first** — a plan (intent), a decision (binding, with its
+  scope), an evaluation (measured result), or a note. If it is not one of
+  those, it is probably not worth writing.
+- **Keep the claim and its evidence together**: the claim, the number or
+  fact it rests on, the source `contentRef` it came from, and the date.
+  Drop process narration, tool logs and superseded drafts.
+- **Memory is input, not output.** Extract from a turn, then write to the
+  library through a Git PR (references/writing-back.md). Do not cite a turn
+  as the authority for a decision.
+- **State the scope and the status**: what this binds, for how long, and
+  what would supersede it.
+- **Say what is missing** rather than guessing: an unanswered question is
+  a useful output.
 
 ## What the documents are
 
