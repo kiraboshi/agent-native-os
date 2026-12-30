@@ -482,3 +482,8 @@
  (name test_token_leak_audit)
  (modules test_token_leak_audit)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_comms_register_contract)
+ (modules test_comms_register_contract)
+ (libraries agentctl_core yojson unix))
