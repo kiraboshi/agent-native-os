@@ -165,7 +165,8 @@ let start ~root ~cell_id =
               updated)
             else cell
           in
-          ignore (Cell_quota_setup_service.setup ~root ~cell_id ~cell);
+          let setup = Cell_quota_setup_service.setup ~root ~cell_id ~cell in
+          let key_id = Json_util.string_opt "key_id" setup in
           ignore (Cell_quota_service.rewrite_profile ~root ~cell_id ~cell);
           let comms = Comms_service.start ~root ~cell_id ~cell in
           if not (Json_util.bool_default "ok" comms false) then comms
@@ -180,7 +181,7 @@ let start ~root ~cell_id =
                   let q = match Json_util.member "quota" cell with Some v -> v | None -> `Assoc [] in
                   let q =
                     match q with
-                    | `Assoc qf -> `Assoc (("proxy", Cell_lifecycle_commands.quota_proxy_record ~started:qs ~port:qport ~key_id:None) :: List.remove_assoc "proxy" qf)
+                    | `Assoc qf -> `Assoc (("proxy", Cell_lifecycle_commands.quota_proxy_record ~started:qs ~port:qport ~key_id) :: List.remove_assoc "proxy" qf)
                     | _ -> q
                   in
                   `Assoc (("quota", q) :: List.remove_assoc "quota" f)
