@@ -31,7 +31,7 @@ let cell_verify_chain (path : string) : Yojson.Safe.t =
             else
               let given = match List.assoc_opt "hash" f with Some (`String s) -> s | _ -> "" in
               let body = `Assoc (List.filter (fun (k, _) -> k <> "hash") f) in
-              let want = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string body))) in
+              let want = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json body))) in
               if given <> want then (
                 ok := false;
                 first_bad := Some seq;
@@ -69,7 +69,7 @@ let mirror_verify (path : string) : Yojson.Safe.t =
             let p = Json_util.string_default "prev_mirror_hash" rec_ "" in
             let given = match List.assoc_opt "mirror_hash" f with Some (`String s) -> s | _ -> "" in
             let body = `Assoc (List.filter (fun (k, _) -> k <> "mirror_hash") f) in
-            let want = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string body))) in
+            let want = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json body))) in
             if p <> !prev then (ok := false; reason := Some (Printf.sprintf "line %d: prev_mirror_hash mismatch" i))
             else if given <> want then (ok := false; reason := Some (Printf.sprintf "line %d: mirror_hash mismatch" i))
             else (prev := given; last_hash := Some given)

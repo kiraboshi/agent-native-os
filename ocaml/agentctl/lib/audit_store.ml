@@ -22,7 +22,7 @@ let append path (record : Yojson.Safe.t) =
   in
   let fields = match record with `Assoc f -> List.filter (fun (k, _) -> k <> "seq" && k <> "prev_hash" && k <> "hash") f | _ -> [] in
   let rec_ = `Assoc (fields @ [ ("seq", `Int seq); ("prev_hash", `String prev) ]) in
-  let hash = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string rec_))) in
+  let hash = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json rec_))) in
   let rec_ = match rec_ with `Assoc f -> `Assoc (f @ [ ("hash", `String hash) ]) | _ -> rec_ in
   let oc = open_out_gen [ Open_creat; Open_append; Open_text ] 0o600 path in
   output_string oc (Yojson.Safe.to_string rec_ ^ "\n");
