@@ -135,16 +135,33 @@ let start_comms ~root ~cell_id ~cell =
   (pid, ok)
 
 let start_dsh ~root ~cell_id ~cell =
-  let port = port_of_cell cell "dsh_web" 3080 in
+  let port = if isolation_active ~cell then 3080 + 3080 else port_of_cell cell "dsh_web" 3080 in
   let profile = match Json_util.member "dsh" cell with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
   let env = base_env ~root ~cell_id ~cell in
+  let cmd = [ dsh_binary (); "--profile"; profile; "--port"; string_of_int port; "--no-open" ] in
   let pid =
-    spawn_with_env
-      ~argv:(isolated_argv ~cell_id ~cell [ dsh_binary (); "--profile"; profile; "--port"; string_of_int port; "--no-open" ])
-      ~env ~log_path:(logfile ~root cell_id "dsh")
-      ~pidfile:(pidfile ~root cell_id "dsh")
+    if isolation_active ~cell && Supervisor_service.supervisor_alive ~root cell_id then (
+      let ok = Supervisor_service.add ~root ~cell_id ~name:"dsh" ~cmd ~env:(Some env) in
+      if not ok then failwith "supervisor refused dsh service";
+      let pidfile = pidfile ~root cell_id "dsh" in
+      match State_store.read_file pidfile with Some s -> (try int_of_string (String.trim s) with _ -> 0) | None -> 0)
+    else
+      spawn_with_env
+        ~argv:(isolated_argv ~cell_id ~cell cmd)
+        ~env ~log_path:(logfile ~root cell_id "dsh")
+        ~pidfile:(pidfile ~root cell_id "dsh")
   in
-  let ok = Host_executor.wait_port ~port ~secs:30.0 () in
+  let ok =
+    if isolation_active ~cell then
+      let deadline = Unix.gettimeofday () +. 30.0 in
+      let rec loop () =
+        if Cell_probe_service.port_open ~root ~cell_id ~port ~host:"127.0.0.1" ~timeout:0.5 then true
+        else if Unix.gettimeofday () >= deadline then false
+        else (Unix.sleepf 0.25; loop ())
+      in
+      loop ()
+    else Host_executor.wait_port ~port ~secs:30.0 ()
+  in
   (pid, ok)
 
 let stop_pidfile ~root cell_id name =
@@ -207,6 +224,7 @@ let stop ~root ~cell_id =
       ignore (stop_pidfile ~root cell_id "dsh");
       ignore (Msgboard_service.stop ~root ~cell_id);
       ignore (Comms_service.stop ~root ~cell_id ~cell);
+      ignore (Supervisor_service.stop_supervisor ~root ~cell_id);
       ignore (Quota_proxy_service.stop ~root ~cell_id);
       let updated = Cell_lifecycle_commands.stopped_update ~cell in
       State_store.write_cell root cell_id updated;
