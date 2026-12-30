@@ -152,6 +152,11 @@ let cell_stop root cid =
 let cell_start_t = Term.(const cell_start $ root_arg_cell $ cell_id_arg)
 let cell_stop_t = Term.(const cell_stop $ root_arg_cell $ cell_id_arg)
 
+let dsh_init root cid =
+  match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_json (Dsh_profile_service.init ~root ~cell_id:cid ~cell); 0
+
+let cell_dsh_init_t = Term.(const dsh_init $ root_arg_cell $ cell_id_arg)
+
 let dsh_session root cid =
   let j = Dsh_service.session ~root ~cell_id:cid in
   print_json j;
@@ -290,7 +295,8 @@ let cell_comms_cmd =
 let cell_dsh_cmd =
   let info = Cmd.info "dsh" ~doc:"Run cell DSH operations." in
   Cmd.group info
-    [ Cmd.v (Cmd.info "session" ~doc:"Create or reuse the cell root DSH session.") cell_dsh_session_t;
+    [ Cmd.v (Cmd.info "init" ~doc:"Materialize the cell DSH profile.") cell_dsh_init_t;
+      Cmd.v (Cmd.info "session" ~doc:"Create or reuse the cell root DSH session.") cell_dsh_session_t;
       Cmd.v (Cmd.info "prompt" ~doc:"Send a prompt to the cell root DSH session.") cell_dsh_prompt_t ]
 
 let cell_list_t = Term.(const cell_list $ root_arg_cell)

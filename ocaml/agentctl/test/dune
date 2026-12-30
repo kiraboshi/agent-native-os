@@ -861,3 +861,9 @@
  (name test_comms_register_service)
  (modules test_comms_register_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_dsh_profile_service)
+ (modules test_dsh_profile_service)
+ (libraries agentctl_core yojson unix str))
