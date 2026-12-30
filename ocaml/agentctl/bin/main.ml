@@ -74,10 +74,16 @@ let cell_mirror root cid sub socket timeout =
 
 
 
-let cell_quota_show root cid =
+let cell_quota_show root cid sub =
   match State_store.read_cell root cid with
   | Error e -> fail "no_such_cell" e
-  | Ok cell -> print_json (Quota_proxy_service.show ~root ~cell_id:cid ~cell); 0
+  | Ok cell -> (
+      match sub with
+      | "show" | "" -> print_json (Cell_quota_service.show ~root ~cell_id:cid ~cell); 0
+      | "reset" -> print_json (Cell_quota_service.reset ~root ~cell_id:cid); 0
+      | "proxy" -> let j = Cell_quota_service.proxy ~root ~cell_id:cid ~cell in print_json j; if Json_util.bool_default "ok" j false then 0 else 1
+      | "proxy-stop" | "stop" -> print_json (`Assoc [ ("ok", `Bool true); ("cell", `String cid); ("stopped", `Bool (Cell_quota_service.stop ~root ~cell_id:cid)) ]); 0
+      | _ -> fail "quota_error" "agentctl cell quota: show|reset|proxy")
 
 let cell_quota_proxy root cid =
   match State_store.read_cell root cid with
@@ -324,7 +330,8 @@ let cell_mirror_sub_arg = Arg.(value & opt string "status" & info [] ~docv:"ACTI
 let cell_mirror_socket_arg = Arg.(value & opt (some string) None & info [ "mirror-socket" ] ~docv:"PATH")
 let cell_mirror_timeout_arg = Arg.(value & opt float 0.0 & info [ "timeout" ] ~docv:"SECONDS")
 let cell_mirror_t = Term.(const cell_mirror $ root_arg_cell $ cell_id_arg $ cell_mirror_sub_arg $ cell_mirror_socket_arg $ cell_mirror_timeout_arg)
-let cell_quota_t = Term.(const cell_quota_show $ root_arg_cell $ cell_id_arg)
+let cell_quota_sub_arg = Arg.(value & opt string "show" & info [] ~docv:"ACTION")
+let cell_quota_t = Term.(const cell_quota_show $ root_arg_cell $ cell_id_arg $ cell_quota_sub_arg)
 let cell_quota_proxy_t = Term.(const cell_quota_proxy $ root_arg_cell $ cell_id_arg)
 let cell_quota_stop_t = Term.(const cell_quota_stop $ root_arg_cell $ cell_id_arg)
 let cell_quota_reset_t = Term.(const cell_quota_reset $ root_arg_cell $ cell_id_arg)
