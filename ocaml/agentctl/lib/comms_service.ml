@@ -72,8 +72,9 @@ let render_config ~root ~cell_id ~cell =
   State_store.rec_mkdir (Filename.dirname out);
   let data = Filename.concat (State_store.cell_dir root cell_id) "comms/prosody/data" in
   let pid = Filename.concat (State_store.cell_dir root cell_id) "comms/prosody/prosody.pid" in
-  let c2s = port_of_cell cell "xmpp_c2s" 5222 in
-  let comp = (match Json_util.member "port_base" cell with Some (`Int p) -> p | _ -> 0) + 5347 in
+  let iso = Cell_isolation_service.active ~cell in
+  let c2s = if iso then 5222 else port_of_cell cell "xmpp_c2s" 5222 in
+  let comp = if iso then 5347 else (match Json_util.member "port_base" cell with Some (`Int p) -> p | _ -> 0) + 5347 in
   let domain = domain_of_cell cell in
   let cfg =
     match State_store.read_file (template_path ()) with
