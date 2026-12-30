@@ -12,13 +12,19 @@ let read_line fd =
   loop ()
 
 let serve_one ~root ~now fd =
-  let line = read_line fd in
-  let msg = try Yojson.Safe.from_string (String.trim line) with _ -> `Assoc [] in
-  let op = Json_util.string_default "op" msg "" in
-  let resp = Approval_server_service.handle ~root ~now ~op msg in
-  let out = Yojson.Safe.to_string resp ^ "\n" in
-  ignore (Unix.write_substring fd out 0 (String.length out));
-  Unix.close fd
+  if not (Approval_peer_service.allowed ~server_uid:(Unix.getuid ()) fd) then (
+    let out = Yojson.Safe.to_string Approval_lifecycle.peer_error ^ "\n" in
+    (try ignore (Unix.write_substring fd out 0 (String.length out)) with _ -> ());
+    (try Unix.close fd with _ -> ())
+  ) else (
+    let line = read_line fd in
+    let msg = try Yojson.Safe.from_string (String.trim line) with _ -> `Assoc [] in
+    let op = Json_util.string_default "op" msg "" in
+    let resp = Approval_server_service.handle ~root ~now ~op msg in
+    let out = Yojson.Safe.to_string resp ^ "\n" in
+    ignore (Unix.write_substring fd out 0 (String.length out));
+    Unix.close fd
+  )
 
 let serve ~root ~timeout =
   let sock = Approval_server_service.socket_path root in
