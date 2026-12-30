@@ -422,3 +422,8 @@
  (name test_host_config_contract)
  (modules test_host_config_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_host_registry_contract)
+ (modules test_host_registry_contract)
+ (libraries agentctl_core yojson unix))
