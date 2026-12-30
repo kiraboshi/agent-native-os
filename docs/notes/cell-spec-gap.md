@@ -318,12 +318,30 @@ Closed in this cycle:
   `health.shared_budget`; `cell comms shared-vhost status` lists per-cell
   `budgets`.
 
+Closed in this cycle:
+
+- **Hard in-daemon per-VirtualHost quota** — `spec/prosody-modules/
+  mod_cell_quota.lua` is a Prosody module loaded per shared-vhost
+  VirtualHost (`plugin_paths` + `modules_enabled = { ..., "cell_quota" }`,
+  options `cell_quota_accounts_max`, `cell_quota_bytes_max`,
+  `cell_quota_data_dir` rendered into each vhost include from the cell's
+  `xmpp.shared_accounts_max` / `xmpp.shared_bytes_max`). It enforces in the
+  daemon itself: `user-registering` counts accounts via the vhost's storage
+  (`store:users()`, which honours per-VirtualHost `data_path`) and refuses
+  with `policy-violation` at the limit; `over_bytes()` checks the data dir
+  size and refuses registration with `resource-constraint`, and the
+  `pre-message`/`pre-iq` hooks drop stanzas with `resource-constraint` when
+  over the byte budget. Verified live: 2nd registration refused with
+  `policy-violation`, over-byte registration refused with
+  `resource-constraint` (Prosody 13.0.1, `luac -p` clean).
+
 Still open (tracked here):
 
-- The shared-vhost budget is enforced at `comms start` and reported in
-  status; there is no hard in-daemon quota (Prosody itself does not enforce
-  per-VirtualHost account/byte limits) — the controller refuses new starts
-  and flags DEGRADED instead.
+- The byte quota's `du -sb` check runs on stanza/registration hooks (not a
+  continuous daemon timer); a client that never registers or sends stanzas
+  after the dir is filled is only caught by the controller's `comms start`
+  refusal + DEGRADED status.
 - The host-level shared Prosody daemon is still operator-provisioned (the VM
-  base snapshot has no Prosody), so end-to-end shared-vhost XMPP is not
-  exercised in the automated tests.
+  base snapshot has no Prosody), so end-to-end shared-vhost XMPP with the
+  quota module is not exercised on the VM in automated tests (the unit test
+  runs a throwaway Prosody on the host when `prosody` is installed).
