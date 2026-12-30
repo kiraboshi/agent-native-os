@@ -37,6 +37,7 @@ let reset ~root ~cell_id = Quota_proxy_service.reset ~root ~cell_id
 
 let proxy ~root ~cell_id ~cell =
   let j = Quota_proxy_service.start ~root ~cell_id ~cell in
-  match j with `Assoc f -> `Assoc (("ok", `Bool true) :: ("cell", `String cell_id) :: f) | _ -> j
+  let proxy = match j with `Assoc f -> `Assoc (List.remove_assoc "ok" (List.remove_assoc "cell" f)) | _ -> `Assoc [] in
+  `Assoc [ ("ok", `Bool true); ("cell", `String cell_id); ("setup", `Assoc [ ("port", `Int (Quota_proxy_service.quota_port ~cell)) ]); ("proxy", proxy) ]
 
 let stop ~root ~cell_id = Quota_proxy_service.stop ~root ~cell_id
