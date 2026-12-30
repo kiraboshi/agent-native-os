@@ -1083,3 +1083,9 @@
  (name test_session_cua_call_service)
  (modules test_session_cua_call_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_demo_service)
+ (modules test_session_demo_service)
+ (libraries agentctl_core yojson unix str))

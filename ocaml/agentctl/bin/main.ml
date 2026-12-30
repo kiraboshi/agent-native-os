@@ -562,5 +562,15 @@ let cua_timeout_arg = Arg.(value & opt float 90.0 & info [ "timeout" ] ~docv:"SE
 let cua_call_t = Term.(const cua_call $ root_arg_cell $ cua_session_arg $ cua_tool_arg $ cua_args_arg $ cua_shot_arg $ cua_timeout_arg)
 let cua_call_cmd = Cmd.v (Cmd.info "cua" ~doc:"Call an allowlisted CUA tool on a session.") cua_call_t
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd ]
+
+let demo_run root session out =
+  match Session_demo_service.run ~root ~session ~out with
+  | Ok j -> print_json j; if Json_util.bool_default "ok" j false then 0 else 1
+  | Error e -> fail "demo_error" e
+let demo_session_arg = Arg.(required & opt (some string) None & info [ "session" ] ~docv:"SESSION")
+let demo_out_arg = Arg.(value & opt (some string) None & info [ "out" ] ~docv:"DIR")
+let demo_t = Term.(const demo_run $ root_arg_cell $ demo_session_arg $ demo_out_arg)
+let demo_cmd = Cmd.v (Cmd.info "demo" ~doc:"Run the session evidence demo.") demo_t
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd; demo_cmd ]
 let () = exit (Cmd.eval' main_cmd)
