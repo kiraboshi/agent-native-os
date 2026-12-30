@@ -103,6 +103,14 @@ let cell_quota_reset root cid =
   0
 
 
+let cell_init_spec out force =
+  match Cell_init_spec_service.init_spec ~out ~force with
+  | Ok j -> print_json j; 0
+  | Error (`Exists path) -> fail "exists" (path ^ " exists (use --force)")
+let cell_init_spec_out_arg = Arg.(value & opt (some string) None & info [ "out" ] ~docv:"PATH")
+let cell_init_spec_force_arg = Arg.(value & flag & info [ "force" ] ~doc:"Overwrite an existing spec")
+let cell_init_spec_t = Term.(const cell_init_spec $ cell_init_spec_out_arg $ cell_init_spec_force_arg)
+
 let cell_create root spec_path =
   let text = match spec_path with Some p -> (match State_store.read_file p with Some t -> t | None -> fail "spec_invalid" ("cannot read spec: " ^ p)) | None -> Spec.default_toml in
   let spec = Spec.parse text in
@@ -390,7 +398,8 @@ let cell_cmd =
   let doc = "Inspect agentctl cells using the pure OCaml state layer." in
   let info = Cmd.info "cell" ~version ~doc in
   Cmd.group info
-    [ Cmd.v (Cmd.info "list" ~doc:"List cells.") cell_list_t;
+    [ Cmd.v (Cmd.info "init-spec" ~doc:"Write the default cell.toml template.") cell_init_spec_t;
+      Cmd.v (Cmd.info "list" ~doc:"List cells.") cell_list_t;
       Cmd.v (Cmd.info "show" ~doc:"Show a cell record.") cell_show_t;
       Cmd.v (Cmd.info "audit" ~doc:"Verify a cell's audit chains.") cell_audit_t;
       Cmd.v (Cmd.info "mirror" ~doc:"Show mirror status.") cell_mirror_t;

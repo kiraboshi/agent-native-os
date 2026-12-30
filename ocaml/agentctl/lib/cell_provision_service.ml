@@ -44,7 +44,7 @@ let run ~root ~cell_id ~mode =
         if check then (
           if rc = 0 && Json_util.string_default "status" cell "" = "created" then
             State_store.write_cell root cell_id (Cell_provision_contract.apply_state_update ~cell ~rc ~uninstall:false ~tier:(Json_util.string_default "tier" cell "same-uid") ~active:false ~cgroup_applied:false ~seccomp_supported:false);
-          Cell_provision_contract.check_response_with_access ~cell_id ~check:true ~rc ~stdout ~stderr ~access_fields:(Cell_provision_access_service.access_fields ~cell_id ~cell))
+          Cell_provision_contract.check_response_with_access ~cell_id ~check:(rc = 0) ~rc ~stdout ~stderr ~access_fields:(Cell_provision_access_service.access_fields ~cell_id ~cell))
         else (
           if rc = 0 && not uninstall then (
             let updated = Cell_provision_contract.apply_state_update ~cell ~rc ~uninstall:false ~tier:(Json_util.string_default "tier" cell "same-uid") ~active:false ~cgroup_applied:false ~seccomp_supported:false in
