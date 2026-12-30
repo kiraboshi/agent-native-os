@@ -349,6 +349,9 @@ class IsolatedCommsTests(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
 
     def test_comms_start_status_stop_isolated(self):
+        lp = load_cell()._llmproxy_bin()
+        if not (lp and Path(lp[0]).exists()):
+            self.skipTest("llmproxy binary not built (nix build .#llmproxy)")
         r = run_cli(self.root, "cell", "create")
         self.assertEqual(r.returncode, 0, r.stderr)
         cid = json.loads(r.stdout)["id"]
