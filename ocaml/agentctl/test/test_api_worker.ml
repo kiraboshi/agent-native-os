@@ -5,6 +5,8 @@ let test_errors () =
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":1,\"action\":\"status\",\"params\":{}}" in
   check (match line with `Assoc f -> List.assoc_opt "id" f = Some (`Int 1) | _ -> false) "id";
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":2,\"action\":\"nope\"}" in
-  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "error"
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "error";
+  let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":3,\"action\":\"quota_show\",\"params\":{\"cell_id\":\"c-1\"}}" in
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "quota error"
 
 let () = test_errors (); print_endline "ok - api worker"

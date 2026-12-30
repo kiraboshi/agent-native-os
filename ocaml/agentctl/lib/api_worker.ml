@@ -16,7 +16,8 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
       | "status" -> (
           match r.cell_id with Some cid -> (match Cell_status.status_view ~root ~cell_id:cid with Ok j -> Json_util.with_ok true j | Error e -> Json_util.error "cell_error" e) | None -> Json_util.error "cell_error" "missing cell id")
       | "create" -> (
-          let spec = match r.action with _ -> Spec.parse Spec.default_toml in
+          let spec_text = match r.spec with Some p -> (match State_store.read_file p with Some t -> t | None -> Spec.default_toml) | None -> Spec.default_toml in
+          let spec = Spec.parse spec_text in
           match Cell_create.create ~root ~euid:(Unix.geteuid ()) ~egid:(Unix.getegid ()) spec with
           | Ok j -> Json_util.with_ok true j
           | Error (`Spec_invalid errs) -> Json_util.error "spec_invalid" (String.concat "; " errs)
@@ -29,6 +30,16 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
               | Ok j -> Json_util.with_ok true j
               | Error (`Confirm e) -> e
               | Error (`No_cell e) -> Json_util.error "cell_error" e))
+      | "quota_show" -> (
+          match r.cell_id with
+          | None -> Json_util.error "cell_error" "missing cell id"
+          | Some cid -> (
+              match State_store.read_cell root cid with
+              | Ok cell ->
+                  let ledger = Filename.concat (Filename.concat (State_store.cell_dir root cid) "budget") "quota.json" in
+                  let data, err = match State_store.read_json ledger with Ok j -> (Some j, None) | Error e -> (None, Some e) in
+                  Json_util.with_ok true (Quota_evidence.quota_state ~cell_id:cid ~cell ~ledger_path:ledger ~ledger_data:data ~ledger_error:err)
+              | Error e -> Json_util.error "cell_error" e))
       | _ -> Json_util.error "unknown_action" ("unknown cell action: " ^ r.action))
 
 let handle_line ~root line =
