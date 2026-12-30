@@ -687,3 +687,8 @@
  (name test_evidence_collect_contract)
  (modules test_evidence_collect_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_comms_snapshot_contract)
+ (modules test_comms_snapshot_contract)
+ (libraries agentctl_core yojson unix))
