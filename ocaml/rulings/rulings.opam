@@ -1,0 +1,16 @@
+opam-version: "2.0"
+synopsis: "Scoped constitution: scopes, rulings, rules and conformance"
+description: "Port of the rulings prototype: scope tree, record-v2 rulings, a small rule language with three-valued conformance checking, and an MCP tool."
+maintainer: "lead"
+authors: "lead"
+license: "MIT"
+depends: [
+  "ocaml" {>= "5.0"}
+  "dune" {>= "3.16"}
+  "yojson"
+  "cmdliner"
+  "digestif"
+]
+build: [
+  ["dune" "build" "-p" name "-j" jobs]
+]
