@@ -5,7 +5,7 @@ let replace_field ~key ~value text =
   let matched = ref false in
   let lines = List.map (fun line ->
       let trimmed = String.trim line in
-      if String.starts_with ~prefix:(key ^ ":") trimmed then (matched := true; key ^ ": " ^ value)
+      if String.starts_with ~prefix:(key ^ ":") trimmed then (matched := true; let indent = String.sub line 0 (String.length line - String.length (String.trim line)) in indent ^ key ^ ": " ^ value)
       else line) lines in
   (String.concat "\n" lines, !matched)
 
