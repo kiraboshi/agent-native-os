@@ -188,6 +188,13 @@ Closed since the original analysis:
 
 Still open (tracked here):
 
+- **Quota proxy in the cell netns** — DONE: isolated cells run the
+  `llmproxy` cellquota proxy inside the cell sandbox (supervisor service,
+  same loopback-only netns) so the profile's rewritten `baseURL` is
+  reachable; `quota show` probes it from inside the netns.
+- **DSH runtime visibility** — DONE: the DSH runtime tree
+  (`~/.local/share/deepseek-harness/runtime`) is ro-bound into the sandbox
+  so DSH under the masked home is launchable.
 - **Tier-2 root path** — `provision-cell.sh` now applies the cgroup v2
   limits from cell.json (memory.max/high 85%, swap.max=0, pids.max, cpu.max;
   io.max recorded unapplied) and `_session_budget_check` enforces
@@ -209,7 +216,12 @@ Still open (tracked here):
   env) and appends to `comms/audit/comms.jsonl`. Still open: token-leak
   auditor (`comms.token_leak`), msgboard `/v1/join` bearer tokens, clone
   credential regeneration (done), cell→parent bridge.
-- **Bootstrap ordering** — fixed-order fail-closed sequence with
-  `cell.online` within 60 s and `fleet.json` registration.
+- **Bootstrap ordering** — DONE: fixed-order fail-closed
+  (`quota → comms → profile → engine → quota_proxy → seed → register`), each
+  step audited (`cell.bootstrap_step`), failure records
+  `cell.bootstrap_failed{step}` and stops; success registers `fleet.json`,
+  audits `cell.bootstrap_ok` and starts the TTL clock (`expires_at`). Still
+  open: the 60 s `cell.online` msgboard-post watchdog (seed post is sent;
+  the online check is not enforced).
 - **Egress allowlist** — nftables bridge `agentctl-cells0` / veth.
 - **Health fan-in** — cgroup PSI, `--watch`, QUARANTINED transitions.
