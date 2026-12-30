@@ -39,7 +39,7 @@ let () =
               make_base store svc "demo"
                 [ ("docs/compiler.md", "# Compiler\n\nA compiler turns code into programs.\n");
                   ("docs/other.md", "# Other\n\nWe discuss compilers here.\n") ];
-              let r = ok (Service.Fake.search_one svc ~token:admin ~kb:"demo" ~query:"compiler" ~limit:10) in
+              let r = ok (Service.Fake.search_one svc ~token:admin ~kb:"demo" ~query:"compiler" ~limit:10 ()) in
               let results = jlist "results" r in
               check bool "has results" true (results <> []);
               let first = List.hd results in
@@ -51,7 +51,7 @@ let () =
               let svc = Service.Fake.make ~store ~config:cfg ~now:(fun () -> 1000.) () in
               make_base store svc "one" [ ("docs/a.md", "# Alpha\n\nalpha alpha alpha one.\n"); ("docs/b.md", "# Alpha two\n\nalpha alpha.\n") ];
               make_base store svc "two" [ ("docs/c.md", "# Alpha three\n\nalpha.\n") ];
-              let r = ok (Service.Fake.search_all svc ~token:admin ~query:"alpha" ~limit:3 ~per_kb_limit:5 ~boundary_type:None ~source_mode:None) in
+              let r = ok (Service.Fake.search_all svc ~token:admin ~query:"alpha" ~limit:3 ~per_kb_limit:5 ~boundary_type:None ~source_mode:None ()) in
               let groups = jlist "groups" r in
               check int "two groups" 2 (List.length groups);
               check int "total capped" 3 (jint "total" r);
@@ -64,7 +64,7 @@ let () =
               make_base store svc "demo"
                 [ ("docs/echo.md", "# Echo\n\nWhat is the compiler pipeline here\n");
                   ("docs/answer.md", "# Answer\n\nThe compiler pipeline has stages; a compiler pipeline is discussed.\n") ];
-              let r = ok (Service.Fake.search_one svc ~token:admin ~kb:"demo" ~query:"what is the compiler pipeline here" ~limit:10) in
+              let r = ok (Service.Fake.search_one svc ~token:admin ~kb:"demo" ~query:"what is the compiler pipeline here" ~limit:10 ()) in
               let results = jlist "results" r in
               check bool "has results" true (List.length results >= 2);
               let last = List.nth results (List.length results - 1) in
@@ -73,7 +73,7 @@ let () =
             "empty query is rejected", `Quick, fun () ->
               let store = Store_fake.create () in
               let svc = Service.Fake.make ~store ~config:cfg ~now:(fun () -> 1000.) () in
-              match Service.Fake.search_one svc ~token:admin ~kb:"demo" ~query:"  " ~limit:5 with
+              match Service.Fake.search_one svc ~token:admin ~kb:"demo" ~query:"  " ~limit:5 () with
               | Error { Err.code = Err.Invalid_argument _; _ } -> ()
               | _ -> failwith "expected Invalid_argument" );
         ] );

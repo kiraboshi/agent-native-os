@@ -163,8 +163,10 @@ answer in brackets; the spec assumes it until ruled otherwise.
    audit chain? [later; log to the service log first.]
 9. **Remotes.** Defer Arboretum remotes to a later phase? [yes.]
 10. **Home directory project.** Does `$HOME` get a project (Decodex's
-    `home-sessions`), or are unmapped cwds always skipped? [skipped, as 04
-    recommends; add the home dir as a project only if asked.]
+    `home-sessions`), or are unmapped cwds always skipped? [**Resolved
+    2026-12-30:** neither — there is one central `sessions` memory base that
+    indexes every transcript; project is a metadata dimension on each turn
+    (filter by project/engine/origin). See 04 §4.4.]
 11. **pg_textsearch version.** Accept nixpkgs' 1.2.0, or pin the 1.7.0 the
     host spike uses? [evaluate both on the query set; pin the winner and
     record it in health.]

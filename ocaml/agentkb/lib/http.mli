@@ -63,11 +63,13 @@ module Api : sig
       (Yojson.Safe.t, Err.t) result;
     search :
       ctx:ctx -> kb:string -> q:string -> limit:int option ->
+      project:string option -> engine:string option -> origin:string option ->
       (Yojson.Safe.t, Err.t) result;
     search_all :
       ctx:ctx -> q:string -> limit:int option ->
       per_kb_limit:int option -> boundary_type:string option ->
-      source_mode:string option -> (Yojson.Safe.t, Err.t) result;
+      source_mode:string option -> project:string option -> engine:string option ->
+      origin:string option -> (Yojson.Safe.t, Err.t) result;
     discovery :
       ctx:ctx -> kb:string -> refresh:bool -> reindex:bool ->
       (Yojson.Safe.t, Err.t) result;

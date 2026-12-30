@@ -23,7 +23,7 @@ type t = {
   size_bytes : int64;
   path : string;
   header : H.header;
-  project : Store_sig.project;
+  project : Store_sig.project option;   (* None: the central sessions base *)
   base : Store_sig.base;
   generation : int;
   origin : H.origin;
@@ -51,6 +51,8 @@ type config = {
   max_files : int;                   (* changed transcripts parsed per pass (1,500) *)
   limits : Reducer.limits;
   automated_roots : string list;     (* AGENTKB_AUTOMATED_ROOTS, colon-separated *)
+  sessions_base : string;            (* AGENTKB_SESSIONS_BASE, default "sessions" *)
+  sessions_owner : string option;    (* AGENTKB_SESSIONS_OWNER, default human:<$USER> *)
   now : float;
 }
 
@@ -74,6 +76,19 @@ let automated_roots_of_env () =
       |> List.map String.trim
       |> List.filter (fun p -> p <> "")
 
+let sessions_base_of_env () =
+  match H.getenv_opt "AGENTKB_SESSIONS_BASE" with
+  | Some s when String.trim s <> "" -> String.trim s
+  | _ -> "sessions"
+
+let sessions_owner_of_env () =
+  match H.getenv_opt "AGENTKB_SESSIONS_OWNER" with
+  | Some s when String.trim s <> "" -> Some (String.trim s)
+  | _ -> (
+      match H.getenv_opt "USER" with
+      | Some u when String.trim u <> "" -> Some ("human:" ^ String.trim u)
+      | _ -> None)
+
 let config_of_env ?(env = env_of_process ()) ?(since = 0.) ?(max_files = default_max_files) () =
   {
     env;
@@ -82,6 +97,8 @@ let config_of_env ?(env = env_of_process ()) ?(since = 0.) ?(max_files = default
     max_files;
     limits = Reducer.default_limits;
     automated_roots = automated_roots_of_env ();
+    sessions_base = sessions_base_of_env ();
+    sessions_owner = sessions_owner_of_env ();
     now = Unix.gettimeofday ();
   }
 
@@ -210,6 +227,14 @@ let origin_of ~automated_roots (header : H.header) : H.origin =
 (* ---- store helpers and the driver (functor over the store) ---- *)
 
 module For (S : Store_sig.S) = struct
+  (** The central sessions base (every transcript, project is a metadata
+      dimension): a memory base with [project_id = None] named [config.sessions_base]. *)
+  let sessions_base (store : S.t) (name : string) : Store_sig.base option =
+    match S.get_base store name with
+    | Ok b when b.Store_sig.source_mode = "session" && b.Store_sig.active_generation <> None -> Some b
+    | Ok _ -> None
+    | Error (e : Err.t) -> if e.Err.code = Err.Unknown_base then None else None
+
   let open_bases (store : S.t) (projects : Store_sig.project list) :
       ((string, Store_sig.project * Store_sig.base) Hashtbl.t, Err.t) result =
     let tbl = Hashtbl.create 8 in
@@ -262,6 +287,7 @@ module For (S : Store_sig.S) = struct
     match open_bases store projects with
     | Error e -> Error e
     | Ok bases ->
+        let central = sessions_base store cfg.sessions_base in
         let written = ref [] in
         let skipped = ref [] in
         let candidates_n = ref 0 and changed_n = ref 0 and parsed_n = ref 0 in
@@ -308,30 +334,36 @@ module For (S : Store_sig.S) = struct
                                 if h.H.excluded <> None then
                                   skipped := { sk_key = src.H.key; sk_status = "excluded" } :: !skipped
                                 else
-                                  let mapped =
+                                  (* project is a dimension, not a container: every
+                                     session goes to the central sessions base, with
+                                     [project] in its turn metadata (the slug of the
+                                     registered project its cwd maps to, or null).
+                                     The per-project memory bases are legacy: used
+                                     only when no central base exists. *)
+                                  let project_of_cwd =
                                     match h.H.cwd with
                                     | None -> None
                                     | Some cwd -> (
                                         match project_for_cwd projects cwd with
-                                        | None -> (
-                                            (* a worktree outside the registered root
-                                               maps through its git common dir (§2.4) *)
-                                            match project_for_worktree projects cwd with
-                                            | None -> None
-                                            | Some project -> (
-                                                match Hashtbl.find_opt bases (Ids.memory_base_name project.Store_sig.slug) with
-                                                | None -> None
-                                                | Some (_, base) -> (
-                                                    match base.Store_sig.active_generation with
-                                                    | None -> None
-                                                    | Some generation -> Some (project, base, generation))))
+                                        | Some p -> Some p
+                                        | None -> project_for_worktree projects cwd)
+                                  in
+                                  let mapped =
+                                    match central with
+                                    | Some base -> (
+                                        match base.Store_sig.active_generation with
+                                        | Some generation -> Some (project_of_cwd, base, generation)
+                                        | None -> None)
+                                    | None -> (
+                                        match project_of_cwd with
                                         | Some project -> (
                                             match Hashtbl.find_opt bases (Ids.memory_base_name project.Store_sig.slug) with
-                                            | None -> None
                                             | Some (_, base) -> (
                                                 match base.Store_sig.active_generation with
-                                                | None -> None
-                                                | Some generation -> Some (project, base, generation))))
+                                                | Some generation -> Some (Some project, base, generation)
+                                                | None -> None)
+                                            | None -> None)
+                                        | None -> None)
                                   in
                                   match mapped with
                                   | None -> record_skip ~engine ~fv src "unmapped"
@@ -339,8 +371,12 @@ module For (S : Store_sig.S) = struct
                                       match A.events src with
                                       | Error _ -> record_skip ~engine ~fv src "failed"
                                       | Ok events ->
+                                          let project_slug =
+                                            Option.map (fun (p : Store_sig.project) -> p.slug) project
+                                          in
                                           let turns =
-                                            Reducer.turn_docs ~engine ~origin ~transcript:src.H.key ~limits:cfg.limits events
+                                            Reducer.turn_docs ~engine ~origin ~transcript:src.H.key
+                                              ~project:project_slug ~limits:cfg.limits events
                                           in
                                           written :=
                                             {

@@ -47,11 +47,13 @@ and what is verified.
 | Class | Name | Source | Authority |
 |---|---|---|---|
 | **Library** | `<project>` | Git repo `docs/` (plans, decisions, evaluations, guides) | authoritative within its scope |
-| **Memory** | `<project>-sessions` | Session transcripts | provisional history, never authority |
+| **Memory** | `sessions` (central) | Session transcripts from every harness; project/engine/origin are metadata dimensions | provisional history, never authority |
 
-A **project** ties a root path to a library base and a memory base. Both base
-classes are stored the same way (bases → generations → documents → BM25 index),
-but they are read differently:
+A **project** ties a root path to a library base; session memory is one
+central `sessions` base shared by all projects, and a turn's `project` (its
+cwd's project slug, or null), `engine` and `origin` are metadata dimensions
+that search and wake filter on. Both base classes are stored the same way
+(bases → generations → documents → BM25 index), but they are read differently:
 
 - the library is what the project has settled on: plans are intent,
   evaluations are evidence, accepted decision records bind within their scope;
@@ -168,7 +170,7 @@ memory owner. Memory reads require the `Memory` capability and an owner/grant
 (`memory_base_allowed`). Discovery refresh/reindex are admin writes.
 
 The service enforces this server-side from the token scope. The DSH plugin
-adds a UX gate: a memory call (`<project>-sessions` base, a `thread:` or
+adds a UX gate: a memory call (`sessions` base, a `thread:` or
 memory-URI ref, `boundaryType: "personal"`, `sourceMode: "session"`, or the
 memory tool) is refused unless `memory.enabled` is true and the memory token
 env var holds a token; admin writes are refused unless the memory token

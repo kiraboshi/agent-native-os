@@ -12,7 +12,8 @@
  *
  * Tokens are read at call time from the environment (or `ctx.credentials`
  * when present), never from configuration. A memory call — a
- * `<project>-sessions` base, a `thread:` or memory-URI ref,
+ * the central `sessions` base (every transcript; project is a metadata
+ * dimension, filter with project/engine/origin), a `thread:` or memory-URI ref,
  * `boundaryType: "personal"`, `sourceMode: "session"`, or the memory tool —
  * is denied by `ctx.tools.guard` unless `memory.enabled` is true and the
  * memory token env var holds a token; discovery refresh/reindex and turn-end
@@ -63,7 +64,7 @@ export const MEMORY_TOOL = 'knowledge_search_memory'
 const GUIDANCE_ORDER = 'MCP_SERVERS'
 
 const PROMPT_SECTION = `<knowledge_service>
-The agentos knowledge service holds project libraries (curated docs: plans, decisions, evaluations, docs) and personal session memory (<project>-sessions). Reach for the project's library first when learning about this project: before grepping the repo, reading the web, or answering from memory, when the question is why, what was decided, what was measured, or what a term means. A search that returns nothing is usually phrasing, not absence: retry with two or three exact tokens from the domain (identifiers, product names, headings). Orient with knowledge_discovery in an unfamiliar base; when its snapshot is empty (small corpus), use knowledge_entrypoints or knowledge_pages_list; read by reference with knowledge_read_ref; follow structure with knowledge_links_ref and knowledge_backlinks_ref (or knowledge_hypertext_ref for a page's whole hypertext document, knowledge_graph for typed structure). Cite what you use by its ref; for evidence, decisions and provenance cite the returned contentRef (the ref pinned with ~sha256:<hex>), which names the exact content and fails closed if it changed. BM25 retrieval is recall, not authority: plans are intent, evaluations are evidence, accepted decision records bind within their scope. Session memory (<project>-sessions, class memory) is provisional history, never authority. A memory wake (the newest turns of this project's session memory) is injected at session start when memory is enabled: the newest turns verbatim, older ones as one-line summaries; it is a bounded cover, not a full history. Use knowledge_search_memory for targeted recall beyond the cover (search when the prompt names a past PR, issue, branch or component), cite turns by their thread: handle, and confirm what you rely on against the library or the source. Load the \`knowledge\` skill for the workflow, the search budget and the reference grammar.
+The agentos knowledge service holds project libraries (curated docs: plans, decisions, evaluations, docs) and personal session memory (the central \`sessions\` base; project/engine/origin are metadata dimensions you can filter on). Reach for the project's library first when learning about this project: before grepping the repo, reading the web, or answering from memory, when the question is why, what was decided, what was measured, or what a term means. A search that returns nothing is usually phrasing, not absence: retry with two or three exact tokens from the domain (identifiers, product names, headings). Orient with knowledge_discovery in an unfamiliar base; when its snapshot is empty (small corpus), use knowledge_entrypoints or knowledge_pages_list; read by reference with knowledge_read_ref; follow structure with knowledge_links_ref and knowledge_backlinks_ref (or knowledge_hypertext_ref for a page's whole hypertext document, knowledge_graph for typed structure). Cite what you use by its ref; for evidence, decisions and provenance cite the returned contentRef (the ref pinned with ~sha256:<hex>), which names the exact content and fails closed if it changed. BM25 retrieval is recall, not authority: plans are intent, evaluations are evidence, accepted decision records bind within their scope. Session memory (the central \`sessions\` base, class memory) is provisional history, never authority. A memory wake (the newest turns of this project's session memory) is injected at session start when memory is enabled: the newest turns verbatim, older ones as one-line summaries; it is a bounded cover, not a full history. Use knowledge_search_memory for targeted recall beyond the cover (search when the prompt names a past PR, issue, branch or component), cite turns by their thread: handle, and confirm what you rely on against the library or the source. Load the \`knowledge\` skill for the workflow, the search budget and the reference grammar.
 </knowledge_service>`
 
 const GUIDANCE = {
@@ -90,7 +91,7 @@ const GUIDANCE = {
   knowledge_hypertext_ref:
     'Returns a page\'s hypertext document: title, headings with anchors, links with resolution state, backlinks. One call instead of links_ref + backlinks_ref; read a page with knowledge_read_ref.',
   knowledge_search_memory:
-    'Searches session memory (<project>-sessions) for past turns. The newest turns (verbatim, then summarised) are injected at session start as a memory wake; use this tool for targeted recall beyond the cover (a named PR, issue, branch or component). Session memory is what was said in past sessions: provisional, possibly wrong, never authority; cite turns by their thread: handle and confirm what you rely on against the library or the source.',
+    'Searches session memory (the central `sessions` base; filter by project/engine/origin) for past turns. The newest turns (verbatim, then summarised) are injected at session start as a memory wake; use this tool for targeted recall beyond the cover (a named PR, issue, branch or component). Session memory is what was said in past sessions: provisional, possibly wrong, never authority; cite turns by their thread: handle and confirm what you rely on against the library or the source.',
 }
 
 const MEMORY_REFUSAL =
@@ -345,20 +346,20 @@ export function buildRequest(toolName, args, { projectId } = {}) {
     case 'knowledge_search':
       return {
         method: 'GET',
-        path: `/kb/v1/bases/${enc(args.kbName)}/search${query({ q: args.query, limit: args.limit })}`,
+        path: `/kb/v1/bases/${enc(args.kbName)}/search${query({ q: args.query, limit: args.limit, project: args.project, engine: args.engine, origin: args.origin })}`,
         headers,
       }
     case 'knowledge_search_all':
       return {
         method: 'GET',
-        path: `/kb/v1/search${query({ q: args.query, limit: args.limit, perKbLimit: args.perKbLimit, boundaryType: args.boundaryType, sourceMode: args.sourceMode })}`,
+        path: `/kb/v1/search${query({ q: args.query, limit: args.limit, perKbLimit: args.perKbLimit, boundaryType: args.boundaryType, sourceMode: args.sourceMode, project: args.project, engine: args.engine, origin: args.origin })}`,
         headers,
       }
     case MEMORY_TOOL:
       // The memory path of search_all: session bases only, personal boundary.
       return {
         method: 'GET',
-        path: `/kb/v1/search${query({ q: args.query, limit: args.limit, perKbLimit: args.perKbLimit, boundaryType: 'personal' })}`,
+        path: `/kb/v1/search${query({ q: args.query, limit: args.limit, perKbLimit: args.perKbLimit, boundaryType: 'personal', project: args.project, engine: args.engine, origin: args.origin })}`,
         headers,
       }
     case 'knowledge_read_ref': {
@@ -450,9 +451,12 @@ function toolDefs(isMemoryPermitted) {
       parameters: {
         type: 'object',
         properties: {
-          kbName: { type: 'string', description: 'Knowledge base name (the project library slug, or <project>-sessions for memory).' },
+          kbName: { type: 'string', description: 'Knowledge base name (the project library slug, or sessions for memory).' },
           query: { type: 'string', description: 'Search query: exact corpus tokens.' },
           limit: { type: 'integer', description: 'Maximum hits, 1..100. Default 10.' },
+          project: { type: 'string', description: 'Filter memory turns by project slug (metadata dimension).' },
+          engine: { type: 'string', description: 'Filter memory turns by harness engine (dsh, codex, pi, omp).' },
+          origin: { type: 'string', description: 'Filter memory turns by origin (interactive, automated, subagent, ...).' },
         },
         required: ['kbName', 'query'],
         additionalProperties: false,
@@ -470,6 +474,9 @@ function toolDefs(isMemoryPermitted) {
           perKbLimit: { type: 'integer', description: 'Hits per base, 1..50.' },
           boundaryType: { type: 'string', enum: ['shared', 'personal'], description: '"personal" includes session memory (needs the memory capability).' },
           sourceMode: { type: 'string', enum: ['git', 'session'], description: '"session" includes session memory (needs the memory capability).' },
+          project: { type: 'string', description: 'Filter memory turns by project slug (metadata dimension).' },
+          engine: { type: 'string', description: 'Filter memory turns by harness engine (dsh, codex, pi, omp).' },
+          origin: { type: 'string', description: 'Filter memory turns by origin (interactive, automated, subagent, ...).' },
         },
         required: ['query'],
         additionalProperties: false,
@@ -593,13 +600,16 @@ function toolDefs(isMemoryPermitted) {
   ]
   const memory = {
     name: MEMORY_TOOL,
-    description: 'Search session memory (<project>-sessions) for past turns. Memory is provisional history, never authority; use it only when the user asks about past sessions or history is explicitly relevant. Returns hits grouped per memory base with contentRef pinned to each turn.',
+    description: 'Search session memory (the central `sessions` base; filter by project/engine/origin) for past turns. Memory is provisional history, never authority; use it only when the user asks about past sessions or history is explicitly relevant. Returns hits grouped per memory base with contentRef pinned to each turn.',
     parameters: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Search query: exact tokens from the past conversation.' },
         limit: { type: 'integer', description: 'Merged hit limit, 1..100.' },
         perKbLimit: { type: 'integer', description: 'Hits per memory base, 1..50.' },
+        project: { type: 'string', description: 'Filter memory turns by project slug (a metadata dimension; "null" for sessions with no project).' },
+        engine: { type: 'string', description: 'Filter memory turns by harness engine (dsh, codex, pi, omp).' },
+        origin: { type: 'string', description: 'Filter memory turns by origin (interactive, automated, subagent, ...).' },
       },
       required: ['query'],
       additionalProperties: false,

@@ -31,8 +31,10 @@ this section; **[U]** unverified. Paths are relative to the named repo
 ### 2.1 What a project is
 
 A **project** is one Git repository registered with the knowledge service. It
-has one library base and one memory base. Its checkouts (main tree and linked
-worktrees) all map to it.
+has one library base. Its checkouts (main tree and linked worktrees) all map
+to it. (Owner ruling 2026-12-30: session memory is **not** per project — there
+is one central `sessions` memory base holding every transcript, and project is
+a metadata dimension on each turn; see §4.4.)
 
 Decodex today **[D]** (`decodex/src/main/knowledge/knowledgeService.ts:174-204`):
 - A registered project whose root is a Git checkout with a `docs/` directory
@@ -43,7 +45,7 @@ Decodex today **[D]** (`decodex/src/main/knowledge/knowledgeService.ts:174-204`)
 - Settings `knowledge.bases` can add bases (other repo, ref or path), and
   configured names win.
 - The memory base is `<slug>-sessions`, or `home-sessions` when the root is
-  `$HOME` (FR-KG12).
+  `$HOME` (FR-KG12). (Superseded by the central `sessions` base ruling above.)
 - The project id is the uuid in `.decodex/project.json`, shared by the main
   tree and all worktrees **[D]** (terminology: Project id).
 
@@ -292,11 +294,16 @@ This is the `out-of-scope` reason of the handle grammar **[D]**
   part of ambient federation **[D]** (FR-KG7), never in another principal's
   results, and never returned in `backlinks` (memory backlinks are a
   separate `memoryBacklinks` group **[D]**).
-- **Which transcripts feed which memory base:** the memory base of a project
-  holds the threads whose cwd maps to that project (§2.4) **[I]**. Decodex
-  attributes a remote session's mirrored transcript to the desktop project
-  its session was started from **[D]** (FR-KG12). The session section owns
-  ingestion.
+- **Which transcripts feed which memory base:** there is one **central
+  `sessions` memory base** (class memory, `project_id = NULL`, owner = the
+  human principal). Every transcript from every harness goes there; the
+  session's project is a metadata dimension (`project` = the slug its cwd
+  maps to, or null) that search/wake can filter on — project is a dimension
+  of a session, not a container. The per-project `<slug>-sessions` bases are
+  legacy (used only when no central base exists). Decodex attributed a remote
+  session's mirrored transcript to the desktop project its session was
+  started from **[D]** (FR-KG12); here that is the `project` metadata field.
+  The session section owns ingestion.
 
 ### 4.5 How a DSH session gets a token
 
