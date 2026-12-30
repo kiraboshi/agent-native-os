@@ -95,3 +95,7 @@ let provisioning_name = "provisioning"
 let gateway_not_configured_detail = "not configured"
 let gateway_config_not_configured_detail = "not configured (per-cell quota proxy mode)"
 let bridge_prefix = "10.200."
+let provisioning_none_detail = "no tier-2 cells"
+let provisioning_ok_detail ~tier2 = "tier-2 cells provisioned: " ^ String.concat ", " tier2
+let provisioning_failed_detail ~failing =
+  Printf.sprintf "not provisioned: %s (sudo scripts/provision-cell.sh --apply --cell <id>)" (String.concat ", " failing)
