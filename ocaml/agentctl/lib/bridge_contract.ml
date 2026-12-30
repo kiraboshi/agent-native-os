@@ -3,7 +3,21 @@
 let health_path runtime = Filename.concat (Filename.concat runtime "cells") "bridge-health.json"
 let socket_path runtime = Filename.concat (Filename.concat runtime "cells") "bridge.sock"
 let key_path ~cell_dir = Filename.concat (Filename.concat cell_dir "comms") "bridge.key"
-let health_update ~now ~gap_timeout ~last_hb = let cells = List.map (fun (cid, t) -> let age = max 0.0 (now -. t) in (cid, `Assoc [ ("last_heartbeat", `Float t); ("age_seconds", `Float age); ("gap", `Bool (gap_timeout > 0.0 && age > gap_timeout)) ])) last_hb in `Assoc [ ("updated_at", `Float now); ("gap_timeout", `Float gap_timeout); ("cells", `Assoc cells) ]
+let health_update ~now ~gap_timeout ~last_hb =
+  let cells =
+    List.map
+      (fun (cid, t) ->
+        let age = Float.round (max 0.0 (now -. t)) in
+        ( cid,
+          `Assoc
+            [
+              ("last_heartbeat", `Float t);
+              ("age_seconds", `Float age);
+              ("gap", `Bool (gap_timeout > 0.0 && age > gap_timeout));
+            ] ))
+      last_hb
+  in
+  `Assoc [ ("updated_at", `Float now); ("gap_timeout", `Float gap_timeout); ("cells", `Assoc cells) ]
 let status_response ~data ~now ~gap_timeout =
   let cells =
     match Json_util.member "cells" data with

@@ -6,6 +6,8 @@ let test_bridge () =
   check (Bridge_contract.socket_path "/r" = "/r/cells/bridge.sock") "socket";
   let h = Bridge_contract.health_update ~now:10.0 ~gap_timeout:5.0 ~last_hb:[ ("c", 0.0) ] in
   check (Json_util.member "cells" h <> None) "update";
+  let c = Option.get (Json_util.member "c" (Option.get (Json_util.member "cells" h))) in
+  check (Json_util.bool_default "gap" c false) "update gap";
   let data = `Assoc [ ("updated_at", `Float 1.0); ("cells", `Assoc [ ("c", `Assoc [ ("last_heartbeat", `Float 0.0); ("extra", `Bool true) ]) ]) ] in
   let st = Bridge_contract.status_response ~data ~now:10.0 ~gap_timeout:2.0 in
   check (Json_util.member "updated_at" st <> None) "preserve";
