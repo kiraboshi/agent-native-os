@@ -24,13 +24,25 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
           match spec_text with
           | Error p -> Json_util.error "cell_error" ("agentctl cell: cannot read spec: [Errno 2] No such file or directory: '" ^ p ^ "'")
           | Ok spec_text ->
-              let spec = Spec.parse spec_text in
-              if spec.Spec.version <> 1 then `Assoc [ ("ok", `Bool false) ]
+              let malformed =
+                let lines = String.split_on_char '\n' spec_text in
+                List.exists
+                  (fun raw ->
+                    let line = String.trim raw in
+                    line <> ""
+                    && not (line.[0] = '[' && line.[String.length line - 1] = ']')
+                    && not (String.contains line '='))
+                  lines
+              in
+              if malformed then `Assoc [ ("ok", `Bool false) ]
               else
-                (match Cell_create.create ~root ~euid:(Unix.geteuid ()) ~egid:(Unix.getegid ()) spec with
-                | Ok j -> Json_util.with_ok true j
-                | Error (`Spec_invalid errs) -> Json_util.error "spec_invalid" (String.concat "; " errs)
-                | Error (`Alloc_exhausted e) -> Json_util.error "alloc_exhausted" e))
+                let spec = Spec.parse spec_text in
+                if spec.Spec.version <> 1 then `Assoc [ ("ok", `Bool false) ]
+                else
+                  (match Cell_create.create ~root ~euid:(Unix.geteuid ()) ~egid:(Unix.getegid ()) spec with
+                  | Ok j -> Json_util.with_ok true j
+                  | Error (`Spec_invalid errs) -> Json_util.error "spec_invalid" (String.concat "; " errs)
+                  | Error (`Alloc_exhausted e) -> Json_util.error "alloc_exhausted" e))
       | "destroy" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_error" "missing cell id"
