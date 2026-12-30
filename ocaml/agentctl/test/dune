@@ -402,3 +402,8 @@
  (name test_terminate_contract)
  (modules test_terminate_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_probe_contract)
+ (modules test_probe_contract)
+ (libraries agentctl_core yojson unix))
