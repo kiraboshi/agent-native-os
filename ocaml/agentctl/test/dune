@@ -87,3 +87,8 @@
  (name test_toolchain)
  (modules test_toolchain)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_doctor)
+ (modules test_doctor)
+ (libraries agentctl_core yojson unix))
