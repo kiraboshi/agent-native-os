@@ -572,3 +572,8 @@
  (name test_cell_health_contract)
  (modules test_cell_health_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_status_watch)
+ (modules test_cell_status_watch)
+ (libraries agentctl_core yojson unix))
