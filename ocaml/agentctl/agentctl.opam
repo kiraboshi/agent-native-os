@@ -10,6 +10,7 @@ depends: [
   "digestif"
   "unix"
   "str"
+  "uri"
 ]
 build: [
   ["dune" "build" "-p" name "-j" jobs]

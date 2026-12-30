@@ -7,3 +7,8 @@
  (name test_api)
  (modules test_api)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_dsh_api)
+ (modules test_dsh_api)
+ (libraries agentctl_core yojson unix))
