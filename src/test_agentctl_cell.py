@@ -1728,3 +1728,454 @@ class CellApiTests(unittest.TestCase):
         out = json.loads(r.stdout.strip().splitlines()[0])
         self.assertEqual(out["id"], 7)
         self.assertTrue(out["out"]["ok"])
+
+
+class ProvisionCellTeardownTests(unittest.TestCase):
+    """Static checks for scripts/provision-cell.sh teardown/--check hardening.
+
+    These never execute the root paths: they only inspect the script text
+    and run `bash -n` so a broken shell edit is caught without needing root.
+    """
+
+    SCRIPT = ROOT / "scripts" / "provision-cell.sh"
+
+    def _src(self):
+        return self.SCRIPT.read_text()
+
+    def _function(self, name):
+        """Return the text of a bash function body (from `name() {` to `}`)."""
+        src = self._src()
+        start = src.index(f"{name}() {{")
+        # function bodies in this script contain no bare `}` at column 0
+        end = src.index("\n}\n", start) + 3
+        return src[start:end]
+
+    def test_script_parses(self):
+        r = subprocess.run(["bash", "-n", str(self.SCRIPT)],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_uninstall_removes_controller_from_group_before_userdel(self):
+        src = self._src()
+        # The uninstall branch (last case arm) must order: gpasswd -d before
+        # userdel before groupdel.
+        un = src[src.index("  uninstall)"):]
+        i_gpasswd = un.index('gpasswd -d "$controller" "$ACCOUNT"')
+        i_userdel = un.index('userdel "$ACCOUNT"')
+        i_groupdel = un.index('groupdel "$ACCOUNT"')
+        self.assertLess(i_gpasswd, i_userdel)
+        self.assertLess(i_userdel, i_groupdel)
+        # It must not blindly kill the cell account's processes.
+        self.assertNotIn("pkill -u", un)
+        self.assertNotIn("killall", un)
+        self.assertIn('pgrep -u "$ACCOUNT"', un)
+        self.assertIn("WARN     processes owned by", un)
+
+    def test_uninstall_arm_has_no_local(self):
+        # `local` is only valid inside a function; the case arm is top-level.
+        src = self._src()
+        un = src[src.index("  uninstall)"):]
+        for line in un.splitlines():
+            self.assertNotRegex(line.strip(), r"^local\b",
+                                f"local in top-level case arm: {line!r}")
+
+    def test_uninstall_guards_bridge_removal(self):
+        src = self._src()
+        un = src[src.index("  uninstall)"):]
+        self.assertIn('ip link show "$BRIDGE"', un)
+        self.assertIn("cell-c-[0-9a-f]{8}", un)
+        self.assertIn('ip link del "$BRIDGE"', un)
+        self.assertIn("KEEP     bridge", un)
+
+    def test_check_accepts_both_ownership_layouts(self):
+        chk = self._function("check_all")
+        self.assertIn('root:$ACCOUNT', chk)
+        self.assertIn('750', chk)
+        self.assertIn('$CONTROLLER_USER:$ACCOUNT', chk)
+        self.assertIn('770', chk)
+        # controller-owned cell.json (0660) and run/ (0770) are checked
+        self.assertIn('660', chk)
+        self.assertIn('run', chk)
+        # sudoers rule existence is checked when a controller user is set
+        self.assertIn('sudoers.d/agentctl-cell-', chk)
+        self.assertIn('MISSING  sudoers rule', chk)
+
+    def test_script_contains_no_sudo_exec(self):
+        # Only comments/echo messages may mention sudo; never invoke it.
+        for line in self._src().splitlines():
+            stripped = line.lstrip()
+            if stripped.startswith("#"):
+                continue
+            if stripped.startswith("echo"):
+                continue
+            self.assertNotRegex(stripped, r'(^|[;&|]\s*)sudo\s',
+                                f"unexpected sudo invocation: {line!r}")
+
+
+class DoctorGatewayChecksTests(unittest.TestCase):
+    """Optional shared-gateway / tier-2 readiness checks in `cell doctor`.
+
+    No root, no VM: a temp host root, a fake gateway config file via
+    AGENTCTL_LLMPROXY_CONFIG, a stub `ip` on PATH and a fake provision
+    script (via G["_CHECKOUT"]) keep the probes hermetic.
+    """
+
+    def setUp(self):
+        self.ac = load_agentctl()
+        self.cell = load_cell()
+        self.tmp = Path(tempfile.mkdtemp(prefix="doctorgw-"))
+        self.ac.configure_host(root_arg=str(self.tmp), host_id=None)
+        self.checkout = self.tmp / "checkout"
+        (self.checkout / "scripts").mkdir(parents=True)
+        self.cell.G = {**self.ac.__dict__, "_CHECKOUT": self.checkout}
+        self._old = {k: os.environ.get(k) for k in (
+            "AGENTCTL_LLMPROXY_URL", "AGENTCTL_LLMPROXY_STATE",
+            "AGENTCTL_LLMPROXY_CONFIG", "PATH")}
+        for k in ("AGENTCTL_LLMPROXY_URL", "AGENTCTL_LLMPROXY_STATE"):
+            os.environ.pop(k, None)
+        os.environ["AGENTCTL_LLMPROXY_CONFIG"] = str(self.tmp / "none.json")
+        # stub ip: `ip link show agentctl-cells0` fails unless a marker exists
+        self.ip_marker = self.tmp / "bridge-present"
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        ip_stub = bindir / "ip"
+        ip_stub.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = link ] && [ \"$2\" = show ] && "
+            "[ \"$3\" = agentctl-cells0 ] && [ -e \"$IP_MARKER\" ]; then\n"
+            "  echo '3: agentctl-cells0: <BROADCAST,UP> mtu 1500'; exit 0\n"
+            "fi\n"
+            "exit 1\n")
+        ip_stub.chmod(0o755)
+        os.environ["IP_MARKER"] = str(self.ip_marker)
+        os.environ["PATH"] = f"{bindir}:{self._old['PATH'] or ''}"
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        os.environ.pop("IP_MARKER", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _checks(self) -> dict:
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = self.cell.cell_doctor(None)
+        doc = json.loads(buf.getvalue())
+        return rc, {c["name"]: c for c in doc["checks"]}, doc
+
+    def _gw_cfg(self, url: str, state: str | None = None) -> None:
+        cfg = self.tmp / "gw.json"
+        d = {"url": url}
+        if state is not None:
+            d["state"] = state
+        cfg.write_text(json.dumps(d))
+        os.environ["AGENTCTL_LLMPROXY_CONFIG"] = str(cfg)
+
+    def _tier2_cell(self, cid: str, tier: str = "service-account") -> None:
+        cdir = self.tmp / "cells" / cid
+        cdir.mkdir(parents=True, exist_ok=True)
+        (cdir / "cell.json").write_text(json.dumps(
+            {"id": cid, "tier": tier, "status": "created"}))
+
+    def _fake_provision(self, failing: list[str]) -> None:
+        s = self.checkout / "scripts" / "provision-cell.sh"
+        s.write_text(
+            "#!/bin/sh\n"
+            f'for f in {" ".join(failing)}; do\n'
+            '  [ "$3" = "$f" ] && { echo MISSING; exit 1; }\n'
+            "done\necho OK; exit 0\n")
+        s.chmod(0o755)
+
+    def test_new_checks_are_optional_and_unconfigured_is_ok(self):
+        rc, by, doc = self._checks()
+        for name in ("llmproxy-gateway-config", "llmproxy-gateway-health",
+                     "gateway-bind", "cells-bridge", "provisioning"):
+            self.assertIn(name, by)
+            self.assertFalse(by[name]["required"], name)
+        self.assertTrue(by["llmproxy-gateway-config"]["ok"])
+        self.assertIn("per-cell quota proxy",
+                      by["llmproxy-gateway-config"]["detail"])
+        self.assertTrue(by["llmproxy-gateway-health"]["ok"])
+        self.assertEqual(by["llmproxy-gateway-health"]["detail"],
+                         "not configured")
+        self.assertTrue(by["gateway-bind"]["ok"])
+        self.assertFalse(by["cells-bridge"]["ok"])
+        self.assertIn("agentctl-cells0", by["cells-bridge"]["detail"])
+        self.assertTrue(by["provisioning"]["ok"])
+        self.assertEqual(by["provisioning"]["detail"], "no tier-2 cells")
+        # exit code reflects required checks only (unchanged behavior)
+        self.assertEqual(rc, 0 if doc["ok"] else 1)
+        self.assertEqual(doc["ok"],
+                         all(c["ok"] for c in doc["checks"] if c["required"]))
+
+    def test_bridge_present(self):
+        self.ip_marker.write_text("1")
+        _, by, _ = self._checks()
+        self.assertTrue(by["cells-bridge"]["ok"])
+        self.assertEqual(by["cells-bridge"]["detail"],
+                         "agentctl-cells0 present")
+
+    def test_config_valid_and_health_up(self):
+        import http.server
+        import threading
+        import socket
+        class _H(http.server.BaseHTTPRequestHandler):
+            def do_GET(h):
+                h.send_response(200)
+                h.end_headers()
+                h.wfile.write(b'{"ok": true}')
+
+            def log_message(h, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port = srv.server_address[1]
+            state = self.tmp / "gwstate"
+            state.mkdir()
+            self._gw_cfg(f"http://127.0.0.1:{port}", str(state))
+            _, by, _ = self._checks()
+            self.assertTrue(by["llmproxy-gateway-config"]["ok"])
+            self.assertIn(f"http://127.0.0.1:{port}",
+                          by["llmproxy-gateway-config"]["detail"])
+            self.assertTrue(by["llmproxy-gateway-health"]["ok"],
+                            by["llmproxy-gateway-health"])
+            self.assertTrue(by["gateway-bind"]["ok"])
+            self.assertIn("listening", by["gateway-bind"]["detail"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=5)
+
+    def test_config_missing_state_fails_optional_only(self):
+        # a closed loopback port: config invalid (no state), health/bind down
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        self._gw_cfg(f"http://127.0.0.1:{port}")
+        rc, by, doc = self._checks()
+        self.assertFalse(by["llmproxy-gateway-config"]["ok"])
+        self.assertIn("state dir not set",
+                      by["llmproxy-gateway-config"]["detail"])
+        self.assertFalse(by["llmproxy-gateway-health"]["ok"])
+        self.assertFalse(by["gateway-bind"]["ok"])
+        # the optional failures never flip required_ok
+        self.assertEqual(rc, 0 if doc["ok"] else 1)
+        self.assertTrue(all(c["ok"] for c in doc["checks"]
+                            if c["required"]) == doc["ok"])
+
+    def test_bridge_address_missing_hint(self):
+        self._gw_cfg("http://10.200.0.1:18080")
+        _, by, _ = self._checks()
+        # config has a url but no state dir -> not ok (optional only)
+        self.assertFalse(by["llmproxy-gateway-config"]["ok"])
+        # bridge address 10.200.x is not listening here; detail names bridge
+        if not by["gateway-bind"]["ok"]:
+            self.assertIn("agentctl-cells0", by["gateway-bind"]["detail"])
+            self.assertIn("10.200.0.1", by["gateway-bind"]["detail"])
+
+    def test_provisioning_lists_failing_tier2_cells(self):
+        self._tier2_cell("c-0000aaaa")
+        self._tier2_cell("c-0000bbbb")
+        self._tier2_cell("c-0000cccc", tier="same-uid")
+        self._fake_provision(["c-0000bbbb"])
+        _, by, _ = self._checks()
+        self.assertFalse(by["provisioning"]["ok"])
+        self.assertIn("c-0000bbbb", by["provisioning"]["detail"])
+        self.assertNotIn("c-0000aaaa", by["provisioning"]["detail"])
+        self.assertNotIn("c-0000cccc", by["provisioning"]["detail"])
+        # all provisioned -> ok
+        self._fake_provision([])
+        _, by, _ = self._checks()
+        self.assertTrue(by["provisioning"]["ok"])
+        self.assertIn("c-0000aaaa", by["provisioning"]["detail"])
+        self.assertIn("c-0000bbbb", by["provisioning"]["detail"])
+
+
+@unittest.skipIf(os.geteuid() == 0, "tier-2 controller-access checks are for non-root")
+class Tier2ControllerAccessTests(unittest.TestCase):
+    """Diagnosability of tier-2 provisioning/controller access (non-root).
+
+    Builds a synthetic tier-2 cell under a temp root (no root provisioning
+    needed) and checks: `cell provision --check` reports a clear
+    controller_access object + hint, and `cell start` / `cell bootstrap`
+    fail early with a structured needs_root error instead of failing deep
+    inside comms. The sudoers path is redirected to a temp file so the tests
+    never depend on (or touch) /etc/sudoers.d.
+    """
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.cid = "c-0000abcd"
+        self.cdir = self.root / "cells" / self.cid
+        self.cdir.mkdir(parents=True)
+        self._write_cell()
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _write_cell(self):
+        cell = {
+            "version": 1, "id": self.cid, "tier": "service-account",
+            "uid": 20000, "gid": 20000,
+            "service_account": f"agentctl-cell-{self.cid}",
+            "status": "created", "root": str(self.cdir),
+            "created_at": "2026-01-01T00:00:00+00:00", "index": 0,
+            "network": {"policy": "loopback-only"},
+            "lifecycle": {"snapshot_retention": 3},
+            "quota": {"port": 19331},
+            "ports": {"quota": 19331},
+            "xmpp": {"domain": f"{self.cid}.cells.local"},
+            "comms": {}, "cgroup": {}, "isolation": {},
+        }
+        (self.cdir / "cell.json").write_text(json.dumps(cell, indent=2))
+
+    def _mod(self, sudoers: Path | None = None):
+        """Load the cell module wired to the temp root, with the sudoers
+        path and the sudo probe redirected so no host state is consulted."""
+        ac = load_agentctl()
+        c = load_cell()
+        ac.configure_host(root_arg=str(self.root), host_id=None)
+        c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+        # A fake sudoers path inside the temp root (absent by default).
+        sp = sudoers or (self.root / "sudoers.d" / f"agentctl-cell-{self.cid}")
+        c._cell_sudoers_path = lambda cid: sp
+        # Never run real sudo in the unit test.
+        c._tier2_sudo_enter_ok = lambda cell, timeout=5: False
+        return c
+
+    def test_provision_check_reports_missing_access_and_hint(self):
+        c = self._mod()
+        # cell tree is owned by us (the controller), but no sudoers rule yet
+        self.assertEqual(os.stat(self.cdir).st_uid, os.geteuid())
+        # Simulate the script's --check reporting success so the controller
+        # access object is always emitted in the JSON output.
+        class _R:
+            returncode = 0
+            stdout = "OK"
+            stderr = ""
+        orig_run = c.subprocess.run
+        try:
+            c.subprocess.run = lambda *a, **k: _R()
+            class _Args:
+                id = self.cid
+                check = True
+                apply = False
+                uninstall = False
+            import io, contextlib
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = c.cell_provision(_Args())
+        finally:
+            c.subprocess.run = orig_run
+        self.assertEqual(rc, 0)
+        out = json.loads(buf.getvalue())
+        acc = out["controller_access"]
+        self.assertTrue(acc["owns_tree"])
+        self.assertFalse(acc["sudoers_rule"])
+        self.assertFalse(acc["sudo_nsenter_ok"])
+        self.assertFalse(acc["ok"])
+        self.assertIn("sudoers_rule", acc["missing"])
+        self.assertIn("hint", out)
+        self.assertIn("scripts/provision-cell.sh --apply --cell", out["hint"])
+        self.assertIn(self.cid, out["hint"])
+
+    def test_provision_check_ok_when_access_present(self):
+        c = self._mod()
+        # present sudoers file + working sudo probe => no hint
+        sp = self.root / "sudoers.d" / f"agentctl-cell-{self.cid}"
+        sp.parent.mkdir(parents=True)
+        sp.write_text("# rule\n")
+        c._tier2_sudo_enter_ok = lambda cell, timeout=5: True
+        class _R:
+            returncode = 0
+            stdout = "OK"
+            stderr = ""
+        orig_run = c.subprocess.run
+        try:
+            c.subprocess.run = lambda *a, **k: _R()
+            class _Args:
+                id = self.cid
+                check = True
+                apply = False
+                uninstall = False
+            import io, contextlib
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = c.cell_provision(_Args())
+        finally:
+            c.subprocess.run = orig_run
+        self.assertEqual(rc, 0)
+        out = json.loads(buf.getvalue())
+        self.assertTrue(out["controller_access"]["ok"])
+        self.assertTrue(out["controller_access"]["sudoers_rule"])
+        self.assertNotIn("hint", out)
+
+    def test_start_precheck_needs_root_when_sudoers_missing(self):
+        c = self._mod()
+        class _Args:
+            id = self.cid
+            only = None
+        import io, contextlib
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = c.cell_start(_Args())
+        self.assertEqual(rc, c._needs_root())
+        payload = json.loads(err.getvalue().strip().splitlines()[-1])
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"]["code"], "needs_root")
+        self.assertIn("sudoers_rule", payload["error"]["message"])
+        self.assertIn("scripts/provision-cell.sh --apply --cell", payload["error"]["message"])
+
+    def test_bootstrap_precheck_needs_root_when_sudoers_missing(self):
+        c = self._mod()
+        class _Args:
+            id = self.cid
+            only = None
+        import io, contextlib
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = c.cell_bootstrap(_Args())
+        self.assertEqual(rc, c._needs_root())
+        payload = json.loads(err.getvalue().strip().splitlines()[-1])
+        self.assertEqual(payload["error"]["code"], "needs_root")
+        self.assertIn("cannot bootstrap", payload["error"]["message"])
+
+    def test_start_precheck_passes_when_access_present(self):
+        # With the sudoers file present and the tree owned by us, the precheck
+        # itself returns None (the cell is allowed to proceed to comms).
+        c = self._mod()
+        sp = self.root / "sudoers.d" / f"agentctl-cell-{self.cid}"
+        sp.parent.mkdir(parents=True)
+        sp.write_text("# rule\n")
+        cell = json.loads((self.cdir / "cell.json").read_text())
+        self.assertIsNone(c._tier2_access_error(cell, "start"))
+
+    def test_start_precheck_missing_tree_owner(self):
+        # A cell tree owned by another uid (not the controller) is reported.
+        c = self._mod()
+        cell = json.loads((self.cdir / "cell.json").read_text())
+        import types
+        real_stat = os.stat
+        try:
+            def fake_stat(p, *a, **k):
+                if str(p) == str(self.cdir):
+                    return types.SimpleNamespace(st_uid=0)
+                return real_stat(p, *a, **k)
+            c.os = types.SimpleNamespace(stat=fake_stat, geteuid=os.geteuid,
+                                         access=os.access, R_OK=os.R_OK,
+                                         OSError=OSError)
+            acc = c._tier2_controller_access(cell)
+        finally:
+            c.os = os
+        self.assertFalse(acc["owns_tree"])
+        self.assertIn("tree_owner", acc["missing"])

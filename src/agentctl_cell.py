@@ -1314,6 +1314,118 @@ def _seccomp_supported() -> bool:
         return False
 
 
+# --- tier-2 controller access (diagnosis before start) ----------------------
+
+def _cell_sudoers_path(cell_id: str) -> Path:
+    """Per-cell sudoers rule installed by provision-cell.sh (root-owned)."""
+    return Path("/etc/sudoers.d") / f"agentctl-cell-{cell_id}"
+
+
+def _cell_provision_cmd(cell_id: str) -> str:
+    """The exact root command that fixes tier-2 controller access."""
+    return (f"sudo {_checkout_root() / 'scripts' / 'provision-cell.sh'} "
+            f"--apply --cell {cell_id}")
+
+
+def _tier2_controller_access(cell: dict[str, Any]) -> dict[str, Any]:
+    """Cheap (no sudo) tier-2 controller-access check.
+
+    A non-root controller can only drive a tier-2 (service-account) cell when
+    the root provisioning step has (a) made the controller user the owner of
+    the cell tree (so the controller can read/write cell.json and the run/
+    control channel) and (b) installed the per-cell sudoers rule allowing
+    `nsenter --net=/run/netns/cell-<id> -- *`.  Both are checked with a stat
+    and an existence test; nothing is executed.
+    """
+    cid = cell["id"]
+    cdir = _cell_dir(cid)
+    me = os.geteuid()
+    owner: int | None = None
+    try:
+        owner = os.stat(cdir).st_uid
+    except OSError:
+        owner = None
+    owns_tree = owner == me
+    sudoers = _cell_sudoers_path(cid)
+    try:
+        sudoers_exists = sudoers.exists()
+        # a rule that exists but cannot be read (mode 0440, other user) is
+        # still present; only an unreadable *and* missing file is absent.
+        sudoers_readable = sudoers_exists and os.access(sudoers, os.R_OK)
+    except OSError:
+        sudoers_exists = False
+        sudoers_readable = False
+    missing: list[str] = []
+    if not owns_tree:
+        missing.append("tree_owner")
+    if not sudoers_exists:
+        missing.append("sudoers_rule")
+    return {
+        "required": cell.get("tier") == "service-account" and me != 0,
+        "controller_uid": me,
+        "cell_dir": str(cdir),
+        "tree_owner_uid": owner,
+        "owns_tree": owns_tree,
+        "sudoers_path": str(sudoers),
+        "sudoers_rule": sudoers_exists,
+        "sudoers_readable": sudoers_readable,
+        "missing": missing,
+        "ok": not missing,
+    }
+
+
+def _tier2_access_error(cell: dict[str, Any], verb: str) -> str | None:
+    """Message for a tier-2 access gap, or None when access is sufficient.
+
+    Cheap precheck before `cell start` / `cell bootstrap`: a non-root
+    controller needs the root provisioning step to have made it the owner of
+    the cell tree and installed the per-cell sudoers rule. Without that the
+    failure would otherwise surface deep inside comms start.
+    """
+    if cell.get("tier") != "service-account" or os.geteuid() == 0:
+        return None
+    acc = _tier2_controller_access(cell)
+    if acc["ok"]:
+        return None
+    cid = cell["id"]
+    missing = ", ".join(acc["missing"])
+    return (f"cell {cid} is tier-2 (service-account) but the controller user "
+            f"(uid {acc['controller_uid']}) lacks provisioned access "
+            f"(missing {missing}); cannot {verb}. Run the root provisioning "
+            f"step first:\n  {_cell_provision_cmd(cid)}\n"
+            f"Then re-check: agentctl cell provision {cid} --check")
+
+
+def _tier2_access_gate(cell: dict[str, Any], verb: str) -> int | None:
+    """Emit the structured needs_root error when the cheap precheck fails."""
+    msg = _tier2_access_error(cell, verb)
+    if msg is None:
+        return None
+    return _err(msg, "needs_root", rc=_needs_root())
+
+
+def _tier2_sudo_enter_ok(cell: dict[str, Any], timeout: int = 5) -> bool:
+    """True when `sudo -n nsenter --net=/run/netns/cell-<id> -- true` works.
+
+    This is the exact capability the controller needs to enter the cell's
+    netns; it is run with -n (never prompts) and a short timeout. Root needs
+    no sudo and is reported as True.
+    """
+    if os.geteuid() == 0:
+        return True
+    if shutil.which("sudo") is None:
+        return False
+    nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+    try:
+        r = subprocess.run(
+            ["sudo", "-n", nsenter, f"--net={_cell_netns_path(cell)}", "--",
+             "true"],
+            capture_output=True, text=True, timeout=timeout)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 def _cell_chown(cell: dict[str, Any], paths: list[Path]) -> None:
     """Give the cell UID ownership of controller-created paths (tier-2).
 
@@ -2643,6 +2755,10 @@ def cell_bootstrap(args) -> int:
     cell = _read_cell(cid)
     if cell["status"] == "QUARANTINED":
         return _err("cell is QUARANTINED; cannot bootstrap", "quarantined")
+    # Tier-2 precheck (same cheap check as start; no sudo executed).
+    gate = _tier2_access_gate(cell, "bootstrap")
+    if gate is not None:
+        return gate
     steps = getattr(args, "only", None)
     only = set(steps.split(",")) if steps else None
 
@@ -3069,6 +3185,18 @@ def cell_provision(args) -> int:
             _write_cell(cid, cell)
         out = {"cell": cid, "check": ok, "rc": r.returncode,
                "stdout": r.stdout.strip(), "stderr": r.stderr.strip()}
+        # Tier-2 (service-account) cells driven by a non-root controller need
+        # the root provisioning step to hand over the cell tree and install
+        # the per-cell sudoers rule. Report that clearly so a later `cell
+        # start` failure is diagnosable before start.
+        if cell.get("tier") == "service-account" and os.geteuid() != 0:
+            acc = _tier2_controller_access(cell)
+            acc["sudo_nsenter_ok"] = _tier2_sudo_enter_ok(cell)
+            out["controller_access"] = acc
+            if not acc["ok"] or not acc["sudo_nsenter_ok"]:
+                out["hint"] = (
+                    f"Run: {_cell_provision_cmd(cid)}  (then re-run "
+                    f"`agentctl cell provision {cid} --check`)")
         print(json.dumps(out, indent=2))
         return 0 if ok else 1
     # apply / uninstall: the script itself enforces NEEDS_ROOT (exit 3)
@@ -3900,6 +4028,12 @@ def cell_start(args) -> int:
     cell = _read_cell(cid)
     if cell["status"] == "QUARANTINED":
         return _err("cell is QUARANTINED; cannot start", "quarantined")
+    # Tier-2 precheck: fail early with needs_root instead of failing deep
+    # inside comms when the root provisioning step has not run (cheap: stat
+    # owner + sudoers file existence; no sudo is executed).
+    gate = _tier2_access_gate(cell, "start")
+    if gate is not None:
+        return gate
     if _ensure_gateway_egress(cell):
         _write_cell(cid, cell)
         cell = _read_cell(cid)
@@ -4110,6 +4244,127 @@ def _fleet_once(_args) -> int:
     return 0
 
 
+def _gateway_doctor_checks() -> list[tuple[str, bool, str]]:
+    """Optional shared-gateway / tier-2 readiness checks for `cell doctor`.
+
+    All are informational (required=False): a host in per-cell quota proxy
+    mode reports "not configured" and stays ok, so the doctor exit code only
+    reflects the required dependencies.  Never raises: each probe is bounded
+    (2s socket timeout, 15s subprocess timeout).
+    """
+    out: list[tuple[str, bool, str]] = []
+    # 1. controller gateway config present and valid (url + state)
+    env_url = (os.environ.get("AGENTCTL_LLMPROXY_URL") or "").strip()
+    env_state = (os.environ.get("AGENTCTL_LLMPROXY_STATE") or "").strip()
+    cfg = _llmproxy_gateway_config()
+    url = _llmproxy_gateway_url()
+    if not url:
+        out.append(("llmproxy-gateway-config", True,
+                    "not configured (per-cell quota proxy mode)"))
+    else:
+        from urllib.parse import urlparse
+        u = urlparse(url)
+        url_ok = u.scheme in ("http", "https") and bool(u.hostname)
+        state_raw = env_state or str(cfg.get("state") or "").strip()
+        state_ok = bool(state_raw) and Path(state_raw).is_dir()
+        src = "env" if env_url else "config file"
+        detail = f"{url} ({src})"
+        if not url_ok:
+            detail += "; invalid url (want http://host:port)"
+        if not state_ok:
+            detail += ("; state dir missing"
+                       if state_raw else "; state dir not set")
+        out.append(("llmproxy-gateway-config", url_ok and state_ok, detail))
+    # 2. gateway /health reachable
+    if not url:
+        out.append(("llmproxy-gateway-health", True, "not configured"))
+    else:
+        try:
+            import urllib.request
+            with urllib.request.urlopen(f"{url}/health", timeout=2) as r:
+                code = getattr(r, "status", 200)
+                r.read(4096)
+            ok = 200 <= code < 300
+            out.append(("llmproxy-gateway-health", ok,
+                        f"{url}/health HTTP {code}"))
+        except Exception as e:
+            out.append(("llmproxy-gateway-health", False,
+                        f"{url}/health unreachable: {str(e)[:120]}"))
+    # 3. gateway host:port listening (TCP connect) + bridge address presence
+    if not url:
+        out.append(("gateway-bind", True, "not configured"))
+    else:
+        host, port = _gateway_host_port(url)
+        reachable = False
+        try:
+            import socket
+            with socket.create_connection((host, port), timeout=2):
+                reachable = True
+        except Exception:
+            reachable = False
+        # 10.200.0.0/16 is the agentctl-cells0 bridge; a gateway bound to
+        # that address needs the bridge (provisioned by provision-cell.sh).
+        bridge_addr = host.startswith("10.200.")
+        if reachable:
+            out.append(("gateway-bind", True, f"{host}:{port} listening"))
+        else:
+            detail = f"{host}:{port} not listening"
+            if bridge_addr:
+                detail += (f"; bridge address {host} requires "
+                           "agentctl-cells0 (sudo scripts/provision-cell.sh "
+                           "--apply --cell <id>)")
+            out.append(("gateway-bind", False, detail))
+    # 4. cells bridge interface
+    ip_bin = shutil.which("ip")
+    if not ip_bin:
+        out.append(("cells-bridge", False,
+                    "ip(8) not found; agentctl-cells0 not present"))
+    else:
+        try:
+            r = subprocess.run([ip_bin, "link", "show", "agentctl-cells0"],
+                               capture_output=True, text=True, timeout=5)
+            present = r.returncode == 0
+            out.append(("cells-bridge", present,
+                        "agentctl-cells0 present" if present else
+                        "agentctl-cells0 missing (run scripts/provision-cell.sh"
+                        " --apply --cell <id> as root)"))
+        except Exception as e:
+            out.append(("cells-bridge", False,
+                        f"agentctl-cells0 check failed: {str(e)[:120]}"))
+    # 5. tier-2 provisioning state (only when tier-2 cells exist)
+    tier2: list[str] = []
+    d = _cells_dir()
+    if d.is_dir():
+        for p in sorted(d.glob("*/cell.json")):
+            try:
+                c = json.loads(p.read_text())
+            except Exception:
+                continue
+            if c.get("tier") == "service-account":
+                tier2.append(str(c.get("id") or p.parent.name))
+    if not tier2:
+        out.append(("provisioning", True, "no tier-2 cells"))
+    else:
+        script = _provision_script()
+        failing: list[str] = []
+        for cid in tier2:
+            try:
+                r = subprocess.run([str(script), "--check", "--cell", cid],
+                                   capture_output=True, text=True, timeout=15)
+                if r.returncode != 0:
+                    failing.append(cid)
+            except Exception:
+                failing.append(cid)
+        if failing:
+            out.append(("provisioning", False,
+                        f"not provisioned: {', '.join(failing)} "
+                        "(sudo scripts/provision-cell.sh --apply --cell <id>)"))
+        else:
+            out.append(("provisioning", True,
+                        f"tier-2 cells provisioned: {', '.join(tier2)}"))
+    return out
+
+
 def cell_doctor(args) -> int:
     """Preflight the cell runtime dependencies (spec/cell.md §11).
 
@@ -4152,6 +4407,9 @@ def cell_doctor(args) -> int:
     lp_ok = bool(lp) and Path(lp[0]).exists() and os.access(lp[0], os.X_OK)
     add("llmproxy", lp_ok, lp[0] if lp_ok else
         "llmproxy binary not found (nix build .#llmproxy)")
+    # optional: shared-gateway / tier-2 readiness (never affects exit code)
+    for name, ok, detail in _gateway_doctor_checks():
+        add(name, ok, detail, required=False)
     required_ok = all(c["ok"] for c in checks if c["required"])
     print(json.dumps({"ok": required_ok, "checks": checks}, indent=2))
     return 0 if required_ok else 1

@@ -44,6 +44,16 @@ CELL_DIR="$DIR/cells/$CELL_ID"
 NETNS="cell-${CELL_ID}"
 CGROUP="$CGROOT/cell-${CELL_ID}.slice"
 CELL_JSON="$CELL_DIR/cell.json"
+BRIDGE="agentctl-cells0"
+controller=""
+leftover=""
+remaining=""
+
+# Short interface suffix (IFNAMSIZ-1 = 15): vc-<8hex> / vp-<8hex>.
+short_id() {
+  local s="${CELL_ID#c-}"
+  echo "${s:0:8}"
+}
 
 if [ "$ACTION" = "apply" ] || [ "$ACTION" = "uninstall" ]; then
   if [ "$(id -u)" -ne 0 ]; then
@@ -252,16 +262,15 @@ PYE
     record_egress "degraded-no-egress"
     return 0
   fi
-  local bridge="agentctl-cells0" table="agentctl-cell-$CELL_ID"
+  local bridge="$BRIDGE" table="agentctl-cell-$CELL_ID"
   if ! ip link show "$bridge" >/dev/null 2>&1; then
     ip link add "$bridge" type bridge 2>/dev/null || true
     ip addr add 10.200.0.1/16 dev "$bridge" 2>/dev/null || true
     ip link set "$bridge" up 2>/dev/null || true
   fi
   # Interface names are limited to 15 chars (IFNAMSIZ-1); use short names.
-  local short_id="${CELL_ID#c-}"
-  short_id="${short_id:0:8}"
-  local veth="vc-$short_id" peer="vp-$short_id"
+  local sid; sid=$(short_id)
+  local veth="vc-$sid" peer="vp-$sid"
   if ! ip link show "$veth" >/dev/null 2>&1; then
     ip link add "$veth" type veth peer name "$peer" 2>/dev/null || true
     ip link set "$peer" netns "$NETNS" 2>/dev/null || true
@@ -371,13 +380,44 @@ check_all() {
   if [ -d "$CELL_DIR" ]; then
     local owner mode
     owner=$(stat -c '%U:%G' "$CELL_DIR"); mode=$(stat -c '%a' "$CELL_DIR")
+    # Two accepted layouts: root-provisioned (root:cell 0750) and
+    # controller-owned (controller:cell 0770, when --controller-user is set).
     if [ "$owner" = "root:$ACCOUNT" ] && [ "$mode" = "750" ]; then
       echo "OK       $CELL_DIR root:$ACCOUNT 750"
+    elif [ -n "$CONTROLLER_USER" ] && [ "$owner" = "$CONTROLLER_USER:$ACCOUNT" ] && [ "$mode" = "770" ]; then
+      echo "OK       $CELL_DIR $CONTROLLER_USER:$ACCOUNT 770"
     else
       echo "DRIFT    $CELL_DIR is $owner $mode"; fail=1
     fi
+    # cell.json and run/ are group-writable in the controller-owned layout.
+    if [ -n "$CONTROLLER_USER" ] && [ -f "$CELL_JSON" ]; then
+      local jowner jmode
+      jowner=$(stat -c '%U:%G' "$CELL_JSON"); jmode=$(stat -c '%a' "$CELL_JSON")
+      if [ "$jowner" = "$CONTROLLER_USER:$ACCOUNT" ] && [ "$jmode" = "660" ]; then
+        echo "OK       $CELL_JSON $CONTROLLER_USER:$ACCOUNT 660"
+      else
+        echo "DRIFT    $CELL_JSON is $jowner $jmode (want $CONTROLLER_USER:$ACCOUNT 660)"; fail=1
+      fi
+    fi
+    if [ -n "$CONTROLLER_USER" ] && [ -d "$CELL_DIR/run" ]; then
+      local rowner rmode
+      rowner=$(stat -c '%U:%G' "$CELL_DIR/run"); rmode=$(stat -c '%a' "$CELL_DIR/run")
+      if [ "$rowner" = "$CONTROLLER_USER:$ACCOUNT" ] && [ "$rmode" = "770" ]; then
+        echo "OK       $CELL_DIR/run $CONTROLLER_USER:$ACCOUNT 770"
+      else
+        echo "DRIFT    $CELL_DIR/run is $rowner $rmode (want $CONTROLLER_USER:$ACCOUNT 770)"; fail=1
+      fi
+    fi
   else
     echo "MISSING  $CELL_DIR"; fail=1
+  fi
+  if [ -n "$CONTROLLER_USER" ]; then
+    local sudoers="/etc/sudoers.d/agentctl-cell-${CELL_ID}"
+    if [ -f "$sudoers" ] && grep -qF "$CONTROLLER_USER" "$sudoers" 2>/dev/null; then
+      echo "OK       sudoers rule $sudoers ($CONTROLLER_USER)"
+    else
+      echo "MISSING  sudoers rule $sudoers (controller $CONTROLLER_USER)"; fail=1
+    fi
   fi
   if ip netns list 2>/dev/null | grep -qE "^${NETNS}([[:space:]]|$)"; then
     echo "OK       netns $NETNS"
@@ -418,12 +458,42 @@ case "$ACTION" in
   uninstall)
     rm -f "/etc/sudoers.d/agentctl-cell-${CELL_ID}" 2>/dev/null || true
     ip netns exec "$NETNS" nft delete table inet "agentctl-cell-$CELL_ID" 2>/dev/null || true
-    _short="${CELL_ID#c-}"; _short="${_short:0:8}"
-    ip link del "vc-$_short" 2>/dev/null || true
+    _sid=$(short_id)
+    ip link del "vc-$_sid" 2>/dev/null || true
     ip netns del "$NETNS" 2>/dev/null || true
     [ -d "$CGROUP" ] && rmdir "$CGROUP" 2>/dev/null || true
     if id "$ACCOUNT" >/dev/null 2>&1; then
-      userdel "$ACCOUNT" || true
+      # The controller user was added to the account's primary group via
+      # usermod -aG; userdel refuses while the group still has members.
+      controller="${CONTROLLER_USER:-}"
+      if [ -n "$controller" ] && id "$controller" >/dev/null 2>&1; then
+        if id -nG "$controller" 2>/dev/null | tr ' ' '\n' | grep -qxF "$ACCOUNT"; then
+          gpasswd -d "$controller" "$ACCOUNT" >/dev/null 2>&1 || true
+        fi
+      fi
+      # Report (do not kill) leftover processes owned by the cell account.
+      leftover=$(pgrep -u "$ACCOUNT" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//' || true)
+      if [ -n "$leftover" ]; then
+        echo "WARN     processes owned by $ACCOUNT still running (not killed): $leftover" >&2
+      fi
+      if userdel "$ACCOUNT" 2>/dev/null; then
+        echo "OK       account $ACCOUNT removed"
+      else
+        echo "DRIFT    userdel $ACCOUNT failed; left in place (kill listed pids and retry)" >&2
+      fi
+    fi
+    if getent group "$ACCOUNT" >/dev/null 2>&1; then
+      groupdel "$ACCOUNT" 2>/dev/null || echo "DRIFT    groupdel $ACCOUNT failed" >&2
+    fi
+    # Remove the bridge only when no other cell netns remains attached.
+    if ip link show "$BRIDGE" >/dev/null 2>&1; then
+      remaining=$(ip netns list 2>/dev/null | awk '{print $1}' | grep -E '^cell-c-[0-9a-f]{8}$' | grep -vxF "$NETNS" || true)
+      if [ -z "$remaining" ]; then
+        ip link del "$BRIDGE" 2>/dev/null || true
+        echo "OK       bridge $BRIDGE removed (no other cell netns)"
+      else
+        echo "KEEP     bridge $BRIDGE in use by: $(echo "$remaining" | tr '\n' ' ')"
+      fi
     fi
     echo "UNINSTALLED cell $CELL_ID ($ACCOUNT)"
     ;;
