@@ -43,7 +43,10 @@ let cell_audit root cid =
   let updated = Cell_audit_commands.head_update ~cell ~head_hash in
   if not (Json_util.bool_default "ok" out false) then
     let quarantined = Cell_audit_commands.quarantine_update ~cell:updated ~head_hash in
-    State_store.write_cell root cid quarantined
+    State_store.write_cell root cid quarantined;
+    ignore
+      (Audit_store.append_cell root cid ~action:"audit.broken"
+         ~detail:(Cell_audit_commands.audit_broken_detail ~chains:!chains))
   else if head_hash <> None then State_store.write_cell root cid updated;
   print_json out;
   if Json_util.bool_default "ok" out false then 0 else 1
