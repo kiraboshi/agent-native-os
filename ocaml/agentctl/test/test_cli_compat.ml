@@ -18,4 +18,9 @@ let () =
   check (Cli_compat.normalize [ "status" ] = [ "session"; "status" ]) "top status";
   check (Cli_compat.normalize [ "list" ] = [ "session"; "list" ]) "top list";
   check (Cli_compat.normalize [ "evidence"; "collect"; "--session"; "session-97" ] = [ "evidence"; "session-97" ]) "evidence collect";
+  check (Cli_compat.normalize [ "exec"; "--session"; "session-97"; "--timeout"; "5"; "--"; "echo"; "hi" ] = [ "exec"; "session-97"; "echo"; "hi"; "--timeout"; "5" ]) "exec";
+  check (Cli_compat.normalize [ "task"; "--session"; "session-97" ] = [ "task"; "session-97" ]) "task";
+  check (Cli_compat.normalize [ "host"; "create"; "--id"; "h1"; "--network-policy"; "host" ] = [ "host"; "create"; "h1"; "--network-policy"; "host" ]) "host id";
+  check (Cli_compat.normalize [ "host"; "show"; "--id"; "h1" ] = [ "host"; "show"; "h1" ]) "host show";
+  check (Cli_compat.normalize [ "approve"; "request"; "--action"; "exec"; "--detail"; "{}"; "--ttl"; "60" ] = [ "approve"; "request"; "exec"; "{}"; "--ttl"; "60" ]) "approve request";
   print_endline "ok - cli compat"

@@ -179,6 +179,25 @@
         '';
       };
 
+      # The OCaml agentctl controller binary (CLI + JSON-lines api-worker).
+      # Built from ocaml/agentctl with the same package set as the other OCaml
+      # services; `bin/agentctl` prefers this binary when present.
+      agentctl = pkgs.stdenv.mkDerivation {
+        pname = "agentctl";
+        version = "0.1.0";
+        src = ./ocaml/agentctl;
+        nativeBuildInputs = with pkgs.ocamlPackages_latest; [ dune_3 findlib ocaml ];
+        buildInputs = with pkgs.ocamlPackages_latest; [
+          yojson digestif cmdliner uri yaml
+        ];
+        dontConfigure = true;
+        buildPhase = "dune build -p agentctl";
+        installPhase = ''
+          mkdir -p $out/bin
+          install -m755 _build/default/bin/main.exe $out/bin/agentctl
+        '';
+      };
+
       # The knowledge service's PostgreSQL 17 cluster with pg_textsearch (BM25),
       # its own package so the cluster and the OCaml service pin the same
       # nixpkgs source (spec/knowledge §2.5.1).
@@ -209,6 +228,7 @@
       packages.${system} = {
         agent-toolchain = toolchain;
         llmproxy = llmproxy;
+        agentctl = agentctl;
         agentkb = agentkb;
         agentkb-postgres = agentkb-postgres;
         sandbox-config = sandboxConfig;

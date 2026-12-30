@@ -421,8 +421,9 @@ let cell_cmd =
 let host_list root = print_json (Host_commands.host_list ~root); 0
 let host_show root hid =
   match Host_commands.host_show ~root ~host_id:hid with Ok j -> print_json j; 0 | Error e -> fail "no_such_host" e
-let host_create root hid force display_base port_base network_policy =
-  match Host_commands.host_create ~root ~host_id:hid ~force ~display_base ~port_base ~network_policy ~service_account:None ~stage_dir:"/var/lib/agentctl-service" with
+let host_create root hid force display_base port_base network_policy service_account stage_dir =
+  let stage_dir = if stage_dir = "" then "/var/lib/agentctl-service" else stage_dir in
+  match Host_commands.host_create ~root ~host_id:hid ~force ~display_base ~port_base ~network_policy ~service_account ~stage_dir with
   | Ok j -> print_json j; 0 | Error e -> fail "host_error" e
 
 let host_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"HOST_ID")
@@ -432,7 +433,9 @@ let port_base_arg = Arg.(value & opt int 20000 & info [ "port-base" ] ~docv:"N")
 let policy_arg = Arg.(value & opt string "isolated" & info [ "network-policy" ] ~docv:"POLICY")
 let host_list_t = Term.(const host_list $ root_arg_cell)
 let host_show_t = Term.(const host_show $ root_arg_cell $ host_id_arg)
-let host_create_t = Term.(const host_create $ root_arg_cell $ host_id_arg $ force_arg $ display_base_arg $ port_base_arg $ policy_arg)
+let host_service_account_arg = Arg.(value & opt (some string) None & info [ "service-account" ] ~docv:"ACCOUNT")
+let host_stage_dir_arg = Arg.(value & opt string "" & info [ "stage-dir" ] ~docv:"DIR")
+let host_create_t = Term.(const host_create $ root_arg_cell $ host_id_arg $ force_arg $ display_base_arg $ port_base_arg $ policy_arg $ host_service_account_arg $ host_stage_dir_arg)
 
 let host_cmd =
   let doc = "Manage nested hosts using the pure OCaml state layer." in
@@ -551,9 +554,11 @@ let approve_agent_arg = Arg.(value & opt string "agent" & info [ "agent" ] ~docv
 let approve_session_arg = Arg.(value & opt (some string) None & info [ "session" ] ~docv:"SESSION")
 let approve_nonce_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"NONCE")
 let approve_yes_arg = Arg.(value & flag & info [ "yes" ] ~doc:"Approve instead of deny")
+let approve_no_arg = Arg.(value & flag & info [ "no" ] ~doc:"Deny")
+let approve_answer root nonce yes no = approve_answer root nonce (yes && not no)
 let approve_request_t = Term.(const approve_request $ root_arg_cell $ approve_action_arg $ approve_detail_arg $ approve_ttl_arg $ approve_agent_arg $ approve_session_arg)
 let approve_list_t = Term.(const approve_list $ root_arg_cell)
-let approve_answer_t = Term.(const approve_answer $ root_arg_cell $ approve_nonce_arg $ approve_yes_arg)
+let approve_answer_t = Term.(const approve_answer $ root_arg_cell $ approve_nonce_arg $ approve_yes_arg $ approve_no_arg)
 
 let approve_ui root display no_gui timeout =
   let r = Approval_ui_cli_service.run ~root ~display ~no_gui ~timeout in
@@ -597,7 +602,7 @@ let session_exec root sid cmd timeout =
   match Session_exec_service.run ~root ~sid ~cmd ~timeout with
   | Ok j -> print_json j; if Json_util.bool_default "ok" j false then 0 else 1
   | Error e -> fail "session_error" e
-let session_exec_timeout_arg = Arg.(value & opt float 60.0 & info [ "timeout" ] ~docv:"SECONDS")
+let session_exec_timeout_arg = Arg.(value & opt float 30.0 & info [ "timeout" ] ~docv:"SECONDS")
 let session_exec_t = Term.(const session_exec $ root_arg_cell $ session_id_arg $ exec_cmd_arg $ session_exec_timeout_arg)
 let session_exec_cmd = Cmd.v (Cmd.info "exec" ~doc:"Run a command in a session.") session_exec_t
 

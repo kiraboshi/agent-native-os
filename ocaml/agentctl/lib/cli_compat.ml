@@ -27,6 +27,8 @@ let value_flags =
     "--text"; "--session"; "--mode"; "--interval"; "--cell"; "--bridge-key";
     "--root"; "--host"; "--runtime-dir"; "--stage-dir"; "--display"; "--cdp-port";
     "--http-port"; "--service-account"; "--network"; "--account"; "--id";
+    "--network-policy"; "--display-base"; "--port-base"; "--stage-dir"; "--action";
+    "--detail"; "--ttl"; "--agent"; "--args-json"; "--screenshot-out"; "--to"; "--out";
   ]
 
 let split_positionals_flags args =
@@ -85,6 +87,67 @@ let normalize argv =
       let pos, flags = split_positionals_flags rest_args in
       let pos = match !id with Some v -> pos @ [ v ] | None -> pos in
       base @ pos @ flags @ global_args
+  | "exec" :: tail ->
+      let id = ref None in
+      let timeout = ref None in
+      let rec extract acc = function
+        | [] -> List.rev acc
+        | "--" :: r -> List.rev acc @ r
+        | "--session" :: v :: r -> id := Some v; extract acc r
+        | a :: r when String.starts_with ~prefix:"--session=" a ->
+            id := Some (String.sub a 10 (String.length a - 10)); extract acc r
+        | "--timeout" :: v :: r -> timeout := Some v; extract acc r
+        | a :: r when String.starts_with ~prefix:"--timeout=" a ->
+            timeout := Some (String.sub a 10 (String.length a - 10)); extract acc r
+        | a :: r -> extract (a :: acc) r
+      in
+      let cmd = extract [] tail in
+      let id_args = match !id with Some v -> [ v ] | None -> [] in
+      let to_args = match !timeout with Some v -> [ "--timeout"; v ] | None -> [] in
+      [ "exec" ] @ id_args @ cmd @ to_args @ global_args
+  | "approve" :: "request" :: tail ->
+      let action = ref None in
+      let detail = ref None in
+      let rest = ref [] in
+      let rec extract = function
+        | [] -> ()
+        | "--action" :: v :: r -> action := Some v; extract r
+        | a :: r when String.starts_with ~prefix:"--action=" a ->
+            action := Some (String.sub a 9 (String.length a - 9)); extract r
+        | "--detail" :: v :: r -> detail := Some v; extract r
+        | a :: r when String.starts_with ~prefix:"--detail=" a ->
+            detail := Some (String.sub a 9 (String.length a - 9)); extract r
+        | a :: r -> rest := a :: !rest; extract r
+      in
+      extract tail;
+      let pos = (match !action with Some v -> [ v ] | None -> []) @ (match !detail with Some v -> [ v ] | None -> []) in
+      [ "approve"; "request" ] @ pos @ List.rev !rest @ global_args
+  | "host" :: action :: tail ->
+      let id = ref None in
+      let rec extract = function
+        | [] -> []
+        | "--id" :: v :: r -> id := Some v; extract r
+        | a :: r when String.starts_with ~prefix:"--id=" a ->
+            id := Some (String.sub a 5 (String.length a - 5)); extract r
+        | a :: r -> a :: extract r
+      in
+      let cleaned = extract tail in
+      let pos, flags = split_positionals_flags cleaned in
+      let pos = match !id with Some v -> pos @ [ v ] | None -> pos in
+      [ "host"; action ] @ pos @ flags @ global_args
+  | "task" :: tail ->
+      let id = ref None in
+      let rec extract = function
+        | [] -> []
+        | "--session" :: v :: r -> id := Some v; extract r
+        | a :: r when String.starts_with ~prefix:"--session=" a ->
+            id := Some (String.sub a 10 (String.length a - 10)); extract r
+        | a :: r -> a :: extract r
+      in
+      let cleaned = extract tail in
+      let pos, flags = split_positionals_flags cleaned in
+      let pos = match !id with Some v -> pos @ [ v ] | None -> pos in
+      [ "task" ] @ pos @ flags @ global_args
   | "evidence" :: "collect" :: tail ->
       let id = ref None in
       let rec extract = function
