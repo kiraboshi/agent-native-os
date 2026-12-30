@@ -16,11 +16,8 @@ let () = with_root (fun root ->
       let bin=Filename.concat root "bin" in State_store.rec_mkdir bin;
       write_tool bin "agent-xmpp" "exit 0\n";
       let old=Sys.getenv_opt "PATH" in
-      let old_timeout=Sys.getenv_opt "AGENTCTL_BOOTSTRAP_ONLINE_TIMEOUT" in
-      Unix.putenv "AGENTCTL_BOOTSTRAP_ONLINE_TIMEOUT" "0.1";
       Unix.putenv "PATH" (bin ^ ":/usr/bin:/bin");
       let r = Cell_bootstrap_service.run ~root ~cell_id:cid ~only:(Some "seed") ~skip_online_wait:true () in
       check (Json_util.member "ok" r <> None) "response";
       (match old with Some p -> Unix.putenv "PATH" p | None -> ());
-      (match old_timeout with Some p -> Unix.putenv "AGENTCTL_BOOTSTRAP_ONLINE_TIMEOUT" p | None -> ());
       print_endline "ok - cell bootstrap seed service")
