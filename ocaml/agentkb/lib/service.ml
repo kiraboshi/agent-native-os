@@ -708,7 +708,27 @@ module Make (S : Store_sig.S) = struct
         List.map (fun (f : Git_source.file) -> (f.path, f.content)) snap.files
       in
       let glossary = glossary_terms pages_content in
-      let concepts = ref [] and edges = ref [] in
+      (* An incremental sync materializes only the changed pages. The concept
+         graph is replaced per generation, so keep the concepts/edges of the
+         unchanged pages: drop the rows of changed and deleted paths, add the
+         freshly materialized ones. *)
+      let touched =
+        List.map (fun (f : Git_source.file) -> f.path) changed @ deleted
+      in
+      let* old_concepts = S.list_concepts s ~base_id:b.id ~generation:gen in
+      let* old_edges = S.list_edges s ~base_id:b.id ~generation:gen in
+      let concepts =
+        ref
+          (List.filter
+             (fun (c : Store_sig.concept) -> not (List.mem c.path touched))
+             old_concepts)
+      in
+      let edges =
+        ref
+          (List.filter
+             (fun (e : Store_sig.edge) -> not (List.mem e.source_path touched))
+             old_edges)
+      in
       let* () =
         let rec loop = function
           | [] -> Ok ()
