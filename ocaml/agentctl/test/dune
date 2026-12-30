@@ -17,3 +17,8 @@
  (name test_exec)
  (modules test_exec)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_record)
+ (modules test_cell_record)
+ (libraries agentctl_core yojson unix))
