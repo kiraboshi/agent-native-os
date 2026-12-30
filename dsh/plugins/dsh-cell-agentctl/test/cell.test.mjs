@@ -1,5 +1,5 @@
-// Unit tests for the cell tool without DSH or a real agentctl: a fake
-// agentctl executable records the argv it was called with and prints JSON.
+// Unit tests for the cell tool without DSH: a fake API worker records the
+// request it received and answers with JSON.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -7,17 +7,36 @@ import os from 'node:os'
 import path from 'node:path'
 import { apply } from '../index.js'
 
+const workers = []
+test.after(() => { for (const w of workers) { try { w.dispose() } catch {} } })
+
 function harness() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'celltool-'))
-  const bin = path.join(dir, 'agentctl')
-  fs.writeFileSync(bin, '#!/bin/sh\nprintf \'{"ok":true,"argv":["%s"]}\\n\' "$*"\n', { mode: 0o755 })
+  const worker = path.join(dir, 'worker.mjs')
+  fs.writeFileSync(worker, `#!/usr/bin/env node
+let buf = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (c) => {
+  buf += c
+  let i
+  while ((i = buf.indexOf('\\n')) >= 0) {
+    const line = buf.slice(0, i); buf = buf.slice(i + 1)
+    if (!line.trim()) continue
+    const req = JSON.parse(line)
+    process.stdout.write(JSON.stringify({ id: req.id, out: { ok: true, action: req.action, params: req.params, root: req.root } }) + '\\n')
+  }
+})
+`, { mode: 0o755 })
   const tools = {}
+  let dispose
   const ctx = {
     tools: { register: (t) => { tools[t.name] = t } },
     inject: (_names, fn) => fn({ skills: { register: () => {} } }),
+    effect: (fn) => { const d = fn(); dispose = d },
   }
-  apply(ctx, { agentctl: bin })
-  return { dir, tool: tools.cell }
+  apply(ctx, { python: process.execPath, apiScript: worker, root: '/tmp/root' })
+  workers.push({ dispose })
+  return { tool: tools.cell }
 }
 
 test('registers the cell tool', () => {
@@ -26,33 +45,36 @@ test('registers the cell tool', () => {
   assert.equal(tool.name, 'cell')
 })
 
-test('list calls agentctl cell list', async () => {
+test('list calls the list action with the configured root', async () => {
   const { tool } = harness()
   const out = JSON.parse(await tool.execute({ action: 'list' }, {}))
   assert.equal(out.ok, true)
-  assert.match(out.argv[0], /cell list/)
+  assert.equal(out.action, 'list')
+  assert.equal(out.root, '/tmp/root')
 })
 
 test('prompt passes text, session and mode', async () => {
   const { tool } = harness()
   const out = JSON.parse(await tool.execute(
     { action: 'prompt', cell_id: 'c-1', text: 'hi', mode: 'steer' }, {}))
-  assert.match(out.argv[0], /cell dsh prompt c-1 --text hi --mode steer/)
+  assert.equal(out.action, 'prompt')
+  assert.equal(out.params.cell_id, 'c-1')
+  assert.equal(out.params.text, 'hi')
+  assert.equal(out.params.mode, 'steer')
 })
 
-test('exec passes argv after --', async () => {
+test('exec passes the command argv', async () => {
   const { tool } = harness()
   const out = JSON.parse(await tool.execute(
     { action: 'exec', cell_id: 'c-1', command: ['uname', '-a'] }, {}))
-  assert.match(out.argv[0], /cell exec c-1 -- uname -a/)
+  assert.equal(out.action, 'exec')
+  assert.deepEqual(out.params.command, ['uname', '-a'])
 })
 
 test('destroy requires confirm equal to cell id', async () => {
   const { tool } = harness()
-  await assert.rejects(() => tool.execute({ action: 'destroy', cell_id: 'c-1' }, {}),
-    /confirm/)
-  await assert.rejects(() => tool.execute({ action: 'destroy', cell_id: 'c-1', confirm: 'x' }, {}),
-    /confirm/)
+  await assert.rejects(() => tool.execute({ action: 'destroy', cell_id: 'c-1' }, {}), /confirm/)
+  await assert.rejects(() => tool.execute({ action: 'destroy', cell_id: 'c-1', confirm: 'x' }, {}), /confirm/)
 })
 
 test('actions needing cell_id reject without it', async () => {
@@ -60,12 +82,10 @@ test('actions needing cell_id reject without it', async () => {
   await assert.rejects(() => tool.execute({ action: 'status' }, {}), /cell_id/)
 })
 
-test('missing agentctl returns a JSON error, not a throw', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'celltool-'))
-  const tools = {}
-  apply({ tools: { register: (t) => { tools[t.name] = t } }, inject: (_n, f) => f({ skills: { register: () => {} } }) },
-    { agentctl: path.join(dir, 'missing') })
-  const out = JSON.parse(await tools.cell.execute({ action: 'list' }, {}))
-  assert.equal(out.ok, false)
-  assert.equal(out.error.code, 'exec_failed')
+test('provision maps provision_action to flags', async () => {
+  const { tool } = harness()
+  const out = JSON.parse(await tool.execute(
+    { action: 'provision', cell_id: 'c-1', provision_action: 'apply' }, {}))
+  assert.equal(out.params.apply, true)
+  assert.equal(out.params.check, false)
 })

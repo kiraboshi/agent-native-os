@@ -1,16 +1,19 @@
 /**
  * agentctl cells in DSH: a `cell` tool plus the agentctl-cell skill.
  *
- * Every action shells out to `agentctl cell ...` (the controller CLI the
- * operator uses) and returns its JSON, so DSH agents and the operator share
- * one state root and one audit chain.  The tool never invents its own store.
+ * The tool calls the controller's Python cell API directly
+ * (`agentctl_cell.cell_api`) through one long-lived JSON-lines worker
+ * (`src/agentctl_cell_api.py`) — no `agentctl` CLI subprocess per call.  The
+ * controller state root is shared with the operator, so there is one state
+ * root and one audit chain.
  *
  * Actions are a thin wrapper: list/status/show/dsh prompt/exec are the
  * everyday ones; create/destroy/start/stop are lifecycle verbs, and destroy
  * requires `confirm` equal to the cell id.
  */
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { spawn } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 // Harness packages resolve through DSH's linked-bundle peer lookup; outside
 // DSH (plain `node --test`) fall back to same-shaped local stubs.
 let defineTool, z
@@ -29,12 +32,10 @@ try {
 export const name = 'tool-cell'
 export const inject = ['tools']
 
-const execFileP = promisify(execFile)
-
 const SKILL = `# agentctl cells
 
-Manage isolated agent systems ("cells") through the controller CLI. Every
-command prints JSON; read the JSON, do not parse prose.
+Manage isolated agent systems ("cells") through the controller API. Every
+call returns JSON; read the JSON, do not parse prose.
 
 ## Everyday commands
 
@@ -62,23 +63,80 @@ command prints JSON; read the JSON, do not parse prose.
 - Do not treat \`ok: false\` as success; the error code says what to fix.
 `
 
-export function apply(ctx, config = {}) {
-  const agentctl = config.agentctl || 'agentctl'
-  const root = config.root
-
-  const run = async (args, { timeoutMs = 120000 } = {}) => {
-    const cli = root ? ['--root', root, 'cell', ...args] : ['cell', ...args]
-    try {
-      const { stdout } = await execFileP(agentctl, cli, {
-        timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024,
-      })
-      return stdout.trim()
-    } catch (e) {
-      // keep the CLI's JSON error for the model instead of throwing
-      const text = (e.stdout || '').trim() || (e.stderr || '').trim()
-      return text || JSON.stringify({ ok: false, error: { code: 'exec_failed', message: String(e.message || e) } })
-    }
+/** One JSON-lines worker process for the cell API. */
+class ApiWorker {
+  constructor({ python, script, root }) {
+    this.python = python || 'python3'
+    this.script = script
+    this.root = root
+    this.proc = null
+    this.seq = 0
+    this.pending = new Map()
+    this.buf = ''
   }
+
+  ensure() {
+    if (this.proc) return this.proc
+    const p = spawn(this.python, [this.script], { stdio: ['pipe', 'pipe', 'pipe'] })
+    p.stdout.setEncoding('utf8')
+    p.stdout.on('data', (chunk) => {
+      this.buf += chunk
+      let idx
+      while ((idx = this.buf.indexOf('\n')) >= 0) {
+        const line = this.buf.slice(0, idx); this.buf = this.buf.slice(idx + 1)
+        if (!line.trim()) continue
+        let msg
+        try { msg = JSON.parse(line) } catch { continue }
+        const waiter = this.pending.get(msg.id)
+        if (waiter) { this.pending.delete(msg.id); waiter.resolve(msg.out) }
+      }
+    })
+    p.on('exit', () => {
+      this.proc = null
+      for (const [, w] of this.pending) w.resolve({ ok: false, error: { code: 'api_worker_exit', message: 'cell API worker exited' } })
+      this.pending.clear()
+    })
+    p.on('error', (e) => {
+      this.proc = null
+      for (const [, w] of this.pending) w.resolve({ ok: false, error: { code: 'api_worker_error', message: String(e.message || e) } })
+      this.pending.clear()
+    })
+    this.proc = p
+    return p
+  }
+
+  dispose() {
+    if (this.proc) { try { this.proc.kill() } catch {} this.proc = null }
+  }
+
+  call(action, params, timeoutMs = 120000) {
+    return new Promise((resolve) => {
+      const p = this.ensure()
+      const id = ++this.seq
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        resolve({ ok: false, error: { code: 'api_timeout', message: `cell action ${action} timed out` } })
+      }, timeoutMs)
+      this.pending.set(id, { resolve: (out) => { clearTimeout(timer); resolve(out) } })
+      p.stdin.write(JSON.stringify({ id, action, params, root: this.root }) + '\n')
+    })
+  }
+}
+
+export function apply(ctx, config = {}) {
+  const root = config.root
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  // Default: the API worker shipped with this repo checkout (../../src/...).
+  const script = config.apiScript
+    || (process.env.AGENTCTL_REPO
+        ? path.resolve(process.env.AGENTCTL_REPO, 'src/agentctl_cell_api.py')
+        : path.resolve(here, '../../../src/agentctl_cell_api.py'))
+  const worker = new ApiWorker({ python: config.python, script, root })
+  if (ctx && typeof ctx.effect === 'function') {
+    ctx.effect(() => () => worker.dispose(), 'cell-api-worker')
+  }
+  const run = async (action, params, { timeoutMs = 120000 } = {}) =>
+    worker.call(action, params, timeoutMs)
 
   ctx.tools.register(defineTool({
     name: 'cell',
@@ -104,44 +162,34 @@ export function apply(ctx, config = {}) {
     },
     async execute(args) {
       const id = args.cell_id
+      const params = {
+        cell_id: id, text: args.text, session: args.session, mode: args.mode,
+        command: args.command, confirm: args.confirm, spec: args.spec,
+      }
+      const action = args.action
       const needId = () => {
-        if (!id) throw new Error(`cell action "${args.action}" needs cell_id`)
+        if (!id) throw new Error(`cell action "${action}" needs cell_id`)
         return id
       }
-      switch (args.action) {
-        case 'list': return run(['list'])
-        case 'doctor': return run(['doctor'])
-        case 'status': return run(['status', needId()])
-        case 'show': return run(['show', needId()])
-        case 'prompt':
-          if (!args.text) throw new Error('cell prompt needs text')
-          return run(['dsh', 'prompt', needId(), '--text', args.text,
-            ...(args.session ? ['--session', args.session] : []),
-            ...(args.mode ? ['--mode', args.mode] : [])])
-        case 'dsh_session': return run(['dsh', 'session', needId()])
-        case 'exec': {
-          if (!args.command || args.command.length === 0) throw new Error('cell exec needs command')
-          return run(['exec', needId(), '--', ...args.command],
-            { timeoutMs: (args.timeout || 120) * 1000 + 5000 })
-        }
-        case 'create': return run(args.spec ? ['create', '--spec', args.spec] : ['create'])
-        case 'start': return run(['start', needId()])
-        case 'stop': return run(['stop', needId()])
-        case 'destroy': {
-          const cid = needId()
-          if (args.confirm !== cid) throw new Error(`destroy needs confirm equal to ${cid}`)
-          return run(['destroy', cid, '--confirm', cid, '--force'])
-        }
-        case 'provision': {
-          const cid = needId()
-          const a = args.provision_action || 'check'
-          const flag = a === 'apply' ? '--apply' : a === 'uninstall' ? '--uninstall' : '--check'
-          return run(['provision', cid, flag])
-        }
-        case 'bootstrap': return run(['bootstrap', needId()])
-        case 'quota_show': return run(['quota', 'show', needId()])
-        default: throw new Error(`unknown cell action: ${args.action}`)
+      if (action === 'provision') {
+        const a = args.provision_action || 'check'
+        params.apply = a === 'apply'
+        params.check = a === 'check'
+        params.uninstall = a === 'uninstall'
       }
+      if (action === 'prompt' && !args.text) throw new Error('cell prompt needs text')
+      if (action === 'exec' && (!args.command || args.command.length === 0)) throw new Error('cell exec needs command')
+      if (action === 'destroy') {
+        const cid = needId()
+        if (args.confirm !== cid) throw new Error(`destroy needs confirm equal to ${cid}`)
+        params.confirm = cid
+      }
+      if (['status', 'show', 'start', 'stop', 'destroy', 'provision',
+           'bootstrap', 'quota_show', 'dsh_session', 'prompt', 'exec'].includes(action)) needId()
+      const timeoutMs = action === 'exec'
+        ? (args.timeout || 120) * 1000 + 5000 : 120000
+      const out = await run(action, params, { timeoutMs })
+      return JSON.stringify(out)
     },
   }))
 
@@ -157,6 +205,7 @@ export function apply(ctx, config = {}) {
 }
 
 export const Config = z.object({
-  agentctl: z.string().description('agentctl executable (default: agentctl on PATH).'),
-  root: z.string().description('Controller state root (--root).'),
+  python: z.string().description('Python interpreter for the cell API worker (default: python3).'),
+  apiScript: z.string().description('Path to agentctl_cell_api.py (default: this repo checkout).'),
+  root: z.string().description('Controller state root.'),
 })

@@ -2,13 +2,15 @@
 
 A DSH bundle that adds:
 
-- a **`cell` tool** (model-facing) that drives the `agentctl cell` controller
-  CLI and returns its JSON, and
+- a **`cell` tool** (model-facing) that calls the controller's cell API and
+  returns its JSON, and
 - the **`agentctl-cell` runtime skill** describing when and how to use it.
 
-It is a thin wrapper: the tool shells out to `agentctl cell ...` on the
-controller, so DSH agents and the operator share one state root and one audit
-chain. It never invents its own store or widens a cell's isolation.
+It calls the controller's Python cell API directly (`agentctl_cell.cell_api`)
+through one long-lived JSON-lines worker (`src/agentctl_cell_api.py`) — no
+`agentctl` CLI subprocess per call. DSH agents and the operator share one state
+root and one audit chain; the tool never invents its own store or widens a
+cell's isolation.
 
 ## Install
 
@@ -21,8 +23,9 @@ disabled. Config (optional):
 
 | key | default | meaning |
 | --- | --- | --- |
-| `agentctl` | `agentctl` on PATH | controller executable |
-| `root` | — | controller state root (`--root`) |
+| `python` | `python3` | interpreter for the API worker |
+| `apiScript` | this repo's `src/agentctl_cell_api.py` | API worker script |
+| `root` | — | controller state root |
 
 ## Tool actions
 
@@ -36,7 +39,8 @@ disabled. Config (optional):
 
 ## Known limits
 
-- Requires `agentctl` on PATH (or `agentctl:` in config) with a reachable
-  controller state root.
+- Requires the repo checkout (for `src/agentctl_cell_api.py` and its
+  `agentctl_cell`/`agentctl` modules) and a reachable controller state root.
 - Long-running lifecycle calls (`start`, `bootstrap`) run under a 120 s
-  timeout; the CLI's JSON error is returned as text rather than thrown.
+  timeout; a failing action returns `{ok:false,error}` as JSON text rather than
+  throwing.

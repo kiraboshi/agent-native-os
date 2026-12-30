@@ -1498,3 +1498,48 @@ class DshControlClientTests(CliLifecycleTests):
         r = run_cli(self.root, "cell", "dsh", "prompt", cid)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("prompt_missing", r.stdout + r.stderr)
+
+
+class CellApiTests(unittest.TestCase):
+    """The direct (in-process) cell API used by the DSH cell tool."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _api(self, action, params=None):
+        return load_cell().cell_api(action, params or {}, root=str(self.root))
+
+    def test_list_create_show_exec_destroy(self):
+        self.assertEqual(self._api("list")["cells"], [])
+        c = self._api("create")
+        self.assertTrue(c["ok"])
+        cid = c["id"]
+        self.assertEqual(self._api("show", {"cell_id": cid})["id"], cid)
+        self.assertEqual(self._api("status", {"cell_id": cid})["cell_id"], cid)
+        ex = self._api("exec", {"cell_id": cid, "command": ["echo", "hi"]})
+        self.assertEqual(ex["stdout"].strip(), "hi")
+        self.assertTrue(self._api("destroy", {"cell_id": cid, "confirm": cid})["ok"])
+
+    def test_destroy_needs_confirm(self):
+        cid = self._api("create")["id"]
+        r = self._api("destroy", {"cell_id": cid})
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"]["code"], "confirm_required")
+
+    def test_missing_cell_id_and_unknown_action(self):
+        self.assertEqual(self._api("status")["error"]["code"], "cell_id_required")
+        self.assertEqual(self._api("nope")["error"]["code"], "unknown_action")
+
+    def test_api_worker_roundtrip(self):
+        import subprocess as sp
+        script = Path(__file__).resolve().parent / "agentctl_cell_api.py"
+        req = json.dumps({"id": 7, "action": "list", "root": str(self.root)}) + "\n"
+        r = sp.run([sys.executable, str(script)], input=req,
+                   capture_output=True, text=True, timeout=30)
+        out = json.loads(r.stdout.strip().splitlines()[0])
+        self.assertEqual(out["id"], 7)
+        self.assertTrue(out["out"]["ok"])

@@ -3969,9 +3969,15 @@ def cell_exec(args) -> int:
     cell = _read_cell(cid)
     # argparse's positional slots eat the command words (cell_sub/cell_sub2/
     # cell_id), so always take the command from the raw argv after `--`.
-    raw = list(sys.argv)
-    cmd = raw[raw.index("--") + 1:] if "--" in raw else \
-        list(getattr(args, "exec_cmd", None) or [])
+    if getattr(args, "_api_command", False):
+        # direct API call: the command was passed explicitly
+        cmd = list(getattr(args, "exec_cmd", None) or [])
+    else:
+        # CLI: argparse's positional slots eat option-like words (-c), so
+        # always take the command from the raw argv after `--`.
+        raw = list(sys.argv)
+        cmd = raw[raw.index("--") + 1:] if "--" in raw else \
+            list(getattr(args, "exec_cmd", None) or [])
     if not cmd:
         return _err("cell exec needs a command after --", "exec_missing")
     argv = _cell_exec_argv(cell, cmd)
@@ -4225,6 +4231,115 @@ def dsh_session(args) -> int:
     _audit(cid, "dsh.session", {"session_id": sid})
     print(json.dumps({"ok": True, "cell": cid, "session_id": sid}, indent=2))
     return 0
+
+
+def cell_api(action: str, params: dict[str, Any] | None = None,
+             root: str | None = None) -> dict[str, Any]:
+    """Programmatic cell API (no CLI, no subprocess): returns the JSON dict.
+
+    Wraps the same handlers the CLI dispatches to.  The controller host
+    (state root) is configured from `root`; the handler's printed JSON is
+    captured and returned.  Errors come back as {"ok": false, "error": ...}.
+    """
+    params = dict(params or {})
+    _here = Path(__file__).resolve().parent
+    if str(_here) not in sys.path:
+        sys.path.insert(0, str(_here))
+    import agentctl as _agentctl
+    _agentctl.configure_host(root_arg=root, runtime_arg=None, host_id=None,
+                             stage_dir=None)
+    global G
+    G = _agentctl.__dict__
+
+    class _A:
+        pass
+    a = _A()
+    cid = params.get("cell_id") or params.get("id")
+    a.id = cid
+    a.cell_id = cid
+    a.cell_sub = None
+    a.cell_sub2 = None
+    a.watch = False
+    a.interval = params.get("interval", 2.0)
+    a.text = params.get("text")
+    a.session = params.get("session")
+    a.mode = params.get("mode") or "queue"
+    a.confirm = params.get("confirm")
+    a.yes = bool(params.get("yes"))
+    a.spec = params.get("spec")
+    a.name = params.get("name")
+    a.apply = bool(params.get("apply"))
+    a.check = bool(params.get("check"))
+    a.uninstall = bool(params.get("uninstall"))
+    a.force = bool(params.get("force"))
+    a.exec_cmd = list(params.get("command") or [])
+    a._api_command = True
+
+    if action in ("status", "show", "start", "stop", "destroy",
+                  "bootstrap", "provision", "quota_show", "dsh_session"):
+        if not cid:
+            return {"ok": False, "error": {
+                "code": "cell_id_required",
+                "message": f"cell action {action!r} needs cell_id"}}
+    if action == "prompt" and not a.text:
+        return {"ok": False, "error": {"code": "prompt_missing",
+                                       "message": "cell prompt needs text"}}
+    if action == "exec" and not a.exec_cmd:
+        return {"ok": False, "error": {"code": "exec_missing",
+                                       "message": "cell exec needs command"}}
+    if action == "quota_show":
+        a.cell_sub = "show"
+    if action == "provision" and not (a.apply or a.check or a.uninstall):
+        a.check = True
+    if action == "destroy" and not (a.yes or a.confirm == cid):
+        return {"ok": False, "error": {
+            "code": "confirm_required",
+            "message": f"destroy needs confirm equal to {cid}"}}
+
+    handlers = {
+        "list": lambda: cell_list(a),
+        "status": lambda: cell_status(a),
+        "show": lambda: cell_show(a),
+        "prompt": lambda: dsh_prompt(a),
+        "dsh_session": lambda: dsh_session(a),
+        "exec": lambda: cell_exec(a),
+        "create": lambda: cell_create(a),
+        "start": lambda: cell_start(a),
+        "stop": lambda: cell_stop(a),
+        "destroy": lambda: cell_destroy(a),
+        "provision": lambda: cell_provision(a),
+        "bootstrap": lambda: cell_bootstrap(a),
+        "quota_show": lambda: cell_quota(a),
+        "doctor": lambda: cell_doctor(a),
+    }
+    fn = handlers.get(action)
+    if fn is None:
+        return {"ok": False, "error": {"code": "unknown_action",
+                                       "message": f"unknown cell action: {action}"}}
+    import io
+    import contextlib
+    buf_out, buf_err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+        try:
+            rc = fn()
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else 1
+        except Exception as e:  # noqa: BLE001 - surface as a cell error
+            return {"ok": False, "error": {"code": "cell_error",
+                                           "message": str(e)}}
+    out = (buf_out.getvalue() or "").strip()
+    err = (buf_err.getvalue() or "").strip()
+    text = out or err
+    try:
+        d = json.loads(text) if text else {"ok": rc == 0}
+    except Exception:
+        d = {"ok": False, "raw": text}
+    if rc not in (0, None) and d.get("ok") is not False:
+        d = {"ok": False, "error": {"code": "cell_error",
+                                    "message": text or f"rc={rc}"}}
+    if "ok" not in d:
+        d = {"ok": rc in (0, None), **d}
+    return d
 
 
 def cmd_cell(args, g: dict[str, Any]) -> int:
