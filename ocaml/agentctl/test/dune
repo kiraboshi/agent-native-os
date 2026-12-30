@@ -372,3 +372,8 @@
  (name test_session_create_validation)
  (modules test_session_create_validation)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_session_state_updates)
+ (modules test_session_state_updates)
+ (libraries agentctl_core yojson unix))
