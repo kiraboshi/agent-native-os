@@ -146,6 +146,26 @@ let () =
               let j2 = ok_json (Service.Fake.sync_library svc ~token:(admin_token ()) ~kb:"demo" ~force:false) in
               check bool "fresh no-op" false (jbool "synced" j2) );
           (
+            "incremental sync keeps concepts of unchanged pages", `Quick, fun () ->
+              let root = git_root () in
+              add_doc root "docs/a.md" "---\ntype: doc\ntitle: Alpha\n---\n\n# Alpha\n\nbody a.\n";
+              add_doc root "docs/b.md" "---\ntype: doc\ntitle: Beta\n---\n\n# Beta\n\nbody b.\n";
+              let _rev = commit root "init" in
+              let _store, svc = setup_store () in
+              let _ = register_demo root svc in
+              let _ = ok_json (Service.Fake.sync_library svc ~token:(admin_token ()) ~kb:"demo" ~force:true) in
+              let g1 = ok_json (Service.Fake.graph svc ~token:(reader_token ()) ~kb:"demo" ~type_:None) in
+              check int "two concepts after first sync" 2 (List.length (jlist "concepts" g1));
+              (* change only b.md: a.md's concept must survive the incremental sync *)
+              add_doc root "docs/b.md" "---\ntype: doc\ntitle: Beta\n---\n\n# Beta\n\nbody b changed.\n";
+              let _rev = commit root "change b" in
+              let _ = ok_json (Service.Fake.sync_library svc ~token:(admin_token ()) ~kb:"demo" ~force:true) in
+              let g2 = ok_json (Service.Fake.graph svc ~token:(reader_token ()) ~kb:"demo" ~type_:None) in
+              let ids = List.map (fun c -> jstr "conceptId" c) (jlist "concepts" g2) in
+              check bool "a.md concept kept" true (List.mem "a" ids);
+              check bool "b.md concept kept" true (List.mem "b" ids);
+              check int "still two concepts" 2 (List.length ids) );
+          (
             "sync refuses memory base and missing capability", `Quick, fun () ->
               let root = git_root () in
               add_doc root "docs/a.md" "# Alpha\n\nbody.\n";
