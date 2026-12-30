@@ -25,6 +25,8 @@ let test_errors () =
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":11,\"action\":\"exec\",\"params\":{\"cell_id\":\"c-1\",\"command\":[\"true\"]}}" in
   check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool true) | _ -> false) | _ -> false) "exec ok";
   let line = Api_worker.handle_line ~root:"/tmp/no" "[]" in
-  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "non object"
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "non object";
+  let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":12,\"action\":\"list\",\"params\":1}" in
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "bad params"
 
 let () = test_errors (); print_endline "ok - api worker"
