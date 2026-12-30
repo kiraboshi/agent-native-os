@@ -682,3 +682,8 @@
  (name test_tier2_access_contract)
  (modules test_tier2_access_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_evidence_collect_contract)
+ (modules test_evidence_collect_contract)
+ (libraries agentctl_core yojson unix))
