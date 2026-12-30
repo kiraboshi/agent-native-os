@@ -262,3 +262,8 @@
  (name test_cell_api_actions)
  (modules test_cell_api_actions)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_egress_contract)
+ (modules test_egress_contract)
+ (libraries agentctl_core yojson unix))
