@@ -47,6 +47,8 @@ let gateway_unreachable_check ~url ~error =
 
 let gateway_not_configured_check name detail =
   check ~name ~ok:true ~detail ~required:false
+let gateway_health_not_configured_check = gateway_not_configured_check "llmproxy-gateway-health"
+let gateway_bind_not_configured_check = gateway_not_configured_check "gateway-bind"
 let gateway_bind_detail ~host ~port ~reachable =
   let base = Printf.sprintf "%s:%d" host port in
   if reachable then base ^ " listening"
