@@ -131,6 +131,25 @@ let () =
               expect_err (Err.code_name Err.Conflict)
                 (Service.Fake.register_project svc ~token:(admin_token ()) ~root ~name:(Some "demo") ~ref_:None ~path:None ~description:None) );
           (
+            "register defaults to the whole repository", `Quick, fun () ->
+              let root = git_root () in
+              add_doc root "README.md" "---\ntype: guide\ntitle: Root\n---\n\n# Root\n\nroot body about compilers.\n";
+              add_doc root "docs/a.md" "---\ntype: doc\ntitle: Alpha\n---\n\n# Alpha\n\nalpha body.\n";
+              let _rev = commit root "init" in
+              let _store, svc = setup_store () in
+              let j =
+                ok_json
+                  (Service.Fake.register_project svc ~token:(admin_token ()) ~root ~name:(Some "whole")
+                     ~ref_:(Some "HEAD") ~path:None ~description:None)
+              in
+              let proj = jassoc "project" j in
+              check string "path is the repo root" "" (jstr "path" proj);
+              let _ = ok_json (Service.Fake.sync_library svc ~token:(admin_token ()) ~kb:"whole" ~force:true) in
+              let r = ok_json (Service.Fake.search_one svc ~token:(reader_token ()) ~kb:"whole" ~query:"compilers" ~limit:10 ()) in
+              check int "root page found" 1 (List.length (jlist "results" r));
+              let hit = List.hd (jlist "results" r) in
+              check string "root page path" "README.md" (jstr "path" hit) );
+          (
             "register refuses non-git dir", `Quick, fun () ->
               let root = tmp_dir () in
               let _store, svc = setup_store () in

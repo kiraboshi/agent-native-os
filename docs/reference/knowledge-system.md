@@ -14,7 +14,7 @@ links:
 
 **Status:** Current contract
 **Last verified:** 2026-12-30 — summary checked against `ocaml/agentkb/` (`lib/*.ml`, `bin/main.ml`, `test/`), `dsh/plugins/dsh-knowledge/`, `systemd/agentkb*.service|timer` and `scripts/provision-knowledge.sh` at `master` `8f99f7d`; the original page below was moved unchanged and its verification results were not re-run.
-**Decision:** [ADR-0006](../adr/0006-okf-front-matter-for-library.md) — target: whole-repository library; current code defaults to `docs/` (see the library row below).
+**Decision:** [ADR-0006](../adr/0006-okf-front-matter-for-library.md) — the whole repository is the library (now the registration default; an explicit `path`, e.g. `docs`, scopes it to a subdirectory).
 **Design:** [spec/knowledge/SPEC.md](../../spec/knowledge/SPEC.md) (draft; not implemented in full).
 
 The agentos knowledge system gives agents two kinds of remembered context — the project's curated **library** and the **session memory** of past sessions — behind one OCaml service (`ocaml/agentkb`), one HTTP/MCP API, and a DSH plugin (`dsh/plugins/dsh-knowledge`) that mounts it as tools, a skill, a prompt section and a session-start memory wake. `ocaml/agentkb` owns exact routes, tables and CLI flags; the target design is [spec/knowledge/SPEC.md](../../spec/knowledge/SPEC.md) (a draft specification — the implementation status is recorded below).
@@ -23,14 +23,14 @@ The agentos knowledge system gives agents two kinds of remembered context — th
 
 | Base | Content | Authority |
 |---|---|---|
-| **Library** | a path under the Git default branch of a registered project — `docs/` by default (`path` option; the ADR-0006 target is the whole repository, `whole_repo`, which `project_register` currently always sets `false`); plans, decisions, evaluations, guides | authoritative within its scope |
+| **Library** | the whole Git tree at the default branch of a registered project (the default since `project_register` sets `whole_repo = true`; an explicit `path` scopes it to a subdirectory, e.g. `docs`); plans, decisions, evaluations, guides | authoritative within its scope |
 | **Memory** | session turns from DSH, Codex, Pi and Omp transcripts | useful history, never authority; the library wins |
 
 Each base has **generations**: a rebuild builds a new generation and swaps it in atomically; the previous generation can still be read for provenance. A manifest records the revision, generation and stats.
 
 ## Pipeline
 
-- **Library sync**: read the Git default branch at the registered path (`docs/` by default; whole repository only if registered so); parse Markdown including OKF front matter (`type`, `title`, `description`, `tags`, `status`, `supersedes`, `depends_on`, `relaxes`, `links`, `derived_from`, `promoted_from`; library references `doc:`/`decision:`/`plan:`/`evaluation:` resolve to concept paths — written repo-root-relative (`doc:docs/reference/sandbox`, `decision:docs/adr/0002-...`), which is how the whole-repository registration (ADR-0006) resolves them; under the current `docs/`-only registration a root-relative reference does not resolve); index with BM25; build the discovery snapshot (RAKE phrases, concept aggregation, typed edges `supersedes`, `depends_on`, `relaxes`, `library_link`, `markdown_link`, `citation`, `derived_from`, `promoted_from`, clusters, entrypoints). Worktree edits are current in the checkout, not in the library, until merged.
+- **Library sync**: read the Git default branch at the registered path (whole repository by default; `path` scopes it to a subdirectory); parse Markdown including OKF front matter (`type`, `title`, `description`, `tags`, `status`, `supersedes`, `depends_on`, `relaxes`, `links`, `derived_from`, `promoted_from`; library references `doc:`/`decision:`/`plan:`/`evaluation:` resolve to concept paths — written repo-root-relative (`doc:docs/reference/sandbox`, `decision:docs/adr/0002-...`), which is how the default whole-repository registration resolves them); index with BM25; build the discovery snapshot (RAKE phrases, concept aggregation, typed edges `supersedes`, `depends_on`, `relaxes`, `library_link`, `markdown_link`, `citation`, `derived_from`, `promoted_from`, clusters, entrypoints). Worktree edits are current in the checkout, not in the library, until merged.
 - **Memory sync**: discover harness session logs, reduce events into turns (redact, bound, 400 most recent turns per thread), index into the central `sessions` base with project/engine/origin as metadata. Runs on a systemd timer (`systemd/agentkb-memory-sync.timer`, every 20 minutes) and on a DSH `session/event` `turn/end` nudge (throttled, needs the memory token).
 - **Turn summaries**: extractive, not distilled.
 - **Jobs**: sync, rebuild and memory-sync are leased jobs; backup is a `pg_dump` unit (`systemd/agentkb-backup.timer`); `systemd/agentkb*.service|timer`.

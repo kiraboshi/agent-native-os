@@ -55,7 +55,7 @@ Evidence is an output of these layers, not a fifth source of normative truth. Ke
 
 ## Directory Structure
 
-The knowledge system indexes the **registered path of a project at the default branch** (`docs/` unless registered with another path) and treats every Markdown file there except `index.md` and `log.md` as a concept. Every maintained document in the repository carries OKF front matter (below) so a whole-repository registration (the ADR-0006 target) needs no rework.
+The knowledge system indexes the **whole repository at the default branch** of a registered project (an explicit `path` scopes it to a subdirectory) and treats every Markdown file there except `index.md` and `log.md` as a concept. Every maintained document in the repository carries OKF front matter (below) so a whole-repository registration (the ADR-0006 target) needs no rework.
 
 | Location | Role |
 |---|---|
@@ -96,7 +96,7 @@ links:                     # optional typed library links (kind:path; kind is do
 
 Types: `constitution`, `policy`, `architecture`, `adr`, `reference`, `guide`, `onboarding`, `diagram`, `spec`, `plan`, `research`, `note`, `evaluation`, `evidence`, `archive`, `presentation`.
 
-Library references (`doc:`, `decision:`, `plan:`, `evaluation:`) are resolved relative to the library root by the knowledge service (`ocaml/agentkb/lib/okf.ml`, `library_resolve`). They are written **repo-root-relative**, so they work unchanged under a whole-repository registration (the ADR-0006 target): `doc:docs/reference/sandbox`, `decision:docs/adr/0002-broker-as-sole-authority`. Under the current `docs/`-only registration a root-relative reference does not resolve until the project is registered with the whole repository; use relative Markdown links for any other link.
+Library references (`doc:`, `decision:`, `plan:`, `evaluation:`) are resolved relative to the library root by the knowledge service (`ocaml/agentkb/lib/okf.ml`, `library_resolve`). They are written **repo-root-relative**, matching the default whole-repository registration (ADR-0006): `doc:docs/reference/sandbox`, `decision:docs/adr/0002-broker-as-sole-authority`. A project registered with an explicit `path` resolves library references under that path instead.
 
 ## Consumption Before Action
 
