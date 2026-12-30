@@ -612,3 +612,8 @@
  (name test_quota_proxy_contract)
  (modules test_quota_proxy_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_profile_rewrite_contract)
+ (modules test_profile_rewrite_contract)
+ (libraries agentctl_core yojson unix str))
