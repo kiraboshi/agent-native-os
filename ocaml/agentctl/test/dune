@@ -142,3 +142,8 @@
  (name test_cell_bootstrap)
  (modules test_cell_bootstrap)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_config)
+ (modules test_cell_config)
+ (libraries agentctl_core yojson unix str))
