@@ -174,5 +174,24 @@ let session_cmd =
   let info = Cmd.info "session" ~version ~doc in
   Cmd.group info [ Cmd.v (Cmd.info "list" ~doc:"List sessions.") session_list_t; Cmd.v (Cmd.info "create" ~doc:"Create a session.") session_create_t; Cmd.v (Cmd.info "status" ~doc:"Show session status.") session_status_t; Cmd.v (Cmd.info "stop" ~doc:"Stop a session.") session_stop_t; Cmd.v (Cmd.info "destroy" ~doc:"Destroy a session.") session_destroy_t ]
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ cell_cmd; host_cmd; session_cmd ]
+
+let approval_runtime root = Filename.concat root "runtime"
+let approval_list root = print_json (Approval_commands.list_pending ~runtime:(approval_runtime root) ~now:(Unix.gettimeofday ())); 0
+let approval_expire root =
+  let n = Approval_commands.expire_stale ~runtime:(approval_runtime root) ~now:(Unix.gettimeofday ()) in
+  print_json (`Assoc [ ("ok", `Bool true); ("expired", `Int n) ]); 0
+let approval_show root id =
+  match Approval_commands.state_view ~runtime:(approval_runtime root) ~id with Ok j -> print_json j; 0 | Error e -> fail "approval_error" e
+
+let approval_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"APPROVAL_ID")
+let approval_list_t = Term.(const approval_list $ root_arg_cell)
+let approval_expire_t = Term.(const approval_expire $ root_arg_cell)
+let approval_show_t = Term.(const approval_show $ root_arg_cell $ approval_id_arg)
+
+let approval_cmd =
+  let doc = "Inspect approval state using the pure OCaml state layer." in
+  let info = Cmd.info "approval" ~version ~doc in
+  Cmd.group info [ Cmd.v (Cmd.info "list" ~doc:"List pending approvals.") approval_list_t; Cmd.v (Cmd.info "expire" ~doc:"Expire stale approvals.") approval_expire_t; Cmd.v (Cmd.info "show" ~doc:"Show an approval.") approval_show_t ]
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ cell_cmd; host_cmd; session_cmd; approval_cmd ]
 let () = exit (Cmd.eval' main_cmd)
