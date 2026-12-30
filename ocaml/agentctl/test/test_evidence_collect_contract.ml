@@ -20,6 +20,13 @@ let test_evidence () =
   let rels = Evidence_collect_contract.artifact_rel_paths ~cell_dir:cdir in
   check (List.mem "audit/dsh/a.jsonl" rels) "dsh";
   check (List.mem "comms/s.json" rels) "comms";
+  let out = Filename.concat root "out" in
+  let arts = Evidence_collect_contract.collect_artifacts ~cell_dir:cdir ~out_dir:out in
+  check (List.length arts = 2) "collected";
+  let a = List.hd arts in
+  check (Json_util.int_default "bytes" a 0 = 1) "bytes";
+  check (String.length (Json_util.string_default "sha256" a "") = 64) "sha";
+  check (Sys.file_exists (Filename.concat out "audit/dsh/a.jsonl")) "copied";
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote root)))
 
 let () = test_evidence (); print_endline "ok - evidence collect contract"
