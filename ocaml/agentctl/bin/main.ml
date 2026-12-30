@@ -352,16 +352,18 @@ let cell_reprovision root cid =
 let cell_reprovision_t = Term.(const cell_reprovision $ root_arg_cell $ cell_id_arg)
 
 
-let cell_bridge root action socket timeout once =
+let cell_bridge root action socket timeout once gap_timeout cell =
   match action with
   | "status" -> print_json (Cell_bridge_service.status ~root); 0
-  | "listen" -> print_json (Cell_bridge_listener_service.run ~root ~socket ~timeout ~once ()); 0
+  | "listen" -> print_json (Cell_bridge_listener_service.run ~root ~socket ~timeout ~once ~gap_timeout ?cell ()); 0
   | _ -> fail "bridge_error" ("unknown bridge action: " ^ action)
 let cell_bridge_action_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"ACTION")
 let cell_bridge_socket_arg = Arg.(value & opt (some string) None & info [ "bridge-socket" ] ~docv:"PATH")
 let cell_bridge_timeout_arg = Arg.(value & opt float 0.0 & info [ "timeout" ] ~docv:"SECONDS")
 let cell_bridge_once_arg = Arg.(value & flag & info [ "once" ] ~doc:"Receive one envelope")
-let cell_bridge_t = Term.(const cell_bridge $ root_arg_cell $ cell_bridge_action_arg $ cell_bridge_socket_arg $ cell_bridge_timeout_arg $ cell_bridge_once_arg)
+let cell_bridge_gap_arg = Arg.(value & opt float 0.0 & info [ "gap-timeout" ] ~docv:"SECONDS")
+let cell_bridge_cell_arg = Arg.(value & opt (some string) None & info [ "cell" ] ~docv:"CELL")
+let cell_bridge_t = Term.(const cell_bridge $ root_arg_cell $ cell_bridge_action_arg $ cell_bridge_socket_arg $ cell_bridge_timeout_arg $ cell_bridge_once_arg $ cell_bridge_gap_arg $ cell_bridge_cell_arg)
 
 let cell_cmd =
   let doc = "Inspect agentctl cells using the pure OCaml state layer." in
