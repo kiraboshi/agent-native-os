@@ -37,3 +37,27 @@ let setup ~root ~cell_id ~cell =
   let provider_fields = match provider_out with `Assoc f -> f | _ -> [] in
   let key_fields = match key_out with `Assoc f -> f | _ -> [] in
   `Assoc (base @ provider_fields @ key_fields)
+
+
+let setup_gateway ~root ~cell_id ~cell ~gateway =
+  let key_path = Quota_proxy_contract.gateway_key_path ~cell_dir:(State_store.cell_dir root cell_id) in
+  let state = Sys.getenv_opt "AGENTCTL_LLMPROXY_STATE" in
+  let has_existing = Sys.file_exists key_path in
+  let base = [ ("gateway", `String gateway); ("mode", `String "shared-gateway"); ("has_key", `Bool has_existing) ] in
+  match state with
+  | None -> `Assoc (base @ [ ("error", `String Quota_proxy_contract.gateway_key_error) ])
+  | Some st when not (Sys.file_exists st && Sys.is_directory st) -> `Assoc (base @ [ ("error", `String Quota_proxy_contract.gateway_key_error) ])
+  | Some st ->
+      if has_existing then `Assoc base
+      else
+        let provider = "trymorse" in
+        let args = Quota_proxy_contract.gateway_key_issue_argv ~binary:(Option.value ~default:"llmproxy" (Quota_proxy_service.find_binary ())) ~state:st ~cell_id ~provider ~max_tokens:(Quota_proxy_service.quota_tokens ~cell) in
+        let rc, out, err = Cell_provision_service.run_command (Array.of_list args) in
+        if rc <> 0 then `Assoc (base @ [ ("key_error", `String (if err <> "" then err else out)) ])
+        else
+          let data = try Yojson.Safe.from_string out with _ -> `Assoc [] in
+          let key = Json_util.string_default "key" data "" in
+          if key <> "" then (
+            State_store.rec_mkdir (Filename.dirname key_path);
+            let oc = open_out_gen [ Open_creat; Open_wronly; Open_text ] 0o600 key_path in output_string oc key; close_out oc);
+          `Assoc (base @ [ ("has_key", `Bool (key <> "")); ("key_id", match Json_util.member "id" data with Some v -> v | None -> `Null) ])
