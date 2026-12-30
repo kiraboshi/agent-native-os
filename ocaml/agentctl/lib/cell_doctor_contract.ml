@@ -104,4 +104,6 @@ let cells_bridge_name = "cells-bridge"
 let provisioning_name = "provisioning"
 let gateway_not_configured_detail = "not configured"
 let gateway_config_not_configured_detail = "not configured (per-cell quota proxy mode)"
+let gateway_config_not_configured_check =
+  gateway_not_configured_check "llmproxy-gateway-config" gateway_config_not_configured_detail
 let bridge_prefix = "10.200."
