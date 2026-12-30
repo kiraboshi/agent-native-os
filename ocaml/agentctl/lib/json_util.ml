@@ -31,3 +31,16 @@ let with_ok ok (j : Yojson.Safe.t) : Yojson.Safe.t =
   | `Assoc f when List.mem_assoc "ok" f -> j
   | `Assoc f -> `Assoc (("ok", `Bool ok) :: f)
   | _ -> `Assoc [ ("ok", `Bool ok) ]
+
+let rec canonical_json (j : Yojson.Safe.t) : string =
+  match j with
+  | `Assoc fields ->
+      let fields = List.sort (fun (a, _) (b, _) -> String.compare a b) fields in
+      "{" ^ String.concat "," (List.map (fun (k, v) -> Yojson.Safe.to_string (`String k) ^ ":" ^ canonical_json v) fields) ^ "}"
+  | `List xs -> "[" ^ String.concat "," (List.map canonical_json xs) ^ "]"
+  | `String s -> Yojson.Safe.to_string (`String s)
+  | `Int i -> string_of_int i
+  | `Intlit s -> s
+  | `Float f -> Yojson.Safe.to_string (`Float f)
+  | `Bool b -> if b then "true" else "false"
+  | `Null -> "null"

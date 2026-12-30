@@ -1,6 +1,6 @@
 (** Pure mirror and cell chain verification contracts. *)
 
-let sha256_json j = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string j)))
+let sha256_json j = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json j)))
 let verify_mirror_lines ~path lines =
   let rec loop i records prev = function
     | [] -> `Assoc [ ("path", `String path); ("ok", `Bool true); ("records", `Int records); ("last_hash", if prev = "" then `Null else `String prev); ("reason", `Null) ]

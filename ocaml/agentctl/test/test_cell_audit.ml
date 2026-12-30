@@ -5,7 +5,7 @@ let test_audit () =
   let d = Filename.temp_file "agentctl-chain-" ".jsonl" in
   Sys.remove d;
   let body = `Assoc [ ("seq", `Int 1); ("cell_id", `String "c-1"); ("prev_hash", `String "") ] in
-  let hash = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string body))) in
+  let hash = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json body))) in
   let rec_ = `Assoc [ ("seq", `Int 1); ("cell_id", `String "c-1"); ("prev_hash", `String ""); ("hash", `String hash) ] in
   let oc = open_out d in output_string oc (Yojson.Safe.to_string rec_ ^ "\n"); close_out oc;
   let v = Cell_audit.cell_verify_chain d in
@@ -18,7 +18,7 @@ let test_mirror () =
   let d = Filename.temp_file "agentctl-mirror-" ".jsonl" in
   Sys.remove d;
   let body = `Assoc [ ("mirror_seq", `Int 1); ("prev_mirror_hash", `String "") ] in
-  let hash = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string body))) in
+  let hash = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json body))) in
   let rec_ = `Assoc [ ("mirror_seq", `Int 1); ("prev_mirror_hash", `String ""); ("mirror_hash", `String hash) ] in
   let oc = open_out d in output_string oc (Yojson.Safe.to_string rec_ ^ "\n"); close_out oc;
   let v = Cell_audit.mirror_verify d in

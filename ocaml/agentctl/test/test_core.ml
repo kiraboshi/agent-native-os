@@ -27,6 +27,10 @@ let test_spec () =
   check (match Spec.parse_duration "8h" with Ok n -> n = 28800 | _ -> false) "duration";
   check (Spec.to_json s |> Yojson.Safe.to_string |> String.length > 0) "spec json"
 
+let test_canonical_json () =
+  let j = `Assoc [ ("b", `Int 2); ("a", `String "x"); ("nested", `Assoc [ ("z", `Bool true); ("y", `List [ `Int 1; `Null ]) ]) ] in
+  check (Json_util.canonical_json j = "{\"a\":\"x\",\"b\":2,\"nested\":{\"y\":[1,null],\"z\":true}}") "canonical"
+
 let test_audit () =
   let d = Filename.temp_file "agentctl-audit-" ".jsonl" in
   Sys.remove d;
@@ -74,4 +78,4 @@ let test_list_and_status () =
 
 let () =
   List.iter (fun (name, f) -> try f (); print_endline ("ok - " ^ name) with e -> Printf.eprintf "FAIL - %s: %s\n" name (Printexc.to_string e); exit 1)
-    [ ("paths", test_paths); ("allocation", test_alloc); ("spec", test_spec); ("audit", test_audit); ("cell state", test_state); ("list and status", test_list_and_status); ("dispatch", test_dispatch) ]
+    [ ("paths", test_paths); ("allocation", test_alloc); ("spec", test_spec); ("canonical json", test_canonical_json); ("audit", test_audit); ("cell state", test_state); ("list and status", test_list_and_status); ("dispatch", test_dispatch) ]
