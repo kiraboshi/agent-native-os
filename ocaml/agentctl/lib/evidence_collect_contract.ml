@@ -56,6 +56,35 @@ let collect_action = "cell.evidence.collect"
 let collect_actor = "cell-controller"
 let collect_detail ~report_id ~artifacts = `Assoc [ ("report_id", `String report_id); ("artifacts", `Int artifacts) ]
 let collect_subcommand = "collect"
+let audit_heads ~cell_dir =
+  let main_path = Filename.concat (Filename.concat cell_dir "audit") "cell.jsonl" in
+  let main = Cell_audit.cell_verify_chain main_path in
+  let main_head =
+    `Assoc
+      [
+        ("head", match Json_util.string_opt "last_hash" main with Some h -> `String h | None -> `Null);
+        ("ok", `Bool (Json_util.bool_default "ok" main false));
+        ("records", `Int (Json_util.int_default "records" main 0));
+      ]
+  in
+  let fields = [ ("audit/cell.jsonl", main_head) ] in
+  let comms_path = Filename.concat (Filename.concat (Filename.concat cell_dir "comms") "audit") "comms.jsonl" in
+  let fields =
+    if Sys.file_exists comms_path then
+      let v = Cell_audit.cell_verify_chain comms_path in
+      fields
+      @ [
+          ("comms/audit/comms.jsonl",
+            `Assoc
+              [
+                ("head", match Json_util.string_opt "last_hash" v with Some h -> `String h | None -> `Null);
+                ("ok", `Bool (Json_util.bool_default "ok" v false));
+              ]);
+        ]
+    else fields
+  in
+  `Assoc fields
+
 let collect_report ~root ~cell_id ~report_id ~ts ~tier ~isolation ~mirror_integrity ~isolation_caveat ~audit_heads =
   let cdir = State_store.cell_dir root cell_id in
   let out_dir = report_dir ~cell_dir:cdir ~report_id in

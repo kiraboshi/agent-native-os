@@ -36,6 +36,8 @@ let test_evidence () =
   check (Sys.file_exists path) "report";
   check (List.length arts2 = 1) "report arts";
   check (Sys.file_exists (State_store.cell_audit_path root2 "c-1")) "audit";
+  let heads = Evidence_collect_contract.audit_heads ~cell_dir:cdir2 in
+  check (Json_util.member "audit/cell.jsonl" heads <> None) "heads";
   ignore (Sys.command (Printf.sprintf "rm -rf %s %s" (Filename.quote root) (Filename.quote root2)))
 
 let () = test_evidence (); print_endline "ok - evidence collect contract"
