@@ -13,6 +13,19 @@ let run_command argv =
   let rc = match status with Unix.WEXITED n -> n | Unix.WSIGNALED n -> 128 + n | Unix.WSTOPPED n -> 128 + n in
   (rc, String.trim out, String.trim err)
 
+let run_command_env argv env =
+  let out_r, out_w = Unix.pipe () in
+  let err_r, err_w = Unix.pipe () in
+  let devnull = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
+  let pid = Unix.create_process_env argv.(0) argv env devnull out_w err_w in
+  List.iter (fun fd -> try Unix.close fd with _ -> ()) [ out_w; err_w; devnull ];
+  let read fd = let b = Buffer.create 1024 in let chunk = Bytes.create 1024 in let rec loop () = match Unix.read fd chunk 0 1024 with 0 -> () | n -> Buffer.add_subbytes b chunk 0 n; loop () in loop (); Buffer.contents b in
+  let out = read out_r in let err = read err_r in
+  (try Unix.close out_r with _ -> ()); (try Unix.close err_r with _ -> ());
+  let _, status = Unix.waitpid [] pid in
+  let rc = match status with Unix.WEXITED n -> n | Unix.WSIGNALED n -> 128 + n | Unix.WSTOPPED n -> 128 + n in
+  (rc, String.trim out, String.trim err)
+
 let script_path () =
   let checkout = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT") in
   Filename.concat checkout "scripts/provision-cell.sh"

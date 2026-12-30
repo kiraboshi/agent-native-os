@@ -14,6 +14,25 @@ let duration_seconds s =
     let num = try float_of_string (String.sub s 0 (n - 1)) with _ -> (try float_of_string s with _ -> 0.0) in
     match unit with 's' -> num | 'm' -> num *. 60.0 | 'h' -> num *. 3600.0 | 'd' -> num *. 86400.0 | _ -> num
 
+let msgboard_messages ~root ~cell_id ~channel ~limit =
+  let c = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> `Assoc [] in
+  let port = port_of_cell c "msgboard" 8080 in
+  let token = match Msgboard_service.operator_token ~root ~cell_id with Some t -> t | None -> "" in
+  let headers = [ Msgboard_http_contract.auth_header ~token ] in
+  match Http_client.request ~host:"127.0.0.1" ~port ~method_:"GET" ~path:(Msgboard_http_contract.messages_path channel limit) ~headers ~body:None ~timeout:3.0 with
+  | { Dsh_api.status = 200; body; _ } -> (
+      try Msgboard_http_contract.messages_from_response ~data:(Yojson.Safe.from_string body) with _ -> [])
+  | _ -> []
+
+let online_wait ~root ~cell_id ~timeout =
+  let deadline = Unix.gettimeofday () +. timeout in
+  let rec loop () =
+    if List.exists (fun channel -> List.exists Bootstrap_tail_contract.is_online_message (msgboard_messages ~root ~cell_id ~channel ~limit:50)) Bootstrap_tail_contract.online_channels then true
+    else if Unix.gettimeofday () >= deadline then false
+    else (Unix.sleepf 2.0; loop ())
+  in
+  loop ()
+
 let run ~root ~cell_id ~only =
   match State_store.read_cell root cell_id with
   | Error e -> Json_util.error "no_such_cell" e
@@ -62,7 +81,25 @@ let run ~root ~cell_id ~only =
                       ignore (Host_executor.spawn_detached_env ~argv:(Cell_isolation_service.wrap ~cell_id ~cell [ bin; "--profile"; profile; "--port"; string_of_int p; "--no-open" ]) ~env ~log_path:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.log") ~pidfile:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.pid"));
                       if Host_executor.wait_port ~port:p ~secs:30.0 () then (match ok_step "dsh" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
                       else fail "dsh" "dsh_start failed")
-              | "seed" -> (match ok_step "seed" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
+              | "seed" -> (
+                  match State_store.read_cell root cell_id with
+                  | Error e -> fail "seed" e
+                  | Ok c ->
+                      let cdir = State_store.cell_dir root cell_id in
+                      let c2s = port_of_cell c "xmpp_c2s" 5222 in
+                      let domain = match Json_util.member "xmpp" c with Some x -> Json_util.string_default "domain" x "" | None -> "" in
+                      let env = Bootstrap_tail_contract.seed_env ~host:"127.0.0.1" ~port:c2s ~domain ~config_dir:(Filename.concat cdir "agent-xmpp") ~name:"cell-controller" in
+                      let text = Bootstrap_tail_contract.seed_task ~cell_id in
+                      let argv = [ "agent-xmpp"; "--as"; "cell-controller"; "send"; "tasks"; text ] in
+                      let env_array = Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) env) in
+                      let rc, out, err = Cell_provision_service.run_command_env (Array.of_list argv) env_array in
+                      if rc <> 0 then fail "seed" (if err <> "" then err else out)
+                      else match ok_step "seed" (`Assoc [ ("seed", `String "posted to #tasks") ]) with
+                      | Error e -> Error e
+                      | Ok () ->
+                          if online_wait ~root ~cell_id ~timeout:Bootstrap_tail_contract.online_timeout_default then
+                            (match ok_step "online" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
+                          else fail "seed" (Bootstrap_tail_contract.online_timeout_error ~timeout:Bootstrap_tail_contract.online_timeout_default))
               | "register" -> (
                   let c = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> cell in
                   let runtime = Filename.concat root "runtime" in
