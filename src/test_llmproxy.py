@@ -150,6 +150,37 @@ class ProxyTests(unittest.TestCase):
         rc, out = self.cli("usage", "--principal", principal, "--since", "1h")
         return json.loads(out)["usage"].get(principal, {})
 
+    def test_ui_dashboard(self):
+        # /ui serves the self-contained HTML dashboard (no auth: it is a
+        # local read-only view, like /health).
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/ui", timeout=10) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("text/html", r.headers.get("Content-Type", ""))
+            html = r.read().decode()
+        self.assertIn("llmproxy", html)
+        self.assertIn("/ui/api/summary", html)
+
+        # /ui/api/summary returns providers, keys (without hashes), usage,
+        # recent requests and ledger state.
+        key = self.issue("cell-ui", max_tokens_per_hour=5000)
+        self.call(key, {"model": "acme/one", "messages": [{"role": "user", "content": "hi"}]})
+        time.sleep(0.3)
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{self.port}/ui/api/summary?window=1h", timeout=10) as r:
+            self.assertEqual(r.status, 200)
+            d = json.loads(r.read())
+        self.assertEqual(d["version"], LP.PROXY_VERSION)
+        self.assertEqual(d["window"], "1h")
+        self.assertEqual([p["name"] for p in d["providers"]], ["acme"])
+        self.assertEqual([m["id"] for m in d["providers"][0]["models"]],
+                         ["acme/one", "acme/two"])
+        self.assertTrue(d["ledger"]["ok"])
+        self.assertTrue(all("key_hash" not in k for k in d["keys"]))
+        self.assertTrue(any(k["principal"] == "cell-ui" for k in d["keys"]))
+        self.assertEqual(d["usage"]["cell-ui"]["requests"], 1)
+        self.assertTrue(any(r.get("principal") == "cell-ui" for r in d["recent"]))
+        self.assertEqual(d["recent"][0]["model"], "acme/one")
+
     def test_discovery_and_pricing(self):
         rc, out = self.cli("provider", "show", "acme")
         p = json.loads(out)

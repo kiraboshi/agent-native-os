@@ -54,6 +54,12 @@ side-effect broker or a secrets custodian later.
 - `POST /p/<provider>/<rest>` → explicit provider; prefix stripped and
   `<rest>` appended to the base URL path.
 - `GET /health` → proxy status and ledger verification (no auth).
+- `GET /ui` → the dashboard (no auth; a read-only view of the state dir, like
+  `/health`). `GET /ui/api/summary?window=24h` is the JSON it reads:
+  providers with their models and prices, keys (hashes omitted), usage
+  totals per principal, the most recent requests, and the ledger state.
+  The dashboard is a single self-contained HTML file (`src/llmproxy_ui.html`)
+  served by the proxy — no build step, no external assets.
 
 Clients (DSH cell profiles) point `baseURL` at `http://127.0.0.1:<port>` and
 use a proxy key as the API key. The real provider key stays in the state

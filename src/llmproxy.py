@@ -543,13 +543,26 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self._json(status, {"error": {"message": message, "type": "proxy_error",
                                       "code": reason}})
 
-    # ---- GET /health and local management
+    # ---- GET /health, the dashboard UI, and local management
     def do_GET(self):
-        if self.path == "/health":
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/health":
             v = self.store.ledger.verify()
             self._json(200, {"ok": True, "version": PROXY_VERSION,
                              "ledger": {"ok": v["ok"], "records": v["records"]},
                              "providers": list(self.store.load_providers()["providers"])})
+            return
+        if path in ("/ui", "/ui/"):
+            body = _ui_html()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/ui/api/summary":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            self._json(200, _ui_summary(self.store, (q.get("window") or [None])[0]))
             return
         self._proxy()
 
@@ -783,6 +796,63 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # fall back to the provider registry's own pricing snapshot
         p = self.store.load_providers()["providers"].get(provider, {})
         return (p.get("pricing") or {}).get(model)
+
+
+
+# --------------------------------------------------------------------------
+# dashboard UI (GET /ui, GET /ui/api/summary)
+# --------------------------------------------------------------------------
+_UI_PATH = Path(__file__).with_name("llmproxy_ui.html")
+
+
+def _ui_html() -> bytes:
+    return _UI_PATH.read_bytes()
+
+
+def _recent_usage(store: Store, limit: int = 50) -> list[dict[str, Any]]:
+    """The most recent usage records (newest first), for the UI's table."""
+    out: list[dict[str, Any]] = []
+    for _, rec in (store.ledger.records() or []):
+        if rec.get("event") == "usage":
+            out.append({k: rec.get(k) for k in
+                        ("ts", "principal", "provider", "model",
+                         "total_tokens", "cost_usd", "status", "streamed")})
+    out.reverse()
+    return out[:limit]
+
+
+def _ui_summary(store: Store, window: str | None) -> dict[str, Any]:
+    since_s = parse_duration(window) if window else 86400
+    providers = []
+    for name, p in store.load_providers()["providers"].items():
+        providers.append({
+            "name": name,
+            "base_url": p.get("base_url"),
+            "refreshed_at": p.get("models_refreshed_at"),
+            "models": [{"id": m.get("id"),
+                        "context_length": m.get("context_length"),
+                        "max_output_tokens": m.get("max_output_tokens"),
+                        "input": (p.get("pricing") or {}).get(m.get("id"), {}).get("input"),
+                        "output": (p.get("pricing") or {}).get(m.get("id"), {}).get("output")}
+                       for m in (p.get("models") or [])],
+        })
+    providers.sort(key=lambda p: p["name"])
+    with FileLock(store.keys):
+        keys = [{k: v for k, v in rec.items() if k != "key_hash"}
+                for rec in store.load_keys()["keys"].values()]
+    keys.sort(key=lambda k: k.get("created_at", ""), reverse=True)
+    v = store.ledger.verify()
+    return {
+        "version": PROXY_VERSION,
+        "window": window or "24h",
+        "providers": providers,
+        "keys": keys,
+        "usage": usage_summary(store, since_s),
+        "recent": _recent_usage(store),
+        "ledger": {"ok": v["ok"], "records": v["records"],
+                   "first_bad_seq": v["first_bad_seq"],
+                   "reason": v["reason"], "head_hash": v.get("head_hash")},
+    }
 
 
 def make_server(store: Store, host: str, port: int) -> ThreadingHTTPServer:
@@ -1035,14 +1105,20 @@ def cmd_key(args, store: Store) -> int:
     return 2
 
 
-def cmd_usage(args, store: Store) -> int:
-    since = time.time() - (parse_duration(args.since) if args.since else 86400)
+
+def usage_summary(store: Store, since_s: float | None = None,
+                  principal: str | None = None) -> dict[str, dict[str, Any]]:
+    """Aggregate ledger usage records into per-principal totals.
+
+    Shared by `llmproxy usage` and the UI's JSON endpoint.
+    """
+    cutoff = time.time() - (since_s if since_s else 86400)
     agg: dict[str, dict[str, Any]] = {}
     for _, rec in (store.ledger.records() or []):
-        if rec.get("event") != "usage" or rec.get("ts_epoch", 0) < since:
+        if rec.get("event") != "usage" or rec.get("ts_epoch", 0) < cutoff:
             continue
         p = rec.get("principal", "?")
-        if args.principal and p != args.principal:
+        if principal and p != principal:
             continue
         a = agg.setdefault(p, {"requests": 0, "prompt_tokens": 0,
                                "completion_tokens": 0, "total_tokens": 0,
@@ -1066,6 +1142,12 @@ def cmd_usage(args, store: Store) -> int:
             a["computed_cost_usd"] + rec.get("computed_cost_usd", 0.0), 10)
         if not rec.get("priced") and rec.get("total_tokens"):
             a["unpriced"] += 1
+    return agg
+
+
+def cmd_usage(args, store: Store) -> int:
+    since_s = parse_duration(args.since) if args.since else None
+    agg = usage_summary(store, since_s, args.principal)
     print(json.dumps({"since": args.since or "24h", "usage": agg}, indent=2))
     return 0
 
