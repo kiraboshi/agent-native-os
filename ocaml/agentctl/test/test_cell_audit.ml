@@ -2,6 +2,9 @@ let fail fmt = Printf.ksprintf failwith fmt
 let check b msg = if not b then fail "%s" msg
 
 let test_audit () =
+  let missing = Cell_audit.cell_verify_chain "/tmp/agentctl-chain-does-not-exist.jsonl" in
+  check (not (Json_util.bool_default "ok" missing true)) "missing chain invalid";
+  check (Json_util.string_default "reason" missing "" = "chain does not exist") "missing reason";
   let d = Filename.temp_file "agentctl-chain-" ".jsonl" in
   Sys.remove d;
   let body = `Assoc [ ("seq", `Int 1); ("cell_id", `String "c-1"); ("prev_hash", `String "") ] in
