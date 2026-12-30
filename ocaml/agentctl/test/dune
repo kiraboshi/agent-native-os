@@ -707,3 +707,8 @@
  (name test_shared_vhost_command_contract)
  (modules test_shared_vhost_command_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_token_leak_audit_contract)
+ (modules test_token_leak_audit_contract)
+ (libraries agentctl_core yojson unix str))
