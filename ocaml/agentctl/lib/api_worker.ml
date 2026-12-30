@@ -131,7 +131,7 @@ let handle_line ~root line =
              && List.for_all
                   (function
                     | `String s -> String.length s = 2
-                    | `List [ `String _; `String _ ] -> true
+                    | `List [ `String _; (`Int _ | `Float _ | `Bool _ | `String _ | `Null) ] -> true
                     | _ -> false)
                   xs ->
           let params =
@@ -139,7 +139,7 @@ let handle_line ~root line =
               (List.map
                  (function
                    | `String s -> (String.make 1 s.[0], `String (String.make 1 s.[1]))
-                   | `List [ `String a; `String b ] -> (a, `String b)
+                   | `List [ `String a; v ] -> (a, v)
                    | _ -> assert false)
                  xs)
           in
