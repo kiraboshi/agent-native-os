@@ -38,6 +38,10 @@ let test_evidence () =
   check (Sys.file_exists (State_store.cell_audit_path root2 "c-1")) "audit";
   let heads = Evidence_collect_contract.audit_heads ~cell_dir:cdir2 in
   check (Json_util.member "audit/cell.jsonl" heads <> None) "heads";
+  State_store.rec_mkdir (State_store.cell_dir root2 "c-1");
+  State_store.write_cell root2 "c-1" (`Assoc [ ("id", `String "c-1"); ("tier", `String "same-uid"); ("mirror", `Assoc [ ("integrity", `String "best") ]) ]);
+  let r = Evidence_collect_contract.collect_for_cell ~root:root2 ~cell_id:"c-1" ~report_id:"r-2" ~ts:"now" in
+  check (match r with Ok (j, _, _) -> Json_util.string_default "tier" j "" = "same-uid" | Error _ -> false) "for cell";
   ignore (Sys.command (Printf.sprintf "rm -rf %s %s" (Filename.quote root) (Filename.quote root2)))
 
 let () = test_evidence (); print_endline "ok - evidence collect contract"

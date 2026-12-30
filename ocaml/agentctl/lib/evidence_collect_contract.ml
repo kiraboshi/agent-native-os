@@ -100,6 +100,30 @@ let collect_report ~root ~cell_id ~report_id ~ts ~tier ~isolation ~mirror_integr
        ~detail:(collect_detail ~report_id ~artifacts:(List.length artifacts)));
   (report_json, path, artifacts)
 
+let collect_for_cell ~root ~cell_id ~report_id ~ts =
+  match State_store.read_cell root cell_id with
+  | Error e -> Error e
+  | Ok cell ->
+      let cdir = State_store.cell_dir root cell_id in
+      let tier = Json_util.string_default "tier" cell "same-uid" in
+      let isolation = Json_util.member "isolation" cell in
+      let mirror_integrity =
+        match Json_util.member "mirror" cell with
+        | Some m -> Json_util.string_default "integrity" m ""
+        | None -> ""
+      in
+      let isolation_caveat =
+        match Json_util.member "isolation_caveat" cell with
+        | Some (`String s) -> Some s
+        | _ -> None
+      in
+      let audit_heads = audit_heads ~cell_dir:cdir in
+      let report_json, path, artifacts =
+        collect_report ~root ~cell_id ~report_id ~ts ~tier ~isolation ~mirror_integrity
+          ~isolation_caveat ~audit_heads
+      in
+      Ok (report_json, path, artifacts)
+
 let evidence_root_name = "evidence"
 let report_prefix = "r-"
 let report_suffix_len = 2
