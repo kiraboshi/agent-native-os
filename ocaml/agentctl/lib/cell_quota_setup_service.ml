@@ -16,7 +16,7 @@ let setup ~root ~cell_id ~cell =
         let kp = Filename.concat state "provider.key" in
         let oc = open_out_gen [ Open_creat; Open_wronly; Open_text ] 0o600 kp in output_string oc key; close_out oc;
         (match run_llmproxy ~state ~args:[ "provider"; "add"; provider; "--base-url"; "https://inference.trymorse.ai/v1"; "--api-key-file"; kp; "--force" ] with Ok _ -> `Assoc [ ("provider_rc", `Int 0) ] | Error e -> `Assoc [ ("provider_error", `String e) ])
-    | _ -> `Assoc [ ("provider_error", `String "no TRYMORSE_API_KEY credential on the controller") ]
+    | _ -> `Assoc [ ("provider_error", `String (Quota_setup_contract.provider_error ~env:Quota_setup_contract.provider_api_key_env_default)) ]
   in
   let kf = key_file ~root ~cell_id in
   let key_out =
@@ -25,7 +25,7 @@ let setup ~root ~cell_id ~cell =
       match run_llmproxy ~state ~args:[ "key"; "issue"; "--principal"; "cell-" ^ cell_id; "--provider"; provider; "--max-tokens-per-hour"; string_of_int (Quota_proxy_service.quota_tokens ~cell) ] with
       | Error e -> `Assoc [ ("has_key", `Bool false); ("key_error", `String e) ]
       | Ok out ->
-          let data = try Yojson.Safe.from_string out with _ -> `Assoc [] in
+          let data = match Quota_gateway_contract.parse_cli_json out with Ok j -> j | Error _ -> `Assoc [] in
           let key = Json_util.string_default "key" data "" in
           if key <> "" then (
             State_store.rec_mkdir (Filename.dirname kf);
@@ -54,7 +54,7 @@ let setup_gateway ~root ~cell_id ~cell ~gateway =
         let rc, out, err = Cell_provision_service.run_command (Array.of_list args) in
         if rc <> 0 then `Assoc (base @ [ ("key_error", `String (if err <> "" then err else out)) ])
         else
-          let data = try Yojson.Safe.from_string out with _ -> `Assoc [] in
+          let data = match Quota_gateway_contract.parse_cli_json out with Ok j -> j | Error _ -> `Assoc [] in
           let key = Json_util.string_default "key" data "" in
           if key <> "" then (
             State_store.rec_mkdir (Filename.dirname key_path);
