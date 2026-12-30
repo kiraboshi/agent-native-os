@@ -9,6 +9,8 @@ let test_errors () =
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":3,\"action\":\"quota_show\",\"params\":{\"cell_id\":\"c-1\"}}" in
   check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "quota error";
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":4,\"action\":\"doctor\",\"params\":{}}" in
-  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool true) | _ -> false) | _ -> false) "doctor ok"
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool true) | _ -> false) | _ -> false) "doctor ok";
+  let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":5,\"action\":\"bootstrap\",\"params\":{\"cell_id\":\"c-1\"}}" in
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool false) | _ -> false) | _ -> false) "bootstrap missing"
 
 let () = test_errors (); print_endline "ok - api worker"
