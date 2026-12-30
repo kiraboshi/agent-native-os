@@ -157,3 +157,8 @@
  (name test_cell_snapshot)
  (modules test_cell_snapshot)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_runtime_state)
+ (modules test_cell_runtime_state)
+ (libraries agentctl_core yojson unix))
