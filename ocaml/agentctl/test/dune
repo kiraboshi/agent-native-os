@@ -62,3 +62,8 @@
  (name test_cell_create)
  (modules test_cell_create)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_api_worker)
+ (modules test_api_worker)
+ (libraries agentctl_core yojson unix))
