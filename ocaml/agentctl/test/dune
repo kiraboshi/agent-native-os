@@ -1101,3 +1101,9 @@
  (name test_cell_clone_service)
  (modules test_cell_clone_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_reprovision_service)
+ (modules test_cell_reprovision_service)
+ (libraries agentctl_core yojson unix str))
