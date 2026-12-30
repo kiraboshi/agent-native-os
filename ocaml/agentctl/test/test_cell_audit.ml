@@ -15,6 +15,9 @@ let test_audit () =
   Sys.remove d
 
 let test_mirror () =
+  let missing = Cell_audit.mirror_verify "/tmp/agentctl-mirror-does-not-exist.jsonl" in
+  check (Json_util.bool_default "ok" missing false) "missing mirror ok";
+  check (Json_util.int_default "records" missing 1 = 0) "missing mirror records";
   let d = Filename.temp_file "agentctl-mirror-" ".jsonl" in
   Sys.remove d;
   let body = `Assoc [ ("mirror_seq", `Int 1); ("prev_mirror_hash", `String "") ] in

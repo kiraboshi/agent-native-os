@@ -53,6 +53,16 @@ let cell_verify_chain (path : string) : Yojson.Safe.t =
     ]
 
 let mirror_verify (path : string) : Yojson.Safe.t =
+  if not (Sys.file_exists path) then
+    `Assoc
+      [
+        ("path", `String path);
+        ("ok", `Bool true);
+        ("records", `Int 0);
+        ("last_hash", `Null);
+        ("reason", `Null);
+      ]
+  else
   let lines = Audit.read_lines path |> List.filter (fun l -> String.trim l <> "") in
   let ok = ref true in
   let reason = ref None in
