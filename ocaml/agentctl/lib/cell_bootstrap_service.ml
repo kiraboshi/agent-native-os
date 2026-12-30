@@ -16,11 +16,19 @@ let duration_seconds s =
 
 let msgboard_messages ~root ~cell_id ~channel ~limit =
   let c = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> `Assoc [] in
-  let port = port_of_cell c "msgboard" 8080 in
+  let iso = Cell_isolation_service.active ~cell:c in
+  let port = if iso then 8080 else port_of_cell c "msgboard" 8080 in
   let token = match Msgboard_service.operator_token ~root ~cell_id with Some t -> t | None -> "" in
   let headers = [ Msgboard_http_contract.auth_header ~token ] in
   (try
-     match Http_client.request ~host:"127.0.0.1" ~port ~method_:"GET" ~path:(Msgboard_http_contract.messages_path channel limit) ~headers ~body:None ~timeout:3.0 with
+     let response =
+       if iso then
+         match Cell_probe_service.http_get ~root ~cell_id ~port ~path:(Msgboard_http_contract.messages_path channel limit) ~timeout:3.0 ~token:(Some token) with
+         | Ok j -> { Dsh_api.status = 200; body = Yojson.Safe.to_string j; headers = [] }
+         | Error _ -> { Dsh_api.status = 0; body = ""; headers = [] }
+       else Http_client.request ~host:"127.0.0.1" ~port ~method_:"GET" ~path:(Msgboard_http_contract.messages_path channel limit) ~headers ~body:None ~timeout:3.0
+     in
+     match response with
      | { Dsh_api.status = 200; body; _ } -> (
          try Msgboard_http_contract.messages_from_response ~data:(Yojson.Safe.from_string body) with _ -> [])
      | _ -> []
@@ -62,26 +70,34 @@ let run ?(online_timeout = 60.0) ?(skip_online_wait = false) ~root ~cell_id ~onl
                   match State_store.read_cell root cell_id with
                   | Error e -> fail "quota" e
                   | Ok c ->
+                      let setup = Cell_quota_setup_service.setup ~root ~cell_id ~cell:c in
+                      ignore (Cell_quota_service.rewrite_profile ~root ~cell_id ~cell:c);
+                      let key_id = match Json_util.member "key_id" setup with Some (`String k) -> Some k | _ -> None in
+                      ignore (ok_step "quota" (`Assoc [ ("key_id", match key_id with Some k -> `String k | None -> `Null) ]));
                       let q = Quota_proxy_service.start ~root ~cell_id ~cell:c in
-                      if Json_util.bool_default "started" q false then ok_step "quota" (`Assoc [ ("port", `Int (Quota_proxy_service.quota_port ~cell:c)) ]) |> (function Ok () -> loop rest | Error e -> Error e)
+                      if Json_util.bool_default "started" q false || Json_util.bool_default "already_running" q false then
+                        (match ok_step "quota_proxy" (`Assoc [ ("port", `Int (Quota_proxy_service.quota_port ~cell:c)) ]) with Ok () -> loop rest | Error e -> Error e)
                       else fail "quota" (Json_util.string_default "error" q "quota proxy did not start"))
               | "comms" -> (
                   match State_store.read_cell root cell_id with
                   | Error e -> fail "comms" e
                   | Ok c -> (
                       let r = Comms_service.start ~root ~cell_id ~cell:c in
-                      if Json_util.bool_default "ok" r false then (ignore (Msgboard_service.start ~root ~cell_id ~cell:c); match ok_step "comms" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
+                      if Json_util.bool_default "ok" r false then (match ok_step "comms" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
                       else fail "comms" "comms_start failed"))
               | "dsh" -> (
                   match State_store.read_cell root cell_id with
                   | Error e -> fail "dsh" e
                   | Ok c ->
-                      let p = port_of_cell c "dsh_web" 3080 in
                       let profile = match Json_util.member "dsh" c with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
+                      ignore (Dsh_profile_service.init ~root ~cell_id ~cell:c);
+                      ignore (ok_step "profile" (`Assoc []));
+                      let p = if Cell_isolation_service.active ~cell:c then 3080 + 3080 else port_of_cell c "dsh_web" 3080 in
                       let env = Cell_lifecycle_service.base_env ~root ~cell_id ~cell:c in
                       let bin = try Cell_lifecycle_service.dsh_binary () with _ -> "dsh" in
-                      ignore (Host_executor.spawn_detached_env ~argv:(Cell_isolation_service.wrap ~cell_id ~cell [ bin; "--profile"; profile; "--port"; string_of_int p; "--no-open" ]) ~env ~log_path:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.log") ~pidfile:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.pid"));
-                      if Host_executor.wait_port ~port:p ~secs:30.0 () then (match ok_step "dsh" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
+                      let ok = if Cell_isolation_service.active ~cell:c && Supervisor_service.supervisor_alive ~root cell_id then Supervisor_service.add ~root ~cell_id ~name:"dsh" ~cmd:[ bin; "--profile"; profile; "--port"; string_of_int p; "--no-open" ] ~env:(Some env) else (ignore (Host_executor.spawn_detached_env ~argv:(Cell_isolation_service.wrap ~cell_id ~cell [ bin; "--profile"; profile; "--port"; string_of_int p; "--no-open" ]) ~env ~log_path:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.log") ~pidfile:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.pid")); true) in
+                      let ready = if ok then (if Cell_isolation_service.active ~cell:c then let deadline = Unix.gettimeofday () +. 30.0 in let rec w () = if Cell_probe_service.port_open ~root ~cell_id ~port:p ~host:"127.0.0.1" ~timeout:0.5 then true else if Unix.gettimeofday () >= deadline then false else (Unix.sleepf 0.25; w ()) in w () else Host_executor.wait_port ~port:p ~secs:30.0 ()) else false in
+                      if ready then (match ok_step "engine" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
                       else fail "dsh" "dsh_start failed")
               | "seed" -> (
                   match State_store.read_cell root cell_id with
