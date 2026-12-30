@@ -155,6 +155,23 @@ let dsh_mode_arg = Arg.(value & opt string "queue" & info [ "mode" ] ~docv:"MODE
 let cell_dsh_session_t = Term.(const dsh_session $ root_arg_cell $ cell_id_arg)
 let cell_dsh_prompt_t = Term.(const dsh_prompt $ root_arg_cell $ cell_id_arg $ dsh_text_arg $ dsh_session_opt_arg $ dsh_mode_arg)
 
+let cell_exec root cid _cmd =
+  let argv = Array.to_list Sys.argv in
+  let cmd =
+    let rec after = function
+      | [] -> []
+      | "--" :: rest -> rest
+      | _ :: rest -> after rest
+    in
+    after argv
+  in
+  let j = Cell_exec_service.run ~root ~cell_id:cid ~cmd in
+  print_json j;
+  if Json_util.bool_default "ok" j false then 0 else 1
+
+let exec_cmd_arg = Arg.(value & pos_all string [] & info [] ~docv:"COMMAND")
+let cell_exec_t = Term.(const cell_exec $ root_arg_cell $ cell_id_arg $ exec_cmd_arg)
+
 let cell_dsh_cmd =
   let info = Cmd.info "dsh" ~doc:"Run cell DSH operations." in
   Cmd.group info
@@ -190,6 +207,7 @@ let cell_cmd =
       Cmd.v (Cmd.info "status" ~doc:"Show state-derived cell status.") cell_status_t;
       Cmd.v (Cmd.info "gc" ~doc:"Find expired cells.") cell_gc_t;
       Cmd.v (Cmd.info "destroy" ~doc:"Destroy a cell state root.") cell_destroy_t;
+      Cmd.v (Cmd.info "exec" ~doc:"Run a one-shot command in a cell.") cell_exec_t;
       cell_dsh_cmd ]
 
 
