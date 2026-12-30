@@ -7,11 +7,12 @@ let find_binary name =
 let prompt_text ~agent ~session ~action ~detail ~nonce =
   Printf.sprintf "Agent: %s\nSession: %s\nAction: %s\nDetail: %s\n\nNonce: %s\n\nApprove this action?" agent (Option.value ~default:"-" session) action detail nonce
 
-let show ~display ~agent ~session ~action ~detail ~nonce =
+let show ~display ~agent ~session ~action ~detail ~nonce ~timeout =
   match find_binary "zenity" with
   | None -> None
   | Some bin ->
       let args = [ bin; "--question"; "--title=Agent approval"; "--text=" ^ prompt_text ~agent ~session ~action ~detail ~nonce; "--ok-label=Approve"; "--cancel-label=Deny"; "--width=560" ] in
       let env = [ ("DISPLAY", display); ("PATH", Option.value ~default:"/usr/bin:/bin" (Sys.getenv_opt "PATH")) ] in
-      let rc = Comms_service.run_command ~argv:args ~env in
-      if rc = 0 then Some true else if rc = 1 then Some false else None
+      match Approval_process_service.run ~argv:args ~env ~timeout with
+      | None -> None
+      | Some rc -> Approval_process_service.prompt_result ~returncode:rc

@@ -17,7 +17,7 @@ let run ~root ~duration ~display ~use_gui =
             Hashtbl.add shown r.id true;
             match r.nonce with
             | Some nonce -> (
-                match Approval_gui_service.show ~display ~agent:r.agent ~session:r.session ~action:r.action ~detail:r.detail ~nonce with
+                match Approval_gui_service.show ~display ~agent:r.agent ~session:r.session ~action:r.action ~detail:r.detail ~nonce ~timeout:(Approval_timeout_service.timeout_for ~expires_at:r.expires_at ~now) with
                 | Some yes -> ignore (Approval_server_service.handle ~root ~now:(Unix.gettimeofday ()) ~op:"answer" (`Assoc [ ("nonce", `String nonce); ("yes", `Bool yes) ]))
                 | None -> ())
             | None -> ()))
