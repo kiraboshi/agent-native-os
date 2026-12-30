@@ -40,6 +40,7 @@ let test_gateway_checks () =
   check (Cell_doctor_contract.gateway_bind_detail ~host:"127.0.0.1" ~port:80 ~reachable:true = "127.0.0.1:80 listening") "bind detail ok";
   check (not (ok (Cell_doctor_contract.cells_bridge_check ~ip_found:false ~present:false))) "bridge ip";
   check (Cell_doctor_contract.cells_bridge_failed_detail ~error:(String.make 200 'e') = "agentctl-cells0 check failed: " ^ String.make 120 'e') "bridge error detail";
+  check (not (ok (Cell_doctor_contract.cells_bridge_failed_check ~error:"boom"))) "bridge failed check";
   check (Cell_doctor_contract.cells_bridge_missing_detail = "agentctl-cells0 missing (run scripts/provision-cell.sh --apply --cell <id> as root)") "bridge missing detail";
   check (Cell_doctor_contract.cells_bridge_present_detail = "agentctl-cells0 present") "bridge present detail";
   check (ok (Cell_doctor_contract.cells_bridge_check ~ip_found:true ~present:true)) "bridge ok";
