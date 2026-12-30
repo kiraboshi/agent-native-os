@@ -1598,56 +1598,137 @@ def dsh_stop(args) -> int:
     return 0
 
 
+def _fleet_register(cell: dict[str, Any]) -> None:
+    """Register the cell in the controller's fleet.json (spec §6 step 4)."""
+    fpath = G["RUNTIME_DIR"] / "cells" / "fleet.json"
+    fpath.parent.mkdir(parents=True, exist_ok=True)
+    fleet: dict[str, Any] = {"version": 1, "cells": {}}
+    if fpath.exists():
+        try:
+            fleet = json.loads(fpath.read_text())
+        except Exception:
+            fleet = {"version": 1, "cells": {}}
+    fleet.setdefault("cells", {})[cell["id"]] = {
+        "id": cell["id"], "tier": cell["tier"],
+        "domain": cell["xmpp"]["domain"],
+        "port_base": cell["port_base"], "display_base": cell["display_base"],
+        "registered_at": _now(),
+    }
+    tmp = fpath.with_suffix(".tmp")
+    tmp.write_text(json.dumps(fleet, indent=2, sort_keys=True))
+    os.replace(tmp, fpath)
+
+
 def cell_bootstrap(args) -> int:
-    """Fixed order (spec/cell.md §6): comms -> profile -> engine -> seed."""
+    """Fixed-order, fail-closed bootstrap (spec/cell.md §6).
+
+    Steps in order: quota -> comms -> profile (dsh init) -> engine (dsh start)
+    -> seed -> register. Each step is audited; a failure records
+    `cell.bootstrap_failed{step=…}` and stops (fail-closed). `--only` runs a
+    subset for resume. On success: `fleet.json` registration, `cell.bootstrap_ok`
+    and the TTL clock starts (`lifecycle.expires_at`).
+    """
     cid = _cid(args)
+    cell = _read_cell(cid)
+    if cell["status"] == "QUARANTINED":
+        return _err("cell is QUARANTINED; cannot bootstrap", "quarantined")
     steps = getattr(args, "only", None)
     only = set(steps.split(",")) if steps else None
 
-    def want(step):
+    def want(step: str) -> bool:
         return only is None or step in only
 
+    def fail(step: str, msg: str, code: str = "bootstrap_failed") -> int:
+        _audit(cid, "cell.bootstrap_failed", {"step": step, "error": msg})
+        c = _read_cell(cid)
+        c["status"] = "bootstrap_failed"
+        _write_cell(cid, c)
+        return _err(f"bootstrap failed at step {step}: {msg}", code)
+
+    def ok(step: str, detail: dict[str, Any] | None = None) -> None:
+        _audit(cid, "cell.bootstrap_step", {"step": step,
+                                            **(detail or {})})
+
+    # 0. quota proxy setup + profile rewrite
+    if want("quota"):
+        cell = _read_cell(cid)
+        try:
+            q = quota_setup(cell)
+            kf = _quota_state_dir(_cell_dir(cid)) / "cell-key.json"
+            key = None
+            if kf.exists():
+                try:
+                    key = json.loads(kf.read_text()).get("key")
+                except Exception:
+                    key = None
+            _rewrite_profile_for_quota(cell, key, cell["quota"]["port"])
+            ok("quota", {"key_id": q.get("key_id")})
+        except Exception as e:  # noqa: BLE001
+            return fail("quota", str(e))
+    # 1. comms up (Prosody + msgboard health-checked)
     if want("comms"):
         rc = comms_start(args)
         if rc != 0:
-            _audit(cid, "cell.bootstrap_failed", {"step": "comms"})
-            return rc
+            return fail("comms", "comms_start failed")
+        ok("comms")
+    # 2. DSH profile init (digest recorded) + engine start
     if want("dsh"):
         rc = dsh_init(args)
         if rc != 0:
-            _audit(cid, "cell.bootstrap_failed", {"step": "dsh"})
-            return rc
+            return fail("dsh", "dsh_init failed")
+        ok("profile")
         rc = dsh_start(args)
         if rc != 0:
-            _audit(cid, "cell.bootstrap_failed", {"step": "dsh"})
-            return rc
+            return fail("dsh", "dsh_start failed")
+        ok("engine")
+    # 2b. quota proxy inside the cell sandbox (after comms started it)
+    if want("quota"):
+        cell = _read_cell(cid)
+        qs = quota_proxy_start(cell)
+        if not qs.get("started") and not qs.get("already_running"):
+            return fail("quota", qs.get("error", "quota proxy did not start"))
+        ok("quota_proxy", {"port": cell["quota"]["port"]})
+    # 3. seed task (root agent must post cell.online within 60 s)
     if want("seed"):
-        # Post the seed task to the cell's #tasks channel; the xmpp-wake
-        # plugin (createTask: true) turns it into the root agent's first
-        # task. The root agent must post cell.online within 60 s.
         cell = _read_cell(cid)
         cdir = _cell_dir(cid)
+        c2s, _ = _comms_ports(cell)
         env = dict(os.environ,
                    AGENT_XMPP_HOST="127.0.0.1",
-                   AGENT_XMPP_PORT=str(cell["ports"]["xmpp_c2s"]),
+                   AGENT_XMPP_PORT=str(c2s),
                    AGENT_XMPP_DOMAIN=cell["xmpp"]["domain"],
                    AGENT_XMPP_CONFIG_DIR=str(cdir / "agent-xmpp"),
                    AGENT_XMPP_NAME="cell-controller")
         seed = (f"cell {cid} bootstrap: read your cell-lead role in "
                 f".dsh/agents/roles/, then post cell.online to the msgboard")
-        r = subprocess.run(["agent-xmpp", "--as", "cell-controller",
-                            "send", "tasks", seed],
-                           capture_output=True, text=True, env=env, timeout=60)
+        try:
+            r = subprocess.run(["agent-xmpp", "--as", "cell-controller",
+                                "send", "tasks", seed],
+                               capture_output=True, text=True, env=env,
+                               timeout=60)
+        except Exception as e:  # noqa: BLE001
+            return fail("seed", str(e))
         if r.returncode != 0:
-            _audit(cid, "cell.bootstrap_failed",
-                   {"step": "seed", "error": (r.stderr or r.stdout)[-300:]})
-            return _err(f"seed post failed: {(r.stderr or r.stdout)[-300:]}",
-                        "bootstrap_failed")
-        _audit(cid, "cell.bootstrap_ok", {"seed": "posted to #tasks"})
+            return fail("seed", (r.stderr or r.stdout)[-300:])
+        ok("seed", {"seed": "posted to #tasks"})
+    # 4. fleet registration + bootstrap_ok + TTL clock
+    if want("register"):
+        cell = _read_cell(cid)
+        _fleet_register(cell)
+        ok("register")
     cell = _read_cell(cid)
+    try:
+        ttl = _parse_duration(cell["lifecycle"].get("ttl", "8h"))
+        cell["lifecycle"]["expires_at"] = time.strftime(
+            "%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() + ttl))
+    except Exception:
+        pass
     cell["status"] = "active"
     cell["lifecycle"]["last_activity"] = _now()
     _write_cell(cid, cell)
+    _audit(cid, "cell.bootstrap_ok", {"steps": sorted(only) if only else
+                                      ["quota", "comms", "dsh", "seed",
+                                       "register"]})
     print(json.dumps({"ok": True, "cell": cid, "status": "active"}))
     return 0
 

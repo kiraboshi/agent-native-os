@@ -515,5 +515,20 @@ class ReviewFixTests(CliLifecycleTests):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class BootstrapTests(CliLifecycleTests):
+    def test_bootstrap_register_fleet_and_ttl(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "bootstrap", "--only", "register", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        fleet = json.loads((self.root / "runtime" / "cells" / "fleet.json").read_text())
+        self.assertIn(cid, fleet["cells"])
+        c = self._json(run_cli(self.root, "cell", "show", cid))
+        self.assertIsNotNone(c["lifecycle"]["expires_at"])
+        chain = (self.root / "cells" / cid / "audit" if False else
+                 self.root / "cells" / cid / "audit" / "cell.jsonl").read_text()
+        self.assertIn("cell.bootstrap_ok", chain)
+        self.assertIn("cell.bootstrap_step", chain)
+
+
 if __name__ == "__main__":
     unittest.main()
