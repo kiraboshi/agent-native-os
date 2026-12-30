@@ -3442,7 +3442,8 @@ def main(argv: list[str] | None = None) -> int:
                             "gc", "init-spec", "comms", "dsh", "bootstrap",
                             "provision", "audit", "mirror", "quota",
                             "evidence", "start", "stop", "snapshot", "clone",
-                            "reprovision", "fleet", "bridge", "doctor"])
+                            "reprovision", "fleet", "bridge", "doctor",
+                            "exec"])
     p.add_argument("cell_sub", nargs="?",
                    help="sub-action for comms (start|stop|status|register|"
                         "snapshot), dsh (init|start|stop), audit (verify), "
@@ -3457,6 +3458,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("cell_sub2", nargs="?",
                    help="second sub-action (quota proxy start|stop)")
     p.add_argument("cell_id", nargs="?", help="cell id c-<8hex> (positional form)")
+    p.add_argument("exec_cmd", nargs="*",
+                   help="cell exec: command to run inside the cell (after --)")
     p.add_argument("--id", help="cell id c-<8hex> (show/status/destroy/comms/dsh)")
     p.add_argument("--confirm", help="destroy: echo the cell id to confirm")
     p.add_argument("--yes", action="store_true", help="destroy: skip confirmation")

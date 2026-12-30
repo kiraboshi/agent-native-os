@@ -1336,3 +1336,32 @@ class CellProfileDshTests(CliLifecycleTests):
         self.assertIn("maxDepth: 2", patch)
         self.assertIn("@deepseek-ai/dsh-tool-subagent", patch)
         self.assertNotIn("{{", patch)
+
+class CellExecTests(CliLifecycleTests):
+    """Headless one-shot exec inside the cell boundary (spec §6 path 3)."""
+
+    def test_cell_exec_runs_command_and_reports_rc(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "exec", cid, "--", "/bin/echo", "hi")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["rc"], 0)
+        self.assertIn("hi", d["stdout"])
+
+    def test_cell_exec_reports_nonzero_rc(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "exec", cid, "--", "/bin/sh", "-c",
+                    "echo out; echo err >&2; exit 3")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertFalse(d["ok"])
+        self.assertEqual(d["rc"], 3)
+        self.assertIn("out", d["stdout"])
+        self.assertIn("err", d["stderr"])
+
+    def test_cell_exec_requires_a_command(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "exec", cid)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("exec_missing", r.stdout + r.stderr)

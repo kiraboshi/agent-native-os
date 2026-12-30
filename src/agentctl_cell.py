@@ -3950,6 +3950,38 @@ def _mirror_throttle_check(cell: dict[str, Any]) -> bool:
 
 
 
+def cell_exec(args) -> int:
+    """Headless one-shot exec inside a cell's isolation boundary (spec §6
+    parent→cell control path 3, diagnostics).
+
+    Runs the command wrapped in the cell's isolation boundary (bwrap netns/
+    mount/pid ns, and tier-2 setpriv/seccomp/hidepid) with the cell's env,
+    and prints the wrapped result. It is a *fresh* netns per invocation, so it
+    cannot reach services running in the cell's own supervisor netns (use
+    `cell comms status` for those).
+    """
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    # argparse's positional slots eat the command words (cell_sub/cell_sub2/
+    # cell_id), so always take the command from the raw argv after `--`.
+    raw = list(sys.argv)
+    cmd = raw[raw.index("--") + 1:] if "--" in raw else \
+        list(getattr(args, "exec_cmd", None) or [])
+    if not cmd:
+        return _err("cell exec needs a command after --", "exec_missing")
+    argv = _cell_exec_argv(cell, cmd)
+    env = _cell_env(cell)
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=120,
+                           env=env)
+    except Exception as e:
+        return _err(f"exec failed: {e}", "exec_failed")
+    _audit(cid, "cell.exec", {"cmd": cmd, "rc": r.returncode})
+    print(json.dumps({"ok": r.returncode == 0, "rc": r.returncode,
+                      "stdout": r.stdout, "stderr": r.stderr}, indent=2))
+    return 0 if r.returncode == 0 else 1
+
+
 def cmd_cell(args, g: dict[str, Any]) -> int:
     global G
     G = g
@@ -3995,6 +4027,8 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
         if sub == "stop":
             return dsh_stop(args)
         raise SystemExit("agentctl cell dsh: init|start|stop")
+    if action == "exec":
+        return cell_exec(args)
     if action == "bootstrap":
         return cell_bootstrap(args)
     if action == "provision":
