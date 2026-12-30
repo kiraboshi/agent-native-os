@@ -292,3 +292,8 @@
  (name test_mirror_throttle)
  (modules test_mirror_throttle)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_health_parse)
+ (modules test_cell_health_parse)
+ (libraries agentctl_core yojson unix))
