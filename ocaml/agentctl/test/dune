@@ -37,3 +37,8 @@
  (name test_cell_audit)
  (modules test_cell_audit)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_quota_evidence)
+ (modules test_quota_evidence)
+ (libraries agentctl_core yojson unix))
