@@ -5,13 +5,24 @@ let pid_file_alive path =
   | None -> None
   | Some text -> (match int_of_string_opt (String.trim text) with Some pid when Exec.pid_alive pid -> Some pid | _ -> None)
 
-let live_from_pidfiles ~cell_dir =
-  let dsh = pid_file_alive (Filename.concat (Filename.concat cell_dir "run") "dsh.pid") in
-  let prosody =
-    match pid_file_alive (Filename.concat (Filename.concat cell_dir "run") "prosody.pid") with
-    | Some p -> Some p
-    | None -> pid_file_alive (Filename.concat (Filename.concat (Filename.concat cell_dir "comms") "prosody") "prosody.pid")
+let first_pidfile ~cell_dir ~name =
+  let cands =
+    [
+      Filename.concat (Filename.concat cell_dir "run") (name ^ ".pid");
+      Filename.concat (Filename.concat (Filename.concat cell_dir "comms") "prosody") "prosody.pid";
+    ]
   in
+  let rec loop = function
+    | [] -> None
+    | path :: rest ->
+        if Sys.file_exists path then pid_file_alive path
+        else loop rest
+  in
+  loop cands
+
+let live_from_pidfiles ~cell_dir =
+  let dsh = first_pidfile ~cell_dir ~name:"dsh" in
+  let prosody = first_pidfile ~cell_dir ~name:"prosody" in
   `Assoc [ ("dsh_pid", match dsh with Some p -> `Int p | None -> `Null); ("prosody_pid", match prosody with Some p -> `Int p | None -> `Null); ("msgboard_pid", `Null) ]
 
 let mirror_lag ~cell_dir =
