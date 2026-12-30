@@ -357,3 +357,8 @@
  (name test_audit_tail_contract)
  (modules test_audit_tail_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_host_create_contract)
+ (modules test_host_create_contract)
+ (libraries agentctl_core yojson unix))
