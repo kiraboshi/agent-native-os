@@ -58,6 +58,9 @@ let gateway_bind_check ~host ~port ~reachable =
   check ~name:"gateway-bind" ~ok:reachable
     ~detail:(gateway_bind_detail ~host ~port ~reachable) ~required:false
 
+let cells_bridge_missing_detail = "agentctl-cells0 missing (run scripts/provision-cell.sh --apply --cell <id> as root)"
+let cells_bridge_ip_missing_detail = "ip(8) not found; agentctl-cells0 not present"
+let cells_bridge_present_detail = "agentctl-cells0 present"
 let cells_bridge_failed_detail ~error =
   let err = String.sub error 0 (min 120 (String.length error)) in
   "agentctl-cells0 check failed: " ^ err
@@ -65,12 +68,12 @@ let cells_bridge_failed_detail ~error =
 let cells_bridge_check ~ip_found ~present =
   if not ip_found then
     check ~name:"cells-bridge" ~ok:false
-      ~detail:"ip(8) not found; agentctl-cells0 not present" ~required:false
+      ~detail:cells_bridge_ip_missing_detail ~required:false
   else if present then
-    check ~name:"cells-bridge" ~ok:true ~detail:"agentctl-cells0 present" ~required:false
+    check ~name:"cells-bridge" ~ok:true ~detail:cells_bridge_present_detail ~required:false
   else
     check ~name:"cells-bridge" ~ok:false
-      ~detail:"agentctl-cells0 missing (run scripts/provision-cell.sh --apply --cell <id> as root)"
+      ~detail:cells_bridge_missing_detail
       ~required:false
 
 let provisioning_check ~tier2 ~failing =
