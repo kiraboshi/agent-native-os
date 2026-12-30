@@ -52,3 +52,8 @@
  (name test_audit_store)
  (modules test_audit_store)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_alloc_store)
+ (modules test_alloc_store)
+ (libraries agentctl_core yojson unix))
