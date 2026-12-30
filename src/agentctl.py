@@ -3295,6 +3295,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", help="state root (default: the checkout root, or AGENTCTL_ROOT)")
     ap.add_argument("--runtime-dir", help="runtime directory (default: <root>/runtime, or AGENTCTL_RUNTIME)")
     ap.add_argument("--stage-dir", help="shared read-only tool staging dir (default: /var/lib/agentctl-service)")
+    ap.add_argument("--json", action="store_true",
+                    help="machine-readable JSON output (cell verbs always "
+                         "emit JSON; accepted globally per spec §9)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("create", help="create a session directory")
@@ -3436,22 +3439,60 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("cell", help="commission isolated agent systems (spec/cell.md)")
     p.add_argument("cell_action",
                    choices=["create", "list", "show", "status", "destroy",
-                            "gc", "init-spec", "comms", "dsh", "bootstrap"])
+                            "gc", "init-spec", "comms", "dsh", "bootstrap",
+                            "provision", "audit", "mirror", "quota",
+                            "evidence", "start", "stop", "snapshot", "clone",
+                            "reprovision", "fleet", "bridge", "doctor",
+                            "exec"])
     p.add_argument("cell_sub", nargs="?",
-                   help="sub-action for comms (start|stop|status|register) "
-                        "or dsh (init|start|stop)")
+                   help="sub-action for comms (start|stop|status|register|"
+                        "snapshot), dsh (init|start|stop), audit (verify), "
+                        "mirror (status), quota (show|reset), evidence "
+                        "(collect)")
     p.add_argument("--name", help="comms register: account name")
     p.add_argument("--install", action="store_true",
                    help="dsh init: also run dsh plugin install (pnpm)")
     p.add_argument("--only", help="bootstrap: comma list of steps "
                    "(comms,dsh,seed) to run")
     p.add_argument("--spec", help="cell.toml (create; default template if omitted)")
-    p.add_argument("--id", help="cell id c-<8hex> (show/status/destroy)")
+    p.add_argument("cell_sub2", nargs="?",
+                   help="second sub-action (quota proxy start|stop)")
+    p.add_argument("cell_id", nargs="?", help="cell id c-<8hex> (positional form)")
+    p.add_argument("exec_cmd", nargs="*",
+                   help="cell exec: command to run inside the cell (after --)")
+    p.add_argument("--id", help="cell id c-<8hex> (show/status/destroy/comms/dsh)")
     p.add_argument("--confirm", help="destroy: echo the cell id to confirm")
     p.add_argument("--yes", action="store_true", help="destroy: skip confirmation")
     p.add_argument("--apply", action="store_true", help="gc: actually reap")
     p.add_argument("--out", help="init-spec: output path (default cell.toml)")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--check", action="store_true",
+                   help="cell provision: --check only (OK/MISSING/DRIFT)")
+    p.add_argument("--uninstall", action="store_true",
+                   help="cell provision: remove principal/cgroup/netns")
+    p.add_argument("--to", help="cell clone: target cell.toml")
+    p.add_argument("--online-timeout", type=float, default=None,
+                   help="bootstrap: seconds to wait for the cell.online post "
+                        "(default 60)")
+    p.add_argument("--skip-online-wait", action="store_true",
+                   help="bootstrap: do not wait for the cell.online post")
+    p.add_argument("--xmpp", default=None,
+                   help="cell comms start: xmpp mode (per-cell|shared-vhost)")
+    p.add_argument("--gap-timeout", type=float, default=None,
+                   help="cell bridge listen: flag a cell after N s without "
+                        "a heartbeat")
+    p.add_argument("--mirror-socket", default=None,
+                   help="cell mirror listen: Unix stream socket path")
+    p.add_argument("--bridge-socket", default=None,
+                   help="cell bridge: Unix datagram socket path")
+    p.add_argument("--once", action="store_true",
+                   help="cell bridge listen: return after one envelope")
+    p.add_argument("--timeout", type=float, default=None,
+                   help="cell bridge listen: stop after N seconds")
+    p.add_argument("--watch", action="store_true",
+                   help="status/fleet: poll and re-emit status")
+    p.add_argument("--interval", type=float, default=2.0,
+                   help="--watch interval in seconds (default 2)")
     p.set_defaults(func=cmd_cell)
 
     args = ap.parse_args(argv)

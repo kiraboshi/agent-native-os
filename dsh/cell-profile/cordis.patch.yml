@@ -39,3 +39,20 @@
     createTask: true
     fallbackMinutes: 15
     pollTool: true
+
+# Fleet nesting: spec §6 requires the subagent tool's maxDepth raised to >=2
+# so a cell root agent can delegate through the fleet (root -> subagent ->
+# subagent). The base profile leaves maxDepth unset (default 0).
+- id: tool-subagent
+  name: "@deepseek-ai/dsh-tool-subagent"
+  config:
+    provider: spawn
+    toolName: subagent
+    maxDepth: 2
+
+- id: tool-subagent-fork
+  name: "@deepseek-ai/dsh-tool-subagent"
+  config:
+    provider: fork
+    toolName: subagent_fork
+    maxDepth: 2

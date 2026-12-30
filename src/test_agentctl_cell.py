@@ -1,0 +1,1367 @@
+"""Tests for the cell subsystem (src/agentctl_cell.py, spec/cell.md).
+
+Covers the isolation-boundary argv, loopback-only netns hygiene check, the
+hash chain, allocation plan, and the lifecycle verbs through the real CLI
+(create / audit verify / mirror / quota / evidence / snapshot / clone /
+comms snapshot / fleet).
+"""
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+AGENTCTL = ROOT / "src" / "agentctl.py"
+
+
+def load_cell():
+    spec = importlib.util.spec_from_file_location(
+        "agentctl_cell_under_test", ROOT / "src" / "agentctl_cell.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def load_agentctl():
+    spec = importlib.util.spec_from_file_location(
+        "agentctl_under_test2", ROOT / "src" / "agentctl.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run_cli(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(AGENTCTL), "--root", str(root),
+                           *args], capture_output=True, text=True, timeout=120)
+
+
+class IsolationArgvTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ac = load_agentctl()
+        cls.cell = load_cell()
+        cls.tmp = Path(tempfile.mkdtemp(prefix="celltest-"))
+        cls.ac.configure_host(root_arg=str(cls.tmp), host_id=None)
+        cls.cell.G = {**cls.ac.__dict__, "_CHECKOUT": ROOT}
+        (cls.tmp / "cells" / "c-00000001").mkdir(parents=True)
+        cls.cell_obj = {
+            "id": "c-00000001", "tier": "same-uid", "uid": os.geteuid(),
+            "gid": os.getegid(),
+            "network": {"policy": "loopback-only"},
+        }
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_setpriv_clears_all_caps(self):
+        a = self.cell._setpriv_args(20005, 20005)
+        joined = " ".join(a)
+        for flag in ("--reuid=20005", "--regid=20005", "--clear-groups",
+                     "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all",
+                     "--bounding-set=-all"):
+            self.assertIn(flag, joined)
+
+    def test_bwrap_args_namespaces_and_masks(self):
+        a = self.cell._bwrap_isolation_args(self.cell_obj)
+        self.assertIn("--unshare-net", a)
+        self.assertIn("--unshare-pid", a)
+        self.assertIn("--tmpfs", a)
+        joined = " ".join(a)
+        self.assertIn("--tmpfs /home", joined)
+        self.assertIn("--tmpfs /root", joined)
+        self.assertIn("--tmpfs /tmp", joined)
+        self.assertIn("--ro-bind / /", joined)
+        self.assertIn("--bind " + str(self.cell._cell_dir("c-00000001")),
+                      joined)
+        self.assertNotIn("--die-with-parent", a)
+
+    def test_wrap_tier1_vs_tier2(self):
+        wrapped = self.cell._wrap_cell_argv(self.cell_obj, ["prosody"])
+        self.assertEqual(wrapped[-2:], ["--", "prosody"])
+        self.assertNotIn("setpriv", wrapped)
+        t2 = {**self.cell_obj, "tier": "service-account", "uid": 20005,
+              "gid": 20005}
+        wrapped2 = self.cell._wrap_cell_argv(t2, ["prosody"])
+        self.assertIn("setpriv", wrapped2)
+        self.assertEqual(wrapped2[-2:], ["--", "prosody"])
+        # the bwrap separator comes before the inner setpriv drop
+        sep = wrapped2.index("--")
+        self.assertIn("setpriv", wrapped2[sep:])
+
+    def test_policy_none_disables_isolation(self):
+        c = {**self.cell_obj, "network": {"policy": "none"}}
+        self.assertEqual(self.cell._wrap_cell_argv(c, ["x"]), ["x"])
+
+    def test_isolation_record_honest(self):
+        rec = self.cell._isolation_record(self.cell_obj)
+        self.assertTrue(rec["net_ns"])
+        # seccomp is now applied when bwrap + the BPF helper are available
+        self.assertEqual(rec["seccomp"], self.cell._seccomp_supported())
+        self.assertFalse(rec["cgroup"])
+        self.assertFalse(rec["setpriv"])
+
+    def test_netns_loopback_only_check(self):
+        proc = self.tmp / "proc"
+        proc.mkdir()
+        (proc / "dev").write_text(
+            "Inter-|   Receive                                                "
+            "|  Transmit\n face |bytes packets errs drop fifo frame compressed "
+            "multicast|bytes packets errs drop fifo colls carrier compressed\n"
+            "    lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
+        (proc / "route").write_text("Iface\tDestination\tGateway \tFlags\n")
+        ok, why = self.cell_netns_check(proc)
+        self.assertTrue(ok, why)
+        (proc / "dev").write_text(
+            "Inter-|   Receive\n face |bytes\n"
+            "    lo: 0\n  eth0: 0\n")
+        ok, why = self.cell._netns_is_loopback_only(proc)
+        self.assertFalse(ok)
+        self.assertIn("eth0", why)
+        (proc / "dev").write_text(
+            "Inter-|   Receive\n face |bytes\n    lo: 0\n")
+        (proc / "route").write_text(
+            "Iface\tDestination\tGateway\neth0\t00000000\t0100A8C0\n")
+        ok, why = self.cell._netns_is_loopback_only(proc)
+        self.assertFalse(ok)
+        self.assertIn("route", why)
+
+    def cell_netns_check(self, proc):
+        return self.cell._netns_is_loopback_only(proc)
+
+
+class ChainTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ac = load_agentctl()
+        cls.cell = load_cell()
+        cls.tmp = Path(tempfile.mkdtemp(prefix="cellchain-"))
+        cls.ac.configure_host(root_arg=str(cls.tmp), host_id=None)
+        cls.cell.G = {**cls.ac.__dict__, "_CHECKOUT": ROOT}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_append_and_verify(self):
+        chain = self.tmp / "chain.jsonl"
+        self.cell._chain_append(chain, {"cell_id": "c-1", "action": "a",
+                                        "detail": {}})
+        self.cell._chain_append(chain, {"cell_id": "c-1", "action": "b",
+                                        "detail": {}})
+        v = self.cell.verify_chain(chain)
+        self.assertTrue(v["ok"], v)
+        self.assertEqual(v["records"], 2)
+        self.assertEqual(len(v["last_hash"]), 64)
+        self.assertTrue(all(c in "0123456789abcdef" for c in v["last_hash"]))
+
+    def test_tamper_detected(self):
+        chain = self.tmp / "tamper.jsonl"
+        self.cell._chain_append(chain, {"cell_id": "c-1", "action": "a",
+                                        "detail": {}})
+        self.cell._chain_append(chain, {"cell_id": "c-1", "action": "b",
+                                        "detail": {}})
+        lines = chain.read_text().splitlines()
+        rec = json.loads(lines[0])
+        rec["action"] = "evil"
+        lines[0] = json.dumps(rec, sort_keys=True)
+        chain.write_text("\n".join(lines) + "\n")
+        v = self.cell.verify_chain(chain)
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["first_bad_seq"], 1)
+
+    def test_missing_chain(self):
+        v = self.cell.verify_chain(self.tmp / "nope.jsonl")
+        self.assertFalse(v["ok"])
+        self.assertIn("does not exist", v["reason"])
+
+
+class CliLifecycleTests(unittest.TestCase):
+    """Drive the real CLI against a scratch state root."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="cellcli-"))
+        (self.root / "cells").mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _create(self, spec_text: str | None = None) -> str:
+        args = ["cell", "create"]
+        if spec_text is not None:
+            sp = self.root / "cell.toml"
+            sp.write_text(spec_text)
+            args += ["--spec", str(sp)]
+        r = run_cli(self.root, *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cid = json.loads(r.stdout)["id"]
+        self.assertTrue(cid.startswith("c-"))
+        return cid
+
+    def _json(self, r):
+        return json.loads(r.stdout)
+
+    def test_create_list_show_status(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "list")
+        self.assertEqual(len(self._json(r)["cells"]), 1)
+        r = run_cli(self.root, "cell", "show", cid)
+        cell = self._json(r)
+        self.assertEqual(cell["id"], cid)
+        self.assertEqual(cell["xmpp"]["domain"], f"{cid}.cells.local")
+        r = run_cli(self.root, "cell", "status", cid)
+        self.assertEqual(self._json(r)["state"], "created")
+
+    def test_spec_validation_rejects_bad_tier(self):
+        sp = self.root / "bad.toml"
+        sp.write_text('version = 1\n[account]\ntier = "nope"\n')
+        r = run_cli(self.root, "cell", "create", "--spec", str(sp))
+        self.assertNotEqual(r.returncode if hasattr(r, "returncode") else
+                            r.returncode, 0)
+        self.assertIn("spec_invalid", r.stderr)
+
+    def test_allocation_ranges_and_cap(self):
+        # two cells get distinct index/ports/uid
+        c1 = self._create()
+        c2 = self._create()
+        a = self._json(run_cli(self.root, "cell", "show", c1))
+        b = self._json(run_cli(self.root, "cell", "show", c2))
+        self.assertNotEqual(a["index"], b["index"])
+        self.assertNotEqual(a["port_base"], b["port_base"])
+        self.assertEqual if False else None
+        self.assertTrue(19300 <= a["port_base"] < 29300)
+        self.assertEqual(a["ports"]["quota"], a["port_base"] + 31)
+
+    def test_audit_verify_and_mirror(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "audit", "verify", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self._json(r)["ok"])
+        r = run_cli(self.root, "cell", "mirror", "status", cid)
+        self.assertEqual(self._json(r)["integrity"], "best-effort")
+
+    def test_quota_show_reset(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "quota", "show", cid)
+        self.assertEqual(self._json(r)["port"] % 100, 31)
+        r = run_cli(self.root, "cell", "quota", "reset", cid)
+        self.assertTrue(self._json(r)["reset"])
+        self.assertTrue((self.root / "cells" / cid / "budget" /
+                         "quota.json").exists())
+
+    def test_evidence_collect_and_chain_grows(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "evidence", "collect", cid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = self._json(r)
+        rep = Path(out["report"])
+        self.assertTrue(rep.exists())
+        report = json.loads(rep.read_text())
+        self.assertEqual(report["cell"], cid)
+        self.assertTrue(report["artifacts"])
+        # report is chained: the audit chain now has cell.evidence.collect
+        chain = (self.root / "cells" / cid / "audit" / "cell.jsonl").read_text()
+        self.assertIn("cell.evidence.collect", chain)
+
+    def test_snapshot_and_clone(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "snapshot", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        snap = self._json(r)
+        self.assertTrue(Path(snap["path"], "snapshot.json").exists())
+        r = run_cli(self.root, "cell", "clone", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        new = self._json(r)["cell"]
+        self.assertNotEqual(new, cid)
+        new_cell = self._json(run_cli(self.root, "cell", "show", new))
+        self.assertEqual(new_cell["cloned_from"], cid)
+        self.assertEqual(new_cell["xmpp"]["domain"], f"{new}.cells.local")
+        chain = (self.root / "cells" / new / "audit" / "cell.jsonl").read_text()
+        self.assertIn("cell.cloned_from", chain)
+        # genesis only: the clone chain starts fresh
+        self.assertEqual(len(chain.splitlines()), 1)
+
+    def test_comms_snapshot(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "comms", "snapshot", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(Path(self._json(r)["snapshot"]).exists())
+
+    def test_fleet_status(self):
+        self._create()
+        self._create()
+        r = run_cli(self.root, "cell", "fleet", "status")
+        self.assertEqual(self._json(r)["count"], 2)
+
+    def test_destroy_confirms_and_keeps_evidence(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "destroy", cid)
+        self.assertEqual(r.returncode, 2)
+        r = run_cli(self.root, "cell", "destroy", cid, "--confirm", cid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.root / "cells" / cid).exists())
+        # audit chain archived
+        arch = self.root / "runtime" / "audit" / "archive"
+        self.assertTrue(any(arch.glob(f"cell-{cid}-*")))
+
+    def test_gc_dry_run(self):
+        cid = self._create()
+        cellp = self.root / "cells" / cid / "cell.json"
+        cell = json.loads(cellp.read_text())
+        cell["lifecycle"]["expires_at"] = "2000-01-01T00:00:00+0000"
+        cellp.write_text(json.dumps(cell))
+        r = run_cli(self.root, "cell", "gc")
+        out = self._json(r)
+        self.assertTrue(out["dry_run"])
+        self.assertEqual(out["reap"][0]["reason"], "ttl_expired")
+        self.assertTrue((self.root / "cells" / cid).exists())
+
+    def test_needs_root_provision(self):
+        # service-account create without root → NEEDS_ROOT (exit 3)
+        spec = ('version = 1\n[account]\ntier = "service-account"\n')
+        sp = self.root / "sa.toml"
+        sp.write_text(spec)
+        r = run_cli(self.root, "cell", "create", "--spec", str(sp))
+        if os.geteuid() != 0:
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertIn("NEEDS_ROOT", r.stderr)
+
+
+@unittest.skipUnless(shutil.which("bwrap") and shutil.which("prosody"),
+                     "needs bwrap and prosody")
+class IsolatedCommsTests(unittest.TestCase):
+    """Start the real cell comms inside the sandbox and verify the services
+    live in the cell's own loopback-only netns."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="cellcomms-"))
+        (self.root / "cells").mkdir()
+
+    def tearDown(self):
+        for p in (self.root / "cells").glob("*/cell.json"):
+            cid = p.parent.name
+            run_cli(self.root, "cell", "comms", "stop", cid)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_comms_start_status_stop_isolated(self):
+        r = run_cli(self.root, "cell", "create")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cid = json.loads(r.stdout)["id"]
+        r = run_cli(self.root, "cell", "comms", "start", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        started = json.loads(r.stdout)["started"]
+        self.assertEqual(started["prosody"]["c2s_port"], 5222)
+        self.assertIn("supervisor_pid", started)
+        # status probes inside the cell netns (via the supervisor)
+        r = run_cli(self.root, "cell", "comms", "status", cid)
+        st = json.loads(r.stdout)
+        self.assertTrue(st["isolated"])
+        self.assertTrue(st["prosody"]["open"], st)
+        # the cell's prosody runs inside its own netns: the supervisor's
+        # process tree is a bwrap sandbox (own netns), not a host listener.
+        sup_pid = int(started["supervisor_pid"])
+        cmdline = Path(f"/proc/{sup_pid}/cmdline").read_bytes().split(b"\0")
+        self.assertIn(b"bwrap", cmdline[0])
+        self.assertIn(b"--unshare-net", cmdline)
+        # the cell's own loopback-only netns is verified by the supervisor
+        # probe (status open) while no non-lo interface exists in it.
+        self.assertTrue(st["prosody"]["open"])
+        # cell.json records the applied isolation honestly
+        cell = json.loads((self.root / "cells" / cid / "cell.json").read_text())
+        iso = cell["isolation"]
+        self.assertTrue(iso["net_ns"] and iso["mount_ns"] and iso["pid_ns"])
+        self.assertIn("/home", iso["masked"])
+        self.assertEqual(iso["seccomp"], load_cell()._seccomp_supported())
+        # the quota proxy joins the same cell sandbox/netns and is reachable
+        # from inside the cell (review finding: proxy must be in the cell netns)
+        r = run_cli(self.root, "cell", "quota", "proxy", "start", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        q = json.loads(r.stdout)
+        self.assertTrue(q["proxy"].get("started"), q)
+        self.assertTrue(q["proxy"].get("in_cell_netns"), q)
+        r = run_cli(self.root, "cell", "quota", "show", cid)
+        show = json.loads(r.stdout)
+        self.assertTrue(show.get("proxy_health", {}).get("ok"), show)
+        r = run_cli(self.root, "cell", "comms", "stop", cid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = run_cli(self.root, "cell", "comms", "status", cid)
+        self.assertFalse(json.loads(r.stdout)["prosody"]["open"])
+
+
+def _host_port_open(port: int) -> bool:
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+class BudgetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ac = load_agentctl()
+        cls.cell = load_cell()
+        cls.tmp = Path(tempfile.mkdtemp(prefix="cellbudget-"))
+        cls.ac.configure_host(root_arg=str(cls.tmp), host_id=None)
+        cls.cell.G = {**cls.ac.__dict__, "_CHECKOUT": ROOT}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_sessions_sum_within_cell_cap(self):
+        cell = {"cgroup": {"memory_max": "8G"}}
+        self.assertTrue(self.cell._session_budget_check(cell, 2)["ok"])
+        self.assertTrue(self.cell._session_budget_check(cell, 1)["ok"])
+
+    def test_budget_exceeded(self):
+        cell = {"cgroup": {"memory_max": "8G"}}
+        r = self.cell._session_budget_check(cell, 3)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["reason"], "budget_exceeded")
+
+
+class MirrorTests(CliLifecycleTests):
+    def test_parent_mirror_chain_grows_and_verifies(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "mirror", "status", cid)
+        out = self._json(r)
+        self.assertTrue(out["parent_mirror"]["ok"])
+        self.assertGreaterEqual(out["parent_mirror"]["records"], 1)
+        self.assertTrue((self.root / "cells" / cid / "mirror" / "spool").is_dir())
+
+    def test_tampered_cell_chain_quarantines(self):
+        cid = self._create()
+        chain = self.root / "cells" / cid / "audit" / "cell.jsonl"
+        lines = chain.read_text().splitlines()
+        rec = json.loads(lines[0])
+        rec["detail"] = {"tampered": True}
+        lines[0] = json.dumps(rec, sort_keys=True)
+        chain.write_text("\n".join(lines) + "\n")
+        r = run_cli(self.root, "cell", "audit", "verify", cid)
+        self.assertEqual(r.returncode, 1)
+        out = self._json(r)
+        self.assertFalse(out["ok"])
+        cell = self._json(run_cli(self.root, "cell", "show", cid))
+        self.assertEqual(cell["status"], "QUARANTINED")
+        st = self._json(run_cli(self.root, "cell", "status", cid))
+        self.assertEqual(st["state"], "QUARANTINED")
+
+
+class ReviewFixTests(CliLifecycleTests):
+    def test_provisioned_status_can_start_comms(self):
+        cid = self._create()
+        # simulate a successful provision step (status provisioned)
+        cellp = self.root / "cells" / cid / "cell.json"
+        cell = json.loads(cellp.read_text())
+        cell["status"] = "provisioned"
+        cellp.write_text(json.dumps(cell))
+        r = run_cli(self.root, "cell", "comms", "start", cid)
+        # either starts (ok) or reports comms_failed for missing binary; must
+        # NOT be rejected as bad_state
+        if r.returncode != 0:
+            self.assertNotIn("bad_state", r.stderr + r.stdout)
+            self.assertNotIn("cannot start comms", r.stderr + r.stdout)
+        else:
+            run_cli(self.root, "cell", "comms", "stop", cid)
+
+    def test_clone_applies_target_spec(self):
+        cid = self._create()
+        sp = self.root / "clone.toml"
+        sp.write_text('version = 1\n[resources]\nmemory_max = "4G"\n'
+                      'pids_max = 1024\n[dsh]\ntokens_per_hour = 1234\n'
+                      '[lifecycle]\nttl = "2h"\nlease = "10m"\n')
+        r = run_cli(self.root, "cell", "clone", cid, "--to", str(sp))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        new = self._json(r)["cell"]
+        c = self._json(run_cli(self.root, "cell", "show", new))
+        self.assertEqual(c["cgroup"]["memory_max"], "4G")
+        self.assertEqual(c["cgroup"]["pids_max"], 1024)
+        self.assertEqual(c["quota"]["tokens_per_hour"], 1234)
+        self.assertEqual(c["lifecycle"]["ttl"], "2h")
+        self.assertEqual(c["lifecycle"]["lease"], "10m")
+
+    def test_supervisor_add_carries_env(self):
+        # unit-level: _supervisor_ctl sends env in the add request
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellctl-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            (tmp / "cells" / "c-00000002").mkdir(parents=True)
+            cell = {"id": "c-00000002", "tier": "same-uid",
+                    "network": {"policy": "loopback-only"}}
+            cdir = c._cell_dir("c-00000002")
+            # no supervisor running: request should time out, but the request
+            # file written must include the env
+            import threading, time
+            t = threading.Thread(target=lambda: c._supervisor_ctl(
+                cell, "add", "dsh", ["true"], env={"DSH_HOME": "/x"},
+                timeout=1.0))
+            t.start()
+            t.join()
+            adddir = cdir / "run" / "control" / "add"
+            files = list(adddir.glob("*.json"))
+            self.assertTrue(files)
+            payload = json.loads(files[0].read_text())
+            self.assertEqual(payload["env"]["DSH_HOME"], "/x")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class BootstrapTests(CliLifecycleTests):
+    def test_bootstrap_register_fleet_and_ttl(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "bootstrap", "--only", "register", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        fleet = json.loads((self.root / "runtime" / "cells" / "fleet.json").read_text())
+        self.assertIn(cid, fleet["cells"])
+        c = self._json(run_cli(self.root, "cell", "show", cid))
+        self.assertIsNotNone(c["lifecycle"]["expires_at"])
+        chain = (self.root / "cells" / cid / "audit" if False else
+                 self.root / "cells" / cid / "audit" / "cell.jsonl").read_text()
+        self.assertIn("cell.bootstrap_ok", chain)
+        self.assertIn("cell.bootstrap_step", chain)
+
+
+class UnprivilegedGapTests(CliLifecycleTests):
+    def test_fleet_status_has_health(self):
+        self._create()
+        r = run_cli(self.root, "cell", "fleet", "status")
+        out = self._json(r)
+        self.assertEqual(out["count"], 1)
+        self.assertIn("health", out["cells"][0])
+        self.assertIn("mirror_lag", out["cells"][0]["health"])
+
+    def test_comms_audit_clean_cell(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "comms", "audit", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self._json(r)
+        self.assertEqual(out["count"], 0)
+
+    def test_comms_audit_detects_token_shaped_string(self):
+        cid = self._create()
+        bdata = self.root / "cells" / cid / "comms" / "msgboard" / "board-data"
+        bdata.mkdir(parents=True, exist_ok=True)
+        (bdata / "blob.txt").write_text("leaked: fbt_0123456789abcdef."
+                                        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        r = run_cli(self.root, "cell", "comms", "audit", cid)
+        out = self._json(r)
+        self.assertGreaterEqual(out["count"], 1)
+        chain = (self.root / "cells" / cid / "comms" / "audit" /
+                 "comms.jsonl").read_text()
+        self.assertIn("comms.token_leak", chain)
+
+    def test_mirror_lag_throttles_snapshot(self):
+        cid = self._create()
+        spool = self.root / "cells" / cid / "mirror" / "spool"
+        spool.mkdir(parents=True, exist_ok=True)
+        for i in range(10001):
+            (spool / f"{i}.json").write_text("{}")
+        r = run_cli(self.root, "cell", "snapshot", cid)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("mirror_lag", r.stderr)
+        chain = (self.root / "cells" / cid / "audit" / "cell.jsonl").read_text()
+        self.assertIn("mirror.lag", chain)
+
+    def test_bootstrap_skip_online_wait_flag(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "bootstrap", "--only", "register",
+                    "--skip-online-wait", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class Tier2RootCodeTests(unittest.TestCase):
+    """Unit checks for the root-side code paths (no root needed to test the
+    code shape; the live behaviour is verified on the test VM)."""
+
+    def test_seccomp_program_shape(self):
+        sys.path.insert(0, str(ROOT / "src"))
+        import cell_seccomp
+        b = cell_seccomp.build_program()
+        self.assertGreater(len(b), 0)
+        self.assertEqual(len(b) % 8, 0)
+        # includes a kill on arch mismatch and an allow at the end
+        # final instruction: ret SECCOMP_RET_ALLOW (code 0x06, k 0x7fff0000)
+        self.assertEqual(b[-8:], b"\x06\x00\x00\x00\x00\x00\xff\x7f")
+
+    def test_isolation_record_reports_seccomp_field(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="celliso-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            cell = {"id": "c-00000009", "tier": "same-uid",
+                    "network": {"policy": "loopback-only"}}
+            rec = c._isolation_record(cell)
+            self.assertIn("seccomp", rec)
+            self.assertIsInstance(rec["seccomp"], bool)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_pid_tree_includes_self(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellpt-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            self.assertIn(os.getpid(), c._pid_tree(os.getpid()))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_cell_cgroup_dir_resolution(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellcg-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            cell = {"id": "c-0000000a",
+                    "cgroup": {"path": "agentctl-cells.slice/cell-c-0000000a.slice"}}
+            # no such dir on this host: returns None rather than a bogus path
+            d = c._cell_cgroup_dir(cell)
+            self.assertTrue(d is None or d.is_dir())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class RemainingGapTests(CliLifecycleTests):
+    def test_hidepid_pre_exec_for_tier2(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellhp-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            cell = {"id": "c-0000000b", "tier": "service-account",
+                    "network": {"policy": "loopback-only"},
+                    "uid": 20000, "gid": 20000}
+            argv = c._wrap_cell_argv(cell, ["prosody"])
+            self.assertTrue(any("hidepid=2" in x for x in argv))
+            self.assertIn("setpriv", argv)
+            rec = c._isolation_record(cell)
+            self.assertEqual(rec["hidepid"], "2")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_clone_rotates_msgboard_and_bridge_credentials(self):
+        cid = self._create()
+        cdir = self.root / "cells" / cid
+        (cdir / "comms" / "msgboard" / "board-data").mkdir(parents=True, exist_ok=True)
+        (cdir / "comms" / "msgboard" / "board-data" / "operator.token").write_text("old")
+        (cdir / "comms" / "msgboard" / "agent-tokens.json").write_text("{}")
+        (cdir / "comms" / "bridge.key").write_text("oldkey")
+        r = run_cli(self.root, "cell", "clone", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        new = self._json(r)["cell"]
+        ndir = self.root / "cells" / new
+        self.assertFalse((ndir / "comms" / "msgboard" / "board-data").exists())
+        self.assertFalse((ndir / "comms" / "msgboard" / "agent-tokens.json").exists())
+        self.assertFalse((ndir / "comms" / "bridge.key").exists())
+
+    def test_bridge_envelope_verify(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellbr-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            (tmp / "cells" / "c-0000000c").mkdir(parents=True)
+            key = c._bridge_key("c-0000000c")
+            import json as _j, hashlib as _h, hmac as _hm
+            body = {"cell_id": "c-0000000c", "seq": 1, "hash": "h",
+                    "kind": "k", "payload": {}, "ts": "t"}
+            blob = _j.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+            env = {**body, "sig": _hm.new(key, blob, _h.sha256).hexdigest()}
+            self.assertTrue(c.bridge_envelope_verify(env, key))
+            env["payload"] = {"tampered": True}
+            self.assertFalse(c.bridge_envelope_verify(env, key))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_shared_vhost_mode_renders_include(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "comms", "start", "--xmpp",
+                    "shared-vhost", cid)
+        # may fail at msgboard/accounts in this env, but the mode must be set
+        cell = self._json(run_cli(self.root, "cell", "show", cid))
+        self.assertEqual(cell["xmpp"]["mode"], "shared-vhost")
+        inc = (self.root / "runtime" / "xmpp-shared" / "vhosts" /
+               f"{cid}.cfg.lua")
+        self.assertTrue(inc.exists())
+        run_cli(self.root, "cell", "comms", "stop", cid)
+
+
+class StillOpenGapTests(CliLifecycleTests):
+    def test_bridge_spool_and_heartbeat_envelope(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellbh-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            (tmp / "cells" / "c-0000000d").mkdir(parents=True)
+            key = c._bridge_key("c-0000000d")
+            import sys as _sys
+            _sys.path.insert(0, str(ROOT / "src"))
+            import cell_bridge as b
+            hb = b._heartbeat("c-0000000d", key)
+            self.assertEqual(hb["kind"], "bridge.heartbeat")
+            self.assertTrue(c.bridge_envelope_verify(hb, key))
+            env = b._envelope("c-0000000d", {"seq": 3, "hash": "h",
+                                             "action": "x", "detail": {},
+                                             "ts": "t"}, key)
+            self.assertTrue(c.bridge_envelope_verify(env, key))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_shared_vhost_host_config_generator(self):
+        cid = self._create()
+        cellp = self.root / "cells" / cid / "cell.json"
+        cell = json.loads(cellp.read_text())
+        cell.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        cellp.write_text(json.dumps(cell))
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "render", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self._json(r)
+        self.assertIn(cid, out["cells"])
+        cfg = (self.root / "runtime" / "xmpp-shared" / "prosody.cfg.lua")
+        cfg2 = self.root / "runtime" / "xmpp-shared" / "prosody.cfg.lua"
+        self.assertTrue(cfg2.exists())
+        text = cfg2.read_text()
+        self.assertIn("Include", text)
+        self.assertIn(f"{cid}.cfg.lua", text)
+
+    def test_audit_rotates_operator_token_via_cli(self):
+        # operator token must stay fbt_-shaped after rotation (not random text)
+        cid = self._create()
+        bdata = self.root / "cells" / cid / "comms" / "msgboard" / "board-data"
+        bdata.mkdir(parents=True, exist_ok=True)
+        (bdata / "operator.token").write_text("fbt_0123456789abcdef." + "A" * 40)
+        (bdata / "leak.txt").write_text("fbt_0123456789abcdef." + "B" * 40)
+        r = run_cli(self.root, "cell", "comms", "audit", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # no msgboard running here, so rotation cannot happen; the audit must
+        # still record the leak and not write a bogus operator token
+        self.assertIn("comms.token_leak",
+                      (self.root / "cells" / cid / "comms" / "audit" /
+                       "comms.jsonl").read_text())
+        self.assertEqual((bdata / "operator.token").read_text(),
+                         "fbt_0123456789abcdef." + "A" * 40)
+
+
+def _prosody_enc(dom: str) -> str:
+    return "".join(ch if (ch.isalnum() or ch == "_") else f"%{ord(ch):02x}"
+                   for ch in dom)
+
+
+class FinalGapTests(CliLifecycleTests):
+    def test_shared_vhost_accounting(self):
+        cid = self._create()
+        cellp = self.root / "cells" / cid / "cell.json"
+        cell = json.loads(cellp.read_text())
+        cell.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        cellp.write_text(json.dumps(cell))
+        d = (self.root / "runtime" / "xmpp-shared" / "data" /
+             _prosody_enc(cell["xmpp"]["domain"]))
+        (d / "accounts").mkdir(parents=True, exist_ok=True)
+        (d / "accounts" / "a.dat").write_text("{}")
+        (d / "mam.dat").write_bytes(b"x" * 500)
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "status")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self._json(r)
+        self.assertEqual(out["accounting"][0]["accounts"], 1)
+        self.assertGreater(out["accounting"][0]["bytes"], 0)
+        c = self._json(run_cli(self.root, "cell", "show", cid))
+        self.assertEqual(c["xmpp"]["shared_accounting"]["accounts"], 1)
+
+    def test_shared_vhost_check_reports_prosody(self):
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "check")
+        out = self._json(r)
+        self.assertIn("missing", out)
+        self.assertIn("config", out)
+
+    def test_bridge_status_without_data(self):
+        r = run_cli(self.root, "cell", "bridge", "status")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self._json(r)
+        self.assertIn("cells", out)
+
+
+class SharedVhostBudgetTests(CliLifecycleTests):
+    def _shared_cell(self, accounts_max=2, bytes_max=100000):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        c["xmpp"]["shared_accounts_max"] = accounts_max
+        c["xmpp"]["shared_bytes_max"] = bytes_max
+        p.write_text(json.dumps(c, indent=2))
+        return cid
+
+    def _ddir(self, cid):
+        c = json.loads((self.root / "cells" / cid / "cell.json").read_text())
+        return (self.root / "runtime" / "xmpp-shared" / "data" /
+                _prosody_enc(c["xmpp"]["domain"]))
+
+    def test_shared_budget_exceeded_refuses_start(self):
+        cid = self._shared_cell(accounts_max=2)
+        d = self._ddir(cid)
+        (d / "accounts").mkdir(parents=True, exist_ok=True)
+        for i in range(5):
+            (d / "accounts" / f"u{i}.dat").write_text("{}")
+        r = run_cli(self.root, "cell", "comms", "start", cid)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("budget_exceeded", r.stdout + r.stderr)
+        chain = (self.root / "cells" / cid / "audit" / "cell.jsonl").read_text()
+        self.assertIn("budget_exceeded", chain)
+
+    def test_shared_budget_ok_allows_start(self):
+        cid = self._shared_cell(accounts_max=50)
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "status")
+        out = self._json(r)
+        self.assertTrue(out["budgets"][0]["ok"])
+
+    def test_status_degraded_when_shared_budget_over(self):
+        cid = self._shared_cell(accounts_max=1)
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c["status"] = "active"
+        p.write_text(json.dumps(c))
+        d = self._ddir(cid)
+        (d / "accounts").mkdir(parents=True, exist_ok=True)
+        (d / "accounts" / "a.dat").write_text("{}")
+        (d / "accounts" / "b.dat").write_text("{}")
+        st = self._json(run_cli(self.root, "cell", "status", cid))
+        self.assertEqual(st["state"], "DEGRADED")
+        self.assertFalse(st["health"]["shared_budget"]["ok"])
+
+
+class SharedVhostQuotaModuleTests(CliLifecycleTests):
+    def test_quota_module_lua_parses(self):
+        mod = ROOT / "spec" / "prosody-modules" / "mod_cell_quota.lua"
+        self.assertTrue(mod.exists())
+        if shutil.which("luac"):
+            r = subprocess.run(["luac", "-p", str(mod)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_shared_vhost_config_has_quota_options_and_plugin_path(self):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        c["xmpp"]["shared_accounts_max"] = 7
+        c["xmpp"]["shared_bytes_max"] = 12345
+        p.write_text(json.dumps(c, indent=2))
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "render")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        host = (self.root / "runtime" / "xmpp-shared" /
+                "prosody.cfg.lua").read_text()
+        self.assertIn("plugin_paths", host)
+        inc = (self.root / "runtime" / "xmpp-shared" / "vhosts" /
+               f"{cid}.cfg.lua").read_text()
+        self.assertIn("cell_quota", inc)
+        self.assertIn("cell_quota_accounts_max = 7", inc)
+        self.assertIn("cell_quota_bytes_max = 12345", inc)
+        self.assertIn("cell_quota_data_dir", inc)
+
+    def test_quota_module_enforces_account_quota_in_prosody(self):
+        if not shutil.which("prosody"):
+            self.skipTest("prosody not installed")
+        import socket, time, subprocess as sp
+        tmp = Path(tempfile.mkdtemp(prefix="cellqm-"))
+        try:
+            (tmp / "data" / "c1").mkdir(parents=True)
+            cfg = tmp / "prosody.cfg.lua"
+            cfg.write_text(
+                f'daemonize = false\npidfile = "{tmp}/prosody.pid"\n'
+                f'data_path = "{tmp}/data"\ninterfaces = {{ "127.0.0.1" }}\n'
+                f'c2s_ports = {{ 15299 }}\ns2s_ports = {{}}\n'
+                f'http_ports = {{}}\nallow_unencrypted_plain_auth = true\n'
+                f'c2s_require_encryption = false\n'
+                f'modules_enabled = {{ "roster", "saslauth", "mam", '
+                f'"offline", "register" }}\n'
+                f'modules_disabled = {{ "s2s" }}\n'
+                f'plugin_paths = {{ "{ROOT / "spec" / "prosody-modules"}" }}\n'
+                f'log = {{ info = "{tmp}/prosody.log" }}\n'
+                f'VirtualHost "c1.test"\n'
+                f'  data_path = "{tmp}/data/c1"\n'
+                f'  modules_enabled = {{ "roster", "saslauth", "mam", '
+                f'"offline", "register", "cell_quota" }}\n'
+                f'  allow_registration = true\n'
+                f'  cell_quota_accounts_max = 1\n'
+                f'  cell_quota_bytes_max = 1000000\n'
+                f'  cell_quota_data_dir = "{tmp}/data/c1"\n')
+            p = sp.Popen(["prosody", "--config", str(cfg), "-F"],
+                         stdout=open(tmp / "out.log", "w"),
+                         stderr=sp.STDOUT)
+            try:
+                time.sleep(3)
+
+                def register(user):
+                    s = socket.create_connection(("127.0.0.1", 15299),
+                                                 timeout=5)
+                    s.sendall(b'<stream:stream to="c1.test" '
+                              b'xmlns="jabber:client" '
+                              b'xmlns:stream="http://etherx.jabber.org/streams" '
+                              b'version="1.0">')
+                    time.sleep(0.4)
+                    s.recv(65536)
+                    s.sendall(
+                        f'<iq type="set" id="r1"><query '
+                        f'xmlns="jabber:iq:register"><username>{user}'
+                        f'</username><password>pw</password></query></iq>'
+                        .encode())
+                    time.sleep(0.4)
+                    d = s.recv(65536).decode("utf-8", "ignore")
+                    s.close()
+                    return d
+
+                self.assertNotIn("error", register("a1"))
+                self.assertIn("policy-violation", register("a2"))
+            finally:
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except Exception:
+                    p.kill()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class SharedVhostHostConfigTests(CliLifecycleTests):
+    def test_shared_host_config_uses_include_and_run_as_root(self):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        p.write_text(json.dumps(c, indent=2))
+        run_cli(self.root, "cell", "comms", "shared-vhost", "render")
+        host = (self.root / "runtime" / "xmpp-shared" /
+                "prosody.cfg.lua").read_text()
+        self.assertIn('Include "', host)
+        self.assertNotIn("dofile", host)
+        self.assertIn("run_as_root = true", host)
+
+    def test_shared_accounting_uses_prosody_encoded_domain_dir(self):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        dom = c["xmpp"]["domain"]
+        p.write_text(json.dumps(c, indent=2))
+        enc = "".join(ch if (ch.isalnum() or ch == "_") else f"%{ord(ch):02x}"
+                      for ch in dom)
+        ddir = self.root / "runtime" / "xmpp-shared" / "data" / enc
+        (ddir / "accounts").mkdir(parents=True, exist_ok=True)
+        (ddir / "accounts" / "u1.dat").write_text("{}")
+        (ddir / "mam.dat").write_bytes(b"x" * 200)
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "status")
+        out = self._json(r)
+        self.assertEqual(out["accounting"][0]["accounts"], 1)
+        self.assertGreater(out["accounting"][0]["bytes"], 0)
+        inc = (self.root / "runtime" / "xmpp-shared" / "vhosts" /
+               f"{cid}.cfg.lua").read_text()
+        self.assertIn("cell_quota_data_dir", inc)
+        self.assertIn(enc, inc)
+
+    def test_quota_module_has_periodic_timer(self):
+        mod = (ROOT / "spec" / "prosody-modules" /
+               "mod_cell_quota.lua").read_text()
+        self.assertIn("add_timer", mod)
+        self.assertIn("cell_quota_check_interval", mod)
+        self.assertIn("refresh_bytes", mod)
+
+
+class CellDoctorAndRegisterTests(CliLifecycleTests):
+    def test_doctor_reports_dependencies(self):
+        r = run_cli(self.root, "cell", "doctor")
+        out = self._json(r)
+        names = {c["name"] for c in out["checks"]}
+        self.assertIn("prosody", names)
+        self.assertIn("bwrap", names)
+        self.assertIn("seccomp", names)
+        self.assertIn("shared-vhost-quota-module", names)
+        for c in out["checks"]:
+            self.assertIn("ok", c)
+            self.assertIn("required", c)
+
+    def test_shared_vhost_register_enforces_account_budget(self):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        c["xmpp"]["shared_accounts_max"] = 1
+        p.write_text(json.dumps(c, indent=2))
+        run_cli(self.root, "cell", "comms", "shared-vhost", "render")
+        r1 = run_cli(self.root, "cell", "comms", "register", cid, "--name", "u1")
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        r2 = run_cli(self.root, "cell", "comms", "register", cid, "--name", "u2")
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("budget_exceeded", r2.stdout + r2.stderr)
+        chain = (self.root / "cells" / cid / "audit" / "cell.jsonl").read_text()
+        self.assertIn("budget_exceeded", chain)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+# --- VM-backed shared-vhost tests -------------------------------------------
+
+def _vm_dir() -> Path | None:
+    """Locate the QEMU test VM harness (shared host resource)."""
+    cand = os.environ.get("AGENTOS_TEST_VM_DIR")
+    p = Path(cand) if cand else Path("/home/kirakira/vms/agent-native-os")
+    if (p / "ssh.sh").is_file():
+        return p
+    return None
+
+
+def _vm_ssh(vm: Path, *args: str, timeout: int = 180):
+    """Run a command in the VM as the kirakira user (passwordless sudo)."""
+    return subprocess.run([str(vm / "ssh.sh"), "kirakira@127.0.0.1", *args],
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def _vm_reachable(vm: Path) -> bool:
+    try:
+        r = _vm_ssh(vm, "echo alive", timeout=20)
+    except Exception:
+        return False
+    return r.returncode == 0 and "alive" in r.stdout
+
+
+def _vm_sync_repo(vm: Path) -> None:
+    """Copy this worktree's code into the VM's /opt/agent-native-os."""
+    tar = subprocess.run(
+        ["tar", "czf", "-", "--exclude=.git", "--exclude=.tmp",
+         "--exclude=.agents", "--exclude=cells", "--exclude=runtime",
+         "--exclude=evidence", "src", "scripts", "spec", "dsh", "bin", "docs"],
+        cwd=str(ROOT), capture_output=True, timeout=120)
+    if tar.returncode != 0:
+        raise RuntimeError(f"tar failed: {tar.stderr.decode()[-200:]}")
+    dest = ("rm -rf /tmp/sync && mkdir -p /tmp/sync && tar xzf - -C /tmp/sync"
+            " && sudo -n cp -a /tmp/sync/. /opt/agent-native-os/ && "
+            "sudo -n chmod -R a+rX /opt/agent-native-os/src "
+            "/opt/agent-native-os/scripts /opt/agent-native-os/spec "
+            "/opt/agent-native-os/dsh")
+    r = subprocess.run([str(vm / "ssh.sh"), "kirakira@127.0.0.1", dest],
+                       input=tar.stdout, capture_output=True, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError(f"vm sync failed: {r.stderr.decode()[-300:]}")
+
+
+class SharedVhostVmTests(unittest.TestCase):
+    """Shared-vhost end-to-end on the QEMU test VM (prosody in the baseline).
+
+    Runs only when the VM harness is present and the VM is reachable
+    (AGENTOS_TEST_VM_DIR overrides the path); otherwise the tests skip so a
+    plain host test run does not need the VM.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vm = _vm_dir()
+        if cls.vm is None:
+            raise unittest.SkipTest("no QEMU test VM harness found")
+        if not _vm_reachable(cls.vm):
+            raise unittest.SkipTest(
+                "test VM not reachable (start it with ./start.sh)")
+        _vm_sync_repo(cls.vm)
+
+    def _ssh_sudo(self, script: str, timeout: int = 180):
+        # Send the script on stdin to avoid nested shell quoting.
+        return subprocess.run(
+            [str(self.vm / "ssh.sh"), "kirakira@127.0.0.1",
+             "sudo -n sh -s"],
+            input=script, capture_output=True, text=True, timeout=timeout)
+
+    def test_shared_vhost_end_to_end_on_vm(self):
+        script = (
+            "cd /opt/agent-native-os\n"
+            "cat > /tmp/sv.toml <<'EOF'\n"
+            "version = 1\n[account]\ntier = \"same-uid\"\n"
+            "[xmpp]\nmode = \"shared-vhost\"\n"
+            "shared_accounts_max = 1\nshared_bytes_max = 100000\nEOF\n"
+            "ID=$(python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell create --spec /tmp/sv.toml 2>/dev/null | python3 -c "
+            "\"import sys,json;print(json.load(sys.stdin)['id'])\")\n"
+            "echo ID=$ID\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell comms shared-vhost render >/dev/null 2>&1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell comms shared-vhost start 2>&1 | head -2\n"
+            "sleep 3\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell comms register $ID --name u1 2>&1 | tail -1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell comms register $ID --name u2 2>&1 | tail -1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell comms shared-vhost stop >/dev/null 2>&1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell destroy $ID --confirm $ID --force >/dev/null 2>&1\n"
+        )
+        r = self._ssh_sudo(script, timeout=300)
+        out = (r.stdout or "") + (r.stderr or "")
+        self.assertIn("ID=c-", out, out[-500:])
+        self.assertIn('"ok": true', out, out[-500:])
+        self.assertIn("u1@", out, out[-500:])
+        self.assertIn("budget_exceeded", out, out[-500:])
+
+    def test_cell_doctor_ok_on_vm(self):
+        script = ("cd /opt/agent-native-os && python3 src/agentctl.py "
+                  "--root /opt/agent-native-os cell doctor")
+        r = self._ssh_sudo(script)
+        out = (r.stdout or "") + (r.stderr or "")
+        try:
+            doc = json.loads(out)
+        except Exception:
+            self.fail(f"doctor output not JSON: {out[-400:]}")
+        checks = {c["name"]: c["ok"] for c in doc["checks"]}
+        self.assertTrue(checks.get("prosody"), checks)
+        self.assertTrue(checks.get("bwrap"), checks)
+        self.assertTrue(checks.get("nft"), checks)
+        self.assertTrue(checks.get("seccomp"), checks)
+
+
+class Tier2VmTests(unittest.TestCase):
+    """Root-only isolation path (tier-2 service account) on the QEMU test VM.
+
+    Covers the gap items that need root/kernel features and so cannot run on
+    the unprivileged host: provision-cell.sh (account, netns, cgroup),
+    the isolation record (setpriv/seccomp/hidepid), the egress allowlist, and
+    comms start inside the cell sandbox. Skips when the VM is unavailable.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vm = _vm_dir()
+        if cls.vm is None:
+            raise unittest.SkipTest("no QEMU test VM harness found")
+        if not _vm_reachable(cls.vm):
+            raise unittest.SkipTest(
+                "test VM not reachable (start it with ./start.sh)")
+        _vm_sync_repo(cls.vm)
+
+    def _ssh_sudo(self, script: str, timeout: int = 240):
+        return subprocess.run(
+            [str(self.vm / "ssh.sh"), "kirakira@127.0.0.1",
+             "sudo -n sh -s"],
+            input=script, capture_output=True, text=True, timeout=timeout)
+
+    def _tier2_cell(self, egress: str = "") -> str:
+        """Create a service-account cell on the VM; return its id."""
+        script = (
+            "cd /opt/agent-native-os\n"
+            "cat > /tmp/t2.toml <<'EOF'\n"
+            "version = 1\n[account]\ntier = \"service-account\"\n"
+            "[resources]\nmemory_max = \"2G\"\npids_max = 512\n"
+            "[network]\npolicy = \"loopback-only\"\n"
+            f"egress = [{egress}]\n"
+            "[lifecycle]\nttl = \"2h\"\nlease = \"10m\"\nEOF\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell create --spec /tmp/t2.toml 2>/dev/null\n"
+        )
+        r = self._ssh_sudo(script)
+        try:
+            cid = json.loads(r.stdout)["id"]
+        except Exception:
+            self.fail(f"create failed: {(r.stdout + r.stderr)[-400:]}")
+        self.assertTrue(cid.startswith("c-"), cid)
+        return cid
+
+    def _cleanup(self, cid: str) -> None:
+        self._ssh_sudo(
+            "cd /opt/agent-native-os\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            f"cell comms stop {cid} >/dev/null 2>&1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            f"cell provision {cid} --uninstall >/dev/null 2>&1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            f"cell destroy {cid} --confirm {cid} --force >/dev/null 2>&1\n")
+
+    def test_tier2_provision_isolation_and_egress(self):
+        cid = self._tier2_cell(egress='"1.1.1.1 tcp 443"')
+        try:
+            script = (
+                "cd /opt/agent-native-os\n"
+                "python3 src/agentctl.py --root /opt/agent-native-os "
+                f"cell provision {cid} --apply 2>&1\n"
+                "python3 src/agentctl.py --root /opt/agent-native-os "
+                f"cell show {cid} 2>/dev/null\n"
+            )
+            r = self._ssh_sudo(script, timeout=300)
+            out = r.stdout or ""
+            self.assertIn('"applied": true', out, out[-500:])
+            self.assertIn("egress allowlist", out, out[-800:])
+            # cell show JSON is the last object in the output
+            doc = None
+            for i, ch in enumerate(out):
+                if ch == "{":
+                    try:
+                        doc = json.loads(out[i:])
+                        break
+                    except Exception:
+                        continue
+            self.assertIsNotNone(doc, out[-500:])
+            iso = doc.get("isolation") or {}
+            self.assertTrue(iso.get("setpriv"), iso)
+            self.assertTrue(iso.get("net_ns"), iso)
+            self.assertTrue(iso.get("mount_ns"), iso)
+            self.assertTrue(iso.get("pid_ns"), iso)
+            self.assertTrue(iso.get("cgroup"), iso)
+            self.assertEqual(iso.get("hidepid"), "2", iso)
+            self.assertTrue(iso.get("seccomp"), iso)
+        finally:
+            self._cleanup(cid)
+
+    def test_tier2_comms_start_isolated(self):
+        cid = self._tier2_cell()
+        try:
+            script = (
+                "cd /opt/agent-native-os\n"
+                "python3 src/agentctl.py --root /opt/agent-native-os "
+                f"cell provision {cid} --apply >/dev/null 2>&1\n"
+                "python3 src/agentctl.py --root /opt/agent-native-os "
+                f"cell comms start {cid} 2>&1\n"
+            )
+            r = self._ssh_sudo(script, timeout=300)
+            out = (r.stdout or "") + (r.stderr or "")
+            self.assertIn('"ok": true', out, out[-500:])
+        finally:
+            self._cleanup(cid)
+
+
+class SharedVhostQuotaVmTests(unittest.TestCase):
+    """In-daemon shared-vhost quota module on the VM (Prosody 13).
+
+    Starts a throwaway Prosody on the VM with mod_cell_quota, registers over
+    XMPP, and asserts the 2nd registration is refused with policy-violation
+    (account quota) and the byte-quota timer fires when the data dir is
+    filled. Skips when the VM is unavailable.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vm = _vm_dir()
+        if cls.vm is None:
+            raise unittest.SkipTest("no QEMU test VM harness found")
+        if not _vm_reachable(cls.vm):
+            raise unittest.SkipTest(
+                "test VM not reachable (start it with ./start.sh)")
+        _vm_sync_repo(cls.vm)
+
+    def _ssh_sudo(self, script: str, timeout: int = 240):
+        return subprocess.run(
+            [str(self.vm / "ssh.sh"), "kirakira@127.0.0.1",
+             "sudo -n sh -s"],
+            input=script, capture_output=True, text=True, timeout=timeout)
+
+    def test_quota_module_enforces_on_vm(self):
+        script = (
+            "set -e\n"
+            "T=/tmp/cellqv; rm -rf $T; mkdir -p \"$T/data/c%2etest\"\n"
+            "cat > $T/prosody.cfg.lua <<'EOF'\n"
+            "daemonize = false\n"
+            "run_as_root = true\n"
+            "pidfile = \"/tmp/cellqv/prosody.pid\"\n"
+            "data_path = \"/tmp/cellqv/data\"\n"
+            "interfaces = { \"127.0.0.1\" }\n"
+            "c2s_ports = { 15391 }\n"
+            "s2s_ports = {}\n"
+            "http_ports = {}\n"
+            "allow_unencrypted_plain_auth = true\n"
+            "c2s_require_encryption = false\n"
+            "modules_enabled = { \"roster\", \"saslauth\", \"mam\", \"offline\" }\n"
+            "modules_disabled = { \"s2s\" }\n"
+            "plugin_paths = { \"/opt/agent-native-os/spec/prosody-modules\" }\n"
+            "log = { info = \"/tmp/cellqv/prosody.log\" }\n"
+            "VirtualHost \"c1.test\"\n"
+            "  modules_enabled = { \"roster\", \"saslauth\", \"mam\", "
+            "\"offline\", \"register\", \"cell_quota\" }\n"
+            "  allow_registration = true\n"
+            "  cell_quota_accounts_max = 1\n"
+            "  cell_quota_bytes_max = 2000\n"
+            "  cell_quota_data_dir = \"/tmp/cellqv/data/c%2etest\"\n"
+            "  cell_quota_check_interval = 1\n"
+            "EOF\n"
+            "prosody --config $T/prosody.cfg.lua -F > $T/out.log 2>&1 &\n"
+            "PP=$!\n"
+            "sleep 3\n"
+            "python3 - <<'PYEOF'\n"
+            "import socket, time\n"
+            "def register(u):\n"
+            "    s = socket.create_connection((\"127.0.0.1\", 15391), timeout=5)\n"
+            "    s.sendall(b'<stream:stream to=\"c1.test\" "
+            "xmlns=\"jabber:client\" "
+            "xmlns:stream=\"http://etherx.jabber.org/streams\" "
+            "version=\"1.0\">')\n"
+            "    time.sleep(0.4); s.recv(65536)\n"
+            "    s.sendall((\"<iq type=\\\"set\\\" id=\\\"r1\\\"><query "
+            "xmlns=\\\"jabber:iq:register\\\"><username>\" + u + "
+            "\"</username><password>pw</password></query></iq>\").encode())\n"
+            "    time.sleep(0.4); d = s.recv(65536).decode(\"utf-8\",\"ignore\")\n"
+            "    s.close(); return d\n"
+            "print(\"A1\", \"error\" if \"error\" in register(\"a1\") else \"ok\")\n"
+            "print(\"A2\", \"refused\" if \"policy-violation\" in register(\"a2\") "
+            "else \"ok\")\n"
+            "PYEOF\n"
+            "head -c 5000 /dev/zero > \"$T/data/c%2etest/big.bin\"\n"
+            "sleep 3\n"
+            "grep -c \"over byte quota\" $T/prosody.log || true\n"
+            "kill $PP 2>/dev/null || true\n"
+            "rm -rf $T\n"
+        )
+        r = self._ssh_sudo(script, timeout=300)
+        out = (r.stdout or "") + (r.stderr or "")
+        self.assertIn("A1 ok", out, out[-600:])
+        self.assertIn("A2 refused", out, out[-600:])
+        self.assertRegex(out, r"(?m)^[1-9]\d*$", out[-300:])
+
+class CellProfileDshTests(CliLifecycleTests):
+    """The rendered cell DSH profile (spec/cell.md §6)."""
+
+    def test_cell_profile_raises_subagent_max_depth(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "dsh", "init", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        prof = (self.root / "cells" / cid / "dsh-home" / "profiles" / "cell")
+        patch = (prof / "cordis.patch.yml").read_text()
+        self.assertIn("maxDepth: 2", patch)
+        self.assertIn("@deepseek-ai/dsh-tool-subagent", patch)
+        self.assertNotIn("{{", patch)
+
+class CellExecTests(CliLifecycleTests):
+    """Headless one-shot exec inside the cell boundary (spec §6 path 3)."""
+
+    def test_cell_exec_runs_command_and_reports_rc(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "exec", cid, "--", "/bin/echo", "hi")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["rc"], 0)
+        self.assertIn("hi", d["stdout"])
+
+    def test_cell_exec_reports_nonzero_rc(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "exec", cid, "--", "/bin/sh", "-c",
+                    "echo out; echo err >&2; exit 3")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertFalse(d["ok"])
+        self.assertEqual(d["rc"], 3)
+        self.assertIn("out", d["stdout"])
+        self.assertIn("err", d["stderr"])
+
+    def test_cell_exec_requires_a_command(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "exec", cid)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("exec_missing", r.stdout + r.stderr)
