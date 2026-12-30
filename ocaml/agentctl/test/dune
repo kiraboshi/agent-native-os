@@ -242,3 +242,8 @@
  (name test_cell_probe)
  (modules test_cell_probe)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_bridge_health)
+ (modules test_bridge_health)
+ (libraries agentctl_core yojson unix))
