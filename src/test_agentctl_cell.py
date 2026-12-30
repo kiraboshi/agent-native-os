@@ -733,7 +733,7 @@ class StillOpenGapTests(CliLifecycleTests):
         cfg2 = self.root / "runtime" / "xmpp-shared" / "prosody.cfg.lua"
         self.assertTrue(cfg2.exists())
         text = cfg2.read_text()
-        self.assertIn("dofile", text)
+        self.assertIn("Include", text)
         self.assertIn(f"{cid}.cfg.lua", text)
 
     def test_audit_rotates_operator_token_via_cli(self):
@@ -754,6 +754,11 @@ class StillOpenGapTests(CliLifecycleTests):
                          "fbt_0123456789abcdef." + "A" * 40)
 
 
+def _prosody_enc(dom: str) -> str:
+    return "".join(ch if (ch.isalnum() or ch == "_") else f"%{ord(ch):02x}"
+                   for ch in dom)
+
+
 class FinalGapTests(CliLifecycleTests):
     def test_shared_vhost_accounting(self):
         cid = self._create()
@@ -761,14 +766,11 @@ class FinalGapTests(CliLifecycleTests):
         cell = json.loads(cellp.read_text())
         cell.setdefault("xmpp", {})["mode"] = "shared-vhost"
         cellp.write_text(json.dumps(cell))
-        d = self.root / "runtime" / "xmpp-shared" / "data" / cid
-        d.mkdir(parents=True, exist_ok=True)
-        import sqlite3
-        con = sqlite3.connect(d / "accounts.db")
-        con.execute("create table users(name text)")
-        con.execute("insert into users values ('a')")
-        con.commit(); con.close()
-        (d / "mam.db").write_bytes(b"x" * 500)
+        d = (self.root / "runtime" / "xmpp-shared" / "data" /
+             _prosody_enc(cell["xmpp"]["domain"]))
+        (d / "accounts").mkdir(parents=True, exist_ok=True)
+        (d / "accounts" / "a.dat").write_text("{}")
+        (d / "mam.dat").write_bytes(b"x" * 500)
         r = run_cli(self.root, "cell", "comms", "shared-vhost", "status")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = self._json(r)
@@ -801,16 +803,17 @@ class SharedVhostBudgetTests(CliLifecycleTests):
         p.write_text(json.dumps(c, indent=2))
         return cid
 
+    def _ddir(self, cid):
+        c = json.loads((self.root / "cells" / cid / "cell.json").read_text())
+        return (self.root / "runtime" / "xmpp-shared" / "data" /
+                _prosody_enc(c["xmpp"]["domain"]))
+
     def test_shared_budget_exceeded_refuses_start(self):
-        import sqlite3
         cid = self._shared_cell(accounts_max=2)
-        d = self.root / "runtime" / "xmpp-shared" / "data" / cid
-        d.mkdir(parents=True, exist_ok=True)
-        con = sqlite3.connect(d / "accounts.db")
-        con.execute("create table users(name text)")
+        d = self._ddir(cid)
+        (d / "accounts").mkdir(parents=True, exist_ok=True)
         for i in range(5):
-            con.execute("insert into users values (?)", (str(i),))
-        con.commit(); con.close()
+            (d / "accounts" / f"u{i}.dat").write_text("{}")
         r = run_cli(self.root, "cell", "comms", "start", cid)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("budget_exceeded", r.stdout + r.stderr)
@@ -824,19 +827,15 @@ class SharedVhostBudgetTests(CliLifecycleTests):
         self.assertTrue(out["budgets"][0]["ok"])
 
     def test_status_degraded_when_shared_budget_over(self):
-        import sqlite3
         cid = self._shared_cell(accounts_max=1)
         p = self.root / "cells" / cid / "cell.json"
         c = json.loads(p.read_text())
         c["status"] = "active"
         p.write_text(json.dumps(c))
-        d = self.root / "runtime" / "xmpp-shared" / "data" / cid
-        d.mkdir(parents=True, exist_ok=True)
-        con = sqlite3.connect(d / "accounts.db")
-        con.execute("create table users(name text)")
-        con.execute("insert into users values ('a')")
-        con.execute("insert into users values ('b')")
-        con.commit(); con.close()
+        d = self._ddir(cid)
+        (d / "accounts").mkdir(parents=True, exist_ok=True)
+        (d / "accounts" / "a.dat").write_text("{}")
+        (d / "accounts" / "b.dat").write_text("{}")
         st = self._json(run_cli(self.root, "cell", "status", cid))
         self.assertEqual(st["state"], "DEGRADED")
         self.assertFalse(st["health"]["shared_budget"]["ok"])
@@ -933,6 +932,50 @@ class SharedVhostQuotaModuleTests(CliLifecycleTests):
                     p.kill()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class SharedVhostHostConfigTests(CliLifecycleTests):
+    def test_shared_host_config_uses_include_and_run_as_root(self):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        p.write_text(json.dumps(c, indent=2))
+        run_cli(self.root, "cell", "comms", "shared-vhost", "render")
+        host = (self.root / "runtime" / "xmpp-shared" /
+                "prosody.cfg.lua").read_text()
+        self.assertIn('Include "', host)
+        self.assertNotIn("dofile", host)
+        self.assertIn("run_as_root = true", host)
+
+    def test_shared_accounting_uses_prosody_encoded_domain_dir(self):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        dom = c["xmpp"]["domain"]
+        p.write_text(json.dumps(c, indent=2))
+        enc = "".join(ch if (ch.isalnum() or ch == "_") else f"%{ord(ch):02x}"
+                      for ch in dom)
+        ddir = self.root / "runtime" / "xmpp-shared" / "data" / enc
+        (ddir / "accounts").mkdir(parents=True, exist_ok=True)
+        (ddir / "accounts" / "u1.dat").write_text("{}")
+        (ddir / "mam.dat").write_bytes(b"x" * 200)
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "status")
+        out = self._json(r)
+        self.assertEqual(out["accounting"][0]["accounts"], 1)
+        self.assertGreater(out["accounting"][0]["bytes"], 0)
+        inc = (self.root / "runtime" / "xmpp-shared" / "vhosts" /
+               f"{cid}.cfg.lua").read_text()
+        self.assertIn("cell_quota_data_dir", inc)
+        self.assertIn(enc, inc)
+
+    def test_quota_module_has_periodic_timer(self):
+        mod = (ROOT / "spec" / "prosody-modules" /
+               "mod_cell_quota.lua").read_text()
+        self.assertIn("add_timer", mod)
+        self.assertIn("cell_quota_check_interval", mod)
+        self.assertIn("refresh_bytes", mod)
 
 
 if __name__ == "__main__":

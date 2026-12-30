@@ -52,10 +52,53 @@ local function count_accounts()
 	return n
 end
 
+-- Continuous byte-quota state: a periodic timer (below) refreshes the data
+-- dir size so a vhost that fills up without sending stanzas is still marked
+-- over-quota and its stanzas rejected; registration always does a fresh check.
+local bytes_state = { bytes = 0, over = false, checked_at = 0 };
+local quota_timer_interval = module:get_option_number(
+	"cell_quota_check_interval", 15);
+
+local function refresh_bytes()
+	if not bytes_max or bytes_max <= 0 then
+		bytes_state.bytes = 0; bytes_state.over = false;
+		bytes_state.checked_at = os.time();
+		return false;
+	end
+	local b = dir_bytes(data_dir);
+	bytes_state.bytes = b;
+	local was_over = bytes_state.over;
+	bytes_state.over = b > bytes_max;
+	bytes_state.checked_at = os.time();
+	if bytes_state.over and not was_over then
+		module:log("warn", "cell quota: %s over byte quota (%d > %d)",
+			host, b, bytes_max);
+	end
+	return bytes_state.over;
+end
+
 local function over_bytes()
 	if not bytes_max or bytes_max <= 0 then return false end
-	return dir_bytes(data_dir) > bytes_max
+	return bytes_state.over;
 end
+
+-- Periodic check: continuous enforcement, independent of client activity.
+local function schedule_quota_check()
+	if quota_timer_interval and quota_timer_interval > 0 then
+		local ok, handle = pcall(function()
+			return module:add_timer(quota_timer_interval, function()
+				refresh_bytes();
+				schedule_quota_check();
+			end);
+		end);
+		if not ok then
+			module:log("debug", "cell quota: timer unavailable: %s",
+				tostring(handle));
+		end
+	end
+end
+refresh_bytes();
+schedule_quota_check();
 
 local err_registry = {
 	account_quota = {
@@ -84,14 +127,14 @@ module:hook("user-registering", function (event)
 			return;
 		end
 	end
-	if over_bytes() then
+	if refresh_bytes() then
 		reject(event, "byte_quota", "byte quota exceeded on " .. host);
 	end
 end, 100);
 
 -- Byte quota on stanzas: reject when the vhost data dir is over budget.
 local function check_stanza(event)
-	if over_bytes() then
+	if refresh_bytes() or over_bytes() then
 		module:log("warn", "cell quota: byte quota exceeded on %s, dropping stanza", host);
 		return true; -- drop
 	end

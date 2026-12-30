@@ -833,6 +833,28 @@ def _msgboard_argv(cell: dict[str, Any]) -> list[str] | None:
     return [mb] if mb else None
 
 
+def _prosody_path_encode(s: str) -> str:
+    """Prosody's datamanager path_encode: every non-word char -> %xx."""
+    out = []
+    for ch in s:
+        if ch.isalnum() or ch == "_":
+            out.append(ch)
+        else:
+            out.append(f"%{ord(ch):02x}")
+    return "".join(out)
+
+
+def _shared_vhost_data_dir(cell: dict[str, Any]) -> Path:
+    """Prosody 13 stores per-host data under <global data_path>/<encoded host>.
+
+    Per-VirtualHost `data_path` is not honoured by Prosody (the storage layer
+    uses the global data_path and appends the encoded VirtualHost domain), so
+    the shared-vhost data dir for a cell is data/<encoded domain>.
+    """
+    dom = (cell.get("xmpp") or {}).get("domain") or ""
+    return _shared_xmpp_dir() / "data" / _prosody_path_encode(dom)
+
+
 def _shared_xmpp_dir() -> Path:
     d = G["RUNTIME_DIR"] / "xmpp-shared"
     d.mkdir(parents=True, exist_ok=True)
@@ -852,7 +874,7 @@ def _render_shared_vhost_cfg(cell: dict[str, Any]) -> Path:
     xmpp = cell.get("xmpp") or {}
     acc_max = int(xmpp.get("shared_accounts_max", 50) or 0)
     bytes_max = int(xmpp.get("shared_bytes_max", 100 * 1024 * 1024) or 0)
-    data_dir = shared / "data" / cell["id"]
+    data_dir = _shared_vhost_data_dir(cell)
     data_dir.mkdir(parents=True, exist_ok=True)
     inc = shared / "vhosts" / f"{cell['id']}.cfg.lua"
     inc.parent.mkdir(parents=True, exist_ok=True)
@@ -898,6 +920,7 @@ def render_shared_prosody_cfg() -> Path:
         "-- Shared-vhost Prosody config (agentctl cell comms shared-vhost).",
         "-- One daemon; one VirtualHost per cell. Generated, never hand-edited.",
         "daemonize = false",
+        "run_as_root = true",  # controller runs as root on tier-2 hosts
         f'plugin_paths = {{ "{_checkout_root() / "spec" / "prosody-modules"}" }}',
         f'pidfile = "{shared / "prosody.pid"}"',
         f'data_path = "{shared / "data"}"',
@@ -913,7 +936,7 @@ def render_shared_prosody_cfg() -> Path:
     ]
     for c in cells:
         inc = _render_shared_vhost_cfg(c)
-        lines.append(f'dofile "{inc}"')
+        lines.append(f'Include "{inc}"')
     cfg = shared / "prosody.cfg.lua"
     cfg.write_text("\n".join(lines) + "\n")
     return cfg
@@ -927,7 +950,7 @@ def _shared_vhost_accounting(cell: dict[str, Any]) -> dict[str, Any]:
     enforce budgets even in the shared-vhost mode (spec §4 degrade).
     """
     shared = _shared_xmpp_dir()
-    ddir = shared / "data" / cell["id"]
+    ddir = _shared_vhost_data_dir(cell)
     out: dict[str, Any] = {"cell": cell["id"], "data_dir": str(ddir),
                            "accounts": 0, "bytes": 0}
     if not ddir.is_dir():
@@ -940,22 +963,11 @@ def _shared_vhost_accounting(cell: dict[str, Any]) -> dict[str, Any]:
         except OSError:
             continue
     out["bytes"] = total
-    for db in ddir.rglob("accounts*"):
-        if db.suffix == ".db" or db.name.endswith(".dat"):
-            try:
-                import sqlite3
-                con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-                try:
-                    n = con.execute(
-                        "SELECT count(*) FROM users").fetchone()[0]
-                    out["accounts"] = int(n)
-                except Exception:
-                    pass
-                finally:
-                    con.close()
-            except Exception:
-                pass
-            break
+    # Prosody 13 stores accounts as <data>/<encoded host>/accounts/<user>.dat
+    acc_dir = ddir / "accounts"
+    if acc_dir.is_dir():
+        out["accounts"] = sum(1 for p in acc_dir.glob("*.dat")
+                              if p.is_file())
     return out
 
 
