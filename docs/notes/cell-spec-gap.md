@@ -186,46 +186,70 @@ Closed since the original analysis:
   rewritten to point `baseURL` at the proxy with the proxy key env.
 - **Global `--json`** flag accepted (cell verbs always emit JSON).
 
-Still open (tracked here):
+Closed in this cycle (verified on the host where unprivileged, and on the
+QEMU test VM as root where kernel privileges are needed):
 
-- **Quota proxy in the cell netns** — DONE: isolated cells run the
-  `llmproxy` cellquota proxy inside the cell sandbox (supervisor service,
-  same loopback-only netns) so the profile's rewritten `baseURL` is
-  reachable; `quota show` probes it from inside the netns.
-- **DSH runtime visibility** — DONE: the DSH runtime tree
+- **Quota proxy in the cell netns** — isolated cells run the `llmproxy`
+  cellquota proxy inside the cell sandbox (supervisor service, same
+  loopback-only netns) so the profile's rewritten `baseURL` is reachable;
+  `quota show` probes it from inside the netns.
+- **DSH runtime visibility** — the DSH runtime tree
   (`~/.local/share/deepseek-harness/runtime`) is ro-bound into the sandbox
   so DSH under the masked home is launchable.
-- **Tier-2 root path** — `provision-cell.sh` now applies the cgroup v2
-  limits from cell.json (memory.max/high 85%, swap.max=0, pids.max, cpu.max;
-  io.max recorded unapplied) and `_session_budget_check` enforces
-  sessions-sum ≤ cell cap (`budget_exceeded`). Still open: the root-created
-  named netns (`ip netns exec`) and placing spawned pids into the cell
-  slice (`cgroup.procs`) — unprivileged runs record cgroup unapplied.
-- **seccomp** — no block on `unshare(CLONE_NEWUSER|CLONE_NEWNET)`, `mount`,
-  `pivot_root`; `/proc` hidepid=2 not remounted.
-- **Parent mirror** — DONE (best-effort, tier-1): every cell-chain append
-  seals `mirror/spool/<seq>.json` and appends to the parent-owned
-  `runtime/cells/mirror/mirror-<id>.jsonl` chain (`mirror_seq, cell_seq,
-  cell_hash, prev_mirror_hash, mirror_hash`); `cell mirror status` verifies
-  it; a broken cell chain sets `audit.broken` and `QUARANTINED`. Still open:
-  unix-datagram transport, `mirror.lag` throttling (`>10k` records / 256 MiB),
-  root-owned append-via-socket for tier-2.
-- **Comms credentials** — DONE: `comms start` auto-provisions `cell-lead`
-  and `cell-controller` via `prosodyctl` (0600 passwords in
-  `agent-xmpp/accounts.json`, `AGENT_XMPP_PASSWORD` injected into the DSH
-  env) and appends to `comms/audit/comms.jsonl`. Still open: token-leak
-  auditor (`comms.token_leak`), msgboard `/v1/join` bearer tokens, clone
-  credential regeneration (done), cell→parent bridge.
-- **Bootstrap ordering** — DONE: fixed-order fail-closed
-  (`quota → comms → profile → engine → quota_proxy → seed → register`), each
-  step audited (`cell.bootstrap_step`), failure records
-  `cell.bootstrap_failed{step}` and stops; success registers `fleet.json`,
-  audits `cell.bootstrap_ok` and starts the TTL clock (`expires_at`). Still
-  open: the 60 s `cell.online` msgboard-post watchdog (seed post is sent;
-  the online check is not enforced).
-- **Egress allowlist** — nftables bridge `agentctl-cells0` / veth.
-- **Health fan-in** — DONE (partial): `cell status` reads cgroup
+- **msgboard in the sandbox** — the host msgboard (venv under the
+  controller home) is staged once to `runtime/cells/msgboard/` and bound
+  read-only into the sandbox; the cell runs it with the /nix/store python.
+  `cell comms start` now brings up Prosody + msgboard inside an isolated
+  cell.
+- **Tier-2 root path** (VM-verified as root): named netns `cell-<id>`
+  (`ip netns exec`), the cell group/uid are created with the planned gid,
+  spawned pids (bwrap → setpriv → supervisor → services) are placed into
+  `agentctl-cells/cell-<id>.slice/cgroup.procs`, controller delegation of
+  memory/pids/cpu/io controllers is set on the parent slices, and the limits
+  apply (memory.max 2G, pids.max 512, cpu.max 400000 100000; io.max recorded
+  unapplied). `cell.json` records `cgroup.applied` and `isolation.cgroup`.
+- **seccomp** — `src/cell_seccomp.py` builds a classic-BPF program passed to
+  `bwrap --seccomp <fd>`: blocks `unshare`, `mount`, `umount2`,
+  `pivot_root`, `setns`, `chroot` (EPERM) and makes `clone3` return ENOSYS
+  (so glibc/posix_spawn falls back to `clone`); verified inside the running
+  cell that `unshare(CLONE_NEWUSER)` is blocked. `isolation.seccomp` is
+  recorded honestly (true when bwrap + the BPF helper are available).
+- **Egress allowlist** (VM-verified as root): veth pair (short names,
+  `vc-<id>`/`vp-<id>`) from the cell netns to bridge `agentctl-cells0`,
+  IPv4 + default route in the cell netns, host masquerade, and a per-cell
+  nftables table **inside the cell netns** with `policy drop` + the
+  allowlisted `ip daddr … proto dport … accept` rules. Verified: 443 to
+  1.1.1.1 connects, 80 times out. `network.egress_state` records
+  `applied`/`degraded-no-egress`.
+- **Parent mirror** (best-effort, tier-1): every cell-chain append seals
+  `mirror/spool/<seq>.json` and appends to the parent-owned
+  `runtime/cells/mirror/mirror-<id>.jsonl` chain; `cell mirror status`
+  verifies it; a broken cell chain sets `audit.broken` and `QUARANTINED`;
+  mirror lag > 1000 records or > 256 MiB triggers `mirror.lag` and throttles
+  snapshots.
+- **Comms credentials** — `comms start` auto-provisions `cell-lead` and
+  `cell-controller` (0600 passwords, `AGENT_XMPP_PASSWORD` in the DSH env)
+  and appends to `comms/audit/comms.jsonl`; token-leak auditor
+  (`cell comms audit` → `comms.token_leak`, operator token reissued).
+- **Bootstrap ordering** — fixed-order fail-closed (`quota → comms →
+  profile → engine → quota_proxy → seed → register`), per-step audit,
+  `fleet.json` registration, TTL clock, and the `cell.online` msgboard-post
+  watchdog (60 s, `--online-timeout`, `--skip-online-wait`).
+- **Health fan-in** — `cell status` / `fleet status` read cgroup
   `memory.pressure` (avg10 > 25) and `memory.events` oom_kill → DEGRADED,
-  mirror spool lag > 1000 → QUARANTINED, `audit.verified:false` →
-  QUARANTINED; `health` block in status output. Still open: `--watch`
-  polling, `fleet status` fan-in of health, cross-cell gateway.
+  mirror lag → QUARANTINED, `audit.verified:false` → QUARANTINED; `--watch`
+  polling with `--interval`.
+
+Still open (tracked here):
+
+- **Root-owned append-via-socket** audit for tier-2 (the mirror chain is
+  controller-owned; a root-owned unix-datagram transport is not implemented).
+- **`/proc` hidepid=2** remount for cells.
+- **msgboard `/v1/join` bearer tokens** for cell agents (cells currently use
+  the operator token file; per-agent tokens are not issued by agentctl).
+- **cell→parent bridge** (XMPP/msgboard relay between a cell and the
+  controller fleet).
+- **Cross-cell gateway** / shared-vhost Prosody degrade (`--xmpp
+  shared-vhost`).
+- **Clone**: operator-token rotation on clone (XMPP passwords are
+  regenerated; msgboard tokens are not yet).
