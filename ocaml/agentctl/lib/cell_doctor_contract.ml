@@ -33,14 +33,17 @@ let gateway_config_check ~url ~url_ok ~state_ok ~state_raw ~source =
   check ~name:"llmproxy-gateway-config" ~ok:(url_ok && state_ok)
     ~detail:(gateway_config_detail ~url ~url_ok ~state_ok ~state_raw ~source) ~required:false
 
+let gateway_health_detail ~url ~code = Printf.sprintf "%s/health HTTP %d" url code
+let gateway_unreachable_detail ~url ~error =
+  Printf.sprintf "%s/health unreachable: %s" url (String.sub error 0 (min 120 (String.length error)))
+
 let gateway_health_check ~url ~code =
   check ~name:"llmproxy-gateway-health" ~ok:(code >= 200 && code < 300)
-    ~detail:(Printf.sprintf "%s/health HTTP %d" url code) ~required:false
+    ~detail:(gateway_health_detail ~url ~code) ~required:false
 
 let gateway_unreachable_check ~url ~error =
-  let err = String.sub error 0 (min 120 (String.length error)) in
   check ~name:"llmproxy-gateway-health" ~ok:false
-    ~detail:(Printf.sprintf "%s/health unreachable: %s" url err) ~required:false
+    ~detail:(gateway_unreachable_detail ~url ~error) ~required:false
 
 let gateway_not_configured_check name detail =
   check ~name ~ok:true ~detail ~required:false
@@ -51,9 +54,6 @@ let gateway_bind_detail ~host ~port ~reachable =
     base ^ " not listening; bridge address " ^ host
     ^ " requires agentctl-cells0 (sudo scripts/provision-cell.sh --apply --cell <id>)"
   else base ^ " not listening"
-let gateway_health_detail ~url ~code = Printf.sprintf "%s/health HTTP %d" url code
-let gateway_unreachable_detail ~url ~error =
-  Printf.sprintf "%s/health unreachable: %s" url (String.sub error 0 (min 120 (String.length error)))
 
 let gateway_bind_check ~host ~port ~reachable =
   check ~name:"gateway-bind" ~ok:reachable
