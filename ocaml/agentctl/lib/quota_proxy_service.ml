@@ -31,9 +31,18 @@ let find_binary () =
              let p = Filename.concat dir "llmproxy" in
              if executable p then Some p else None))
 
+let port_open ~port =
+  try
+    let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    Unix.setsockopt_float fd Unix.SO_RCVTIMEO 0.2;
+    Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
+    Unix.close fd; true
+  with _ -> false
+
 let start ~root ~cell_id ~cell =
   let port = quota_port ~cell in
   if port <= 0 then Quota_proxy_contract.started_response ~started:false ~port ~in_cell_netns:false
+  else if port_open ~port then Quota_proxy_contract.already_running ~port
   else
     match find_binary () with
     | None -> Json_util.error "quota_failed" "llmproxy binary not found"

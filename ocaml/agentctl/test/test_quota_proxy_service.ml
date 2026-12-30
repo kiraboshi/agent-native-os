@@ -16,6 +16,7 @@ let write_fake_llmproxy dir port =
   p
 
 let () =
+  ignore (Quota_proxy_service.port_open ~port:1);
   with_root (fun root ->
       let port =
         let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
