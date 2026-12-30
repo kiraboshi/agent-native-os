@@ -41,6 +41,9 @@ let gateway_unreachable_check ~url ~error =
 
 let gateway_not_configured_check name detail =
   check ~name ~ok:true ~detail ~required:false
+let gateway_health_detail ~url ~code = Printf.sprintf "%s/health HTTP %d" url code
+let gateway_unreachable_detail ~url ~error =
+  Printf.sprintf "%s/health unreachable: %s" url (String.sub error 0 (min 120 (String.length error)))
 
 let gateway_bind_check ~host ~port ~reachable =
   let base = Printf.sprintf "%s:%d" host port in
