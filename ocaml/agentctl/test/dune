@@ -277,3 +277,8 @@
  (name test_approval_lifecycle)
  (modules test_approval_lifecycle)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_session_audit_events)
+ (modules test_session_audit_events)
+ (libraries agentctl_core yojson unix))
