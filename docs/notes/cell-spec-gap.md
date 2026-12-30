@@ -335,13 +335,37 @@ Closed in this cycle:
   `policy-violation`, over-byte registration refused with
   `resource-constraint` (Prosody 13.0.1, `luac -p` clean).
 
+Closed in this cycle:
+
+- **Continuous byte-quota enforcement** — `mod_cell_quota.lua` now runs a
+  periodic timer (`cell_quota_check_interval`, default 15 s) that refreshes
+  the data-dir size into cached state, so a vhost that fills up with no
+  client activity is marked over-quota and its stanzas rejected; registration
+  and stanza hooks still do a fresh check. Verified live: timer logged
+  `over byte quota (5000 > 1000)` with no client activity, on host and VM.
+- **Shared-vhost end-to-end on the VM** — found and fixed three real bugs
+  that prevented the shared daemon from working:
+  1. vhost includes were loaded with `dofile`, where `VirtualHost` is nil —
+     now `Include "<vhost>.cfg.lua"` (Prosody's config-environment include);
+  2. Prosody 13 refuses to run as root unless `run_as_root = true` — added
+     to the shared config (the controller runs as root on tier-2 hosts);
+  3. Prosody stores per-host data under `<data_path>/<encoded domain>`
+     (non-word chars → `%xx`, e.g. `c%2d10807004%2ecells%2elocal`), not
+     `data/<cell-id>` — `_shared_vhost_data_dir()` + `_prosody_path_encode()`
+     now resolve the real dir for both accounting and
+     `cell_quota_data_dir`, and account counting reads `accounts/*.dat`.
+  Verified on the VM: shared Prosody starts and listens on 127.0.0.1:5222
+  with the vhost + quota module loaded, accounting finds the real data dir
+  (1 account, 381 bytes), in-daemon account quota refused the 2nd
+  registration with `policy-violation`, the byte timer fired, and
+  `cell comms start` refused with `budget_exceeded` when over budget.
+
 Still open (tracked here):
 
-- The byte quota's `du -sb` check runs on stanza/registration hooks (not a
-  continuous daemon timer); a client that never registers or sends stanzas
-  after the dir is filled is only caught by the controller's `comms start`
-  refusal + DEGRADED status.
-- The host-level shared Prosody daemon is still operator-provisioned (the VM
-  base snapshot has no Prosody), so end-to-end shared-vhost XMPP with the
-  quota module is not exercised on the VM in automated tests (the unit test
-  runs a throwaway Prosody on the host when `prosody` is installed).
+- The shared daemon's vhost includes do not enable in-band registration
+  (`register`/`allow_registration`), by design: accounts are provisioned by
+  the controller (`prosodyctl register`), so the account quota is exercised
+  in-daemon only when registration is enabled (verified with a temporary
+  include on the VM).
+- The VM base snapshot has no Prosody; the operator installs it. The unit
+  test runs a throwaway Prosody on the host when `prosody` is installed.
