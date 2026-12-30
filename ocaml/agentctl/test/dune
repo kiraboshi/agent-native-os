@@ -987,3 +987,9 @@
  (name test_host_commands_service_account)
  (modules test_host_commands_service_account)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_client_service)
+ (modules test_approval_client_service)
+ (libraries agentctl_core yojson unix str))
