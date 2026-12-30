@@ -905,17 +905,58 @@ let handle_action cfg (req : Http.Request.t)
    SO_REUSEPORT listener bound to the same address. The store, meter and
    ledger writer are shared and thread-safe; each domain gets its own HTTP
    client. *)
+(** Parse an IPv4 dotted-quad into 4 raw bytes (Eio's Ipaddr has no string
+    parser; [Ipaddr.of_raw] wants the raw octets). *)
+let ipv4_of_string (s : string) : Eio.Net.Ipaddr.v4v6 =
+  match String.split_on_char '.' s with
+  | [a; b; c; d] ->
+    (try
+       let n x =
+         let v = int_of_string x in
+         if v < 0 || v > 255 then failwith "out of range" else v
+       in
+       let octets = List.map n [a; b; c; d] in
+       let raw = String.init 4 (fun i -> Char.chr (List.nth octets i)) in
+       Eio.Net.Ipaddr.of_raw raw
+     with _ -> failwith ("llmproxy: invalid --host IPv4 address: " ^ s))
+  | _ -> failwith ("llmproxy: invalid --host IPv4 address: " ^ s)
+
 let run cfg ~env ~host ~port ?(workers = 1) () =
-  ignore host;
+  (* --host accepts a comma-separated list so one gateway can serve both
+     loopback (host DSH) and the cell bridge address (cells). *)
+  let hosts =
+    String.split_on_char ',' host
+    |> List.map String.trim
+    |> List.filter (fun h -> h <> "")
+  in
+  let hosts = if hosts = [] then ["127.0.0.1"] else hosts in
+  let bind_addrs =
+    List.map (fun h ->
+        if h = "127.0.0.1" || h = "localhost" then
+          `Tcp (Eio.Net.Ipaddr.V4.loopback, port)
+        else `Tcp (ipv4_of_string h, port))
+      hosts
+  in
   let workers = max 1 workers in
   let net = Eio.Stdenv.net env in
   let domain_mgr = Eio.Stdenv.domain_mgr env in
   let serve_domain () =
     Eio.Switch.run @@ fun sw ->
-    let socket =
-      Eio.Net.listen ~sw ~reuse_addr:true ~reuse_port:(workers > 1) ~backlog:256 net
-        (`Tcp (Eio.Net.Ipaddr.V4.loopback, port))
+    (* Bind every configured address; an address that cannot be bound (e.g.
+       the cell bridge 10.200.0.1 before it is created) is skipped with a
+       warning as long as at least one listener comes up. *)
+    let sockets =
+      List.filter_map (fun (addr, h) ->
+          try
+            Some (Eio.Net.listen ~sw ~reuse_addr:true ~reuse_port:(workers > 1)
+                    ~backlog:256 net addr)
+          with exn ->
+            Printf.eprintf "llmproxy: cannot listen on %s:%d (%s); skipping\n%!"
+              h port (Printexc.to_string exn);
+            None)
+        (List.combine bind_addrs hosts)
     in
+    if sockets = [] then failwith "llmproxy: no listen address could be bound";
     let client = make_client net in
     let pool = make_pool ~net ~sw in
     let cfg = { cfg with client; pool } in
@@ -924,9 +965,15 @@ let run cfg ~env ~host ~port ?(workers = 1) () =
         ~callback:(fun _conn req body -> handle_action cfg req body)
         ()
     in
-    Cohttp_eio.Server.run ~on_error:(fun e ->
-        if cfg.debug then prerr_endline ("proxy connection error: " ^ Printexc.to_string e))
-      socket server
+    (* run one Cohttp_eio server per listener, all in this domain *)
+    List.iter (fun socket ->
+        Eio.Fiber.fork ~sw (fun () ->
+            Cohttp_eio.Server.run ~on_error:(fun e ->
+                if cfg.debug then prerr_endline ("proxy connection error: " ^ Printexc.to_string e))
+              socket server))
+      sockets;
+    (* keep this domain alive until the switch closes *)
+    Eio.Fiber.await_cancel ()
   in
   if workers = 1 then serve_domain ()
   else begin

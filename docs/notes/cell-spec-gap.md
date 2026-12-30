@@ -389,6 +389,19 @@ Closed in this cycle (DSH integration, spec §6):
   JSON parsing; `cell doctor` checks the binary. Verified on the host: proxy
   starts inside the cell netns and `/health` is ok.
 
+Closed in this cycle (DSH integration, spec §6):
+
+- **Controller-side `session/prompt` client** — `cell dsh session <id>` and
+  `cell dsh prompt <id> --text ... [--session S] [--mode queue|steer]` drive
+  the cell's DSH web API from the controller: the launch token is parsed from
+  the cell's `run/dsh.log` and held in `dsh-token` (0600), exchanged via
+  `GET /connect?token=..&interactions=none` for the signed API cookie, then
+  `POST /api/session/create` (records `dsh.root_session_id`) and
+  `POST /api/session/prompt` with the `{type:'client-request', rpcId, method,
+  payload:{args:{request:...}}}` envelope. Verified live against DSH
+  0.3.0-rc.5 (`session/create` -> session id, `session/prompt` ->
+  `{accepted:true}`); host tests use a fake DSH web server.
+
 Still open (tracked here):
 
 - The in-daemon account quota covers in-band registration (`user-registering`)
@@ -416,3 +429,74 @@ Still open (tracked here):
   VM over SSH and skips when no VM is reachable.
   `scripts/test-shared-vhost-vm.sh` starts the VM if needed, runs all three
   classes, and stops it again (`--keep-running` to leave it up).
+
+Closed in this cycle (VM-verified as root; host unprivileged keeps the
+loopback-only netns):
+
+- **Egress allowlist is now used by the cell process** — when root
+  provisioning applied a cell's `network.egress` allowlist
+  (`egress_state == "applied"`) and the named netns `cell-<id>` exists, the
+  controller no longer wraps the cell in bwrap `--unshare-net`; it enters the
+  named netns (`nsenter --net=/run/netns/cell-<id>`) instead, so the veth to
+  `agentctl-cells0` and the per-cell nftables output allowlist actually apply
+  to the supervisor and every cell service (DSH, quota proxy). Without a
+  provisioned allowlist (tier-1, unprivileged) the cell keeps bwrap's private
+  loopback-only netns. Verified on the VM: the supervisor's netns inode
+  equals `/run/netns/cell-<id>`, `nft list table inet agentctl-cell-<id>`
+  shows `policy drop` + the allowlisted rule, 443 to 1.1.1.1 connects and 80
+  times out. Note: the allowlist has no resolver by default (spec §3), so an
+  LLM upstream must be allowlisted by IP (or add `udp 53` to a resolver).
+
+Closed in this cycle (cells use the shared in-house llmproxy gateway):
+
+- **Shared llmproxy gateway mode for cells** — when the controller has
+  `AGENTCTL_LLMPROXY_URL` (e.g. `http://10.200.0.1:18080`, the cell bridge
+  address) and `AGENTCTL_LLMPROXY_STATE` (the gateway's state dir) set, a
+  cell no longer runs its own per-cell quota proxy: `quota_setup` issues a
+  per-cell key on the shared gateway (`principal cell-<id>`, the cell's
+  `tokens_per_hour`), the cell profile's provider `baseURL` is rewritten to
+  `<gateway>/p/<provider>` with `apiKeyEnv: CELL_QUOTA_KEY` (the key is
+  written to `dsh-home/quota-key.txt` 0600 and injected into the cell DSH
+  env), `quota_proxy_start` is skipped, and the gateway host:port is added
+  to the cell's `network.egress` allowlist.  The rewrite is re-applied after
+  `dsh init` renders the profile (the template carries the direct provider
+  URL, which `dsh init` would otherwise restore).
+  `llmproxy serve --host` now actually binds the given IPv4 address and
+  accepts a comma-separated list (`--host 127.0.0.1,10.200.0.1`), so one
+  gateway serves host DSH on loopback and cells on the `agentctl-cells0`
+  bridge.  Unset -> the spec §7 per-cell proxy as before.
+  VM-verified: a cell with `egress = ["10.200.0.1 tcp 18080"]` reaches the
+  gateway `/health` through its veth, a per-cell key is issued on the shared
+  state, and the rendered profile shows
+  `baseURL: http://10.200.0.1:18080/p/trymorse` + `apiKeyEnv: CELL_QUOTA_KEY`.
+
+Host enablement (shared gateway on this machine):
+
+- llmproxy user unit now runs the branch build with
+  `--host 127.0.0.1,10.200.0.1` (an unbindable address — the bridge before
+  provisioning — is skipped with a warning, so loopback keeps serving).
+- Controller gateway config: `~/.config/agent-native-os/llmproxy-gateway.json`
+  `{"url": "http://10.200.0.1:18080", "state": "<gateway state dir>"}`
+  (env `AGENTCTL_LLMPROXY_URL`/`AGENTCTL_LLMPROXY_STATE` still win; tests
+  isolate via `AGENTCTL_LLMPROXY_CONFIG=/nonexistent`).
+- A tier-2 cell `c-3d4d98b2` with `egress = ["10.200.0.1 tcp 18080"]` is
+  created; the remaining root step is
+  `sudo scripts/provision-cell.sh --apply --cell c-3d4d98b2` (creates the
+  bridge, netns, veth, nft allowlist), then
+  `systemctl --user restart llmproxy.service` (bind 10.200.0.1) and
+  `cell start c-3d4d98b2`.
+
+Host enablement finished (cell c-3d4d98b2 uses the shared llmproxy):
+
+- Gateway binds `127.0.0.1,10.200.0.1:18080` (unit updated to the branch build);
+  the cell netns reaches `/health` and LLM calls are ledgered under
+  `principal: cell-c-3d4d98b2` (provider trymorse, status 200).
+- Tier-2 cell under a non-root controller: provisioning grants the controller
+  ownership of the cell tree (owner:cell 0770) plus a per-cell sudoers rule
+  `nsenter --net=/run/netns/cell-<id> -- *`; the controller uses `sudo -n
+  nsenter` for the sandbox, and `_cell_chown` (same rule) fixes ownership of
+  controller-created dirs (run/, probes/, board-data, dsh-home).
+- Fixes found along the way: uid allocator skips uids already used on the
+  host (broker `agentos-<uid>` sessions share 20000-29999); bwrap ancestor
+  dirs get `--perms 0755`; seccomp fd re-opened through sudo; stale prosody
+  pidfile removed before start; probe dirs made writable for the cell uid.

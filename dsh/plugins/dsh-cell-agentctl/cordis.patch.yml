@@ -1,0 +1,6 @@
+# Add the agentctl-cell capability to a DSH profile: a `cell` tool and the
+# agentctl-cell skill.  It does not replace any base row.
+- insert:
+    - id: tool-cell
+      name: '@local/dsh-cell-agentctl'
+      config: {}

@@ -17,6 +17,7 @@ set -euo pipefail
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 CELL_ID=""
 ACTION=""
+CONTROLLER_USER="${SUDO_USER:-}"
 SHELL_BIN=/usr/sbin/nologin
 CGROOT=/sys/fs/cgroup/agentctl-cells
 
@@ -26,6 +27,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --check|--apply|--uninstall) ACTION=${1#--}; shift ;;
     --cell) CELL_ID=${2:?missing value for --cell}; shift 2 ;;
+    --controller-user) CONTROLLER_USER=${2:?missing value for --controller-user}; shift 2 ;;
     --help|-h) usage ;;
     *) echo "provision-cell: unknown argument: $1" >&2; usage ;;
   esac
@@ -96,19 +98,39 @@ apply_account() {
 
 apply_ownership() {
   [ -d "$CELL_DIR" ] || { echo "provision-cell: no state root $CELL_DIR" >&2; exit 1; }
-  chown root:"$ACCOUNT" "$CELL_DIR"
+  # When a non-root controller user is given, it owns the cell tree (mode
+  # 0770) and the cell account is the group: both the controller and the
+  # cell processes can operate it without the controller needing root.
+  local owner="$ACCOUNT"
+  local grp="$ACCOUNT"
+  local dirmode=0700
+  local filemode=0600
+  if [ -n "$CONTROLLER_USER" ] && id "$CONTROLLER_USER" >/dev/null 2>&1; then
+    owner="$CONTROLLER_USER"
+    dirmode=0770
+    filemode=0660
+  fi
+  chown "$owner:$grp" "$CELL_DIR"
   chmod 0750 "$CELL_DIR"
-  # cell-writable subtrees (0700, cell UID)
   local sub
   for sub in runtime dsh-home workspace agent-xmpp comms budget mirror; do
     [ -d "$CELL_DIR/$sub" ] || continue
-    chown -R "$ACCOUNT:$ACCOUNT" "$CELL_DIR/$sub"
-    chmod 0700 "$CELL_DIR/$sub"
+    chown -R "$owner:$grp" "$CELL_DIR/$sub"
+    chmod -R "u=rwX,g=rwX,o=" "$CELL_DIR/$sub" 2>/dev/null || true
   done
   chmod 0750 "$CELL_DIR/evidence" 2>/dev/null || true
-  chown root:"$ACCOUNT" "$CELL_JSON" 2>/dev/null || true
-  chmod 0640 "$CELL_JSON" 2>/dev/null || true
-  echo "OK       ownership $CELL_DIR (root:$ACCOUNT 0750; subtrees 0700)"
+  # run/ is written by both the controller and the cell supervisor (pid
+  # files, control channel): group-writable for the cell account.
+  mkdir -p "$CELL_DIR/run"
+  chown -R "$owner:$grp" "$CELL_DIR/run" 2>/dev/null || true
+  chmod -R "u=rwX,g=rwX,o=" "$CELL_DIR/run" 2>/dev/null || true
+  chown "$owner:$grp" "$CELL_JSON" 2>/dev/null || true
+  chmod "$filemode" "$CELL_JSON" 2>/dev/null || true
+  if [ -n "$CONTROLLER_USER" ] && id "$CONTROLLER_USER" >/dev/null 2>&1; then
+    echo "OK       ownership $CELL_DIR ($owner:$grp 0750; subtrees $owner:$grp g+rwX)"
+  else
+    echo "OK       ownership $CELL_DIR (root:$ACCOUNT 0750; subtrees 0700)"
+  fi
 }
 
 apply_netns() {
@@ -190,6 +212,7 @@ import json, os, sys
 p, applied, missing = sys.argv[1], sys.argv[2].split(), sys.argv[3].split()
 try:
     c = json.load(open(p))
+    st = os.stat(p)
 except Exception:
     sys.exit(0)
 c.setdefault("cgroup", {}).setdefault("applied", {})
@@ -199,6 +222,8 @@ tmp = p + ".tmp"
 with open(tmp, "w") as f:
     json.dump(c, f, indent=2, sort_keys=True)
 os.replace(tmp, p)
+os.chown(p, st.st_uid, st.st_gid)
+os.chmod(p, st.st_mode & 0o7777)
 PY
 }
 
@@ -297,6 +322,7 @@ import json, os, sys
 p, state = sys.argv[1], sys.argv[2]
 try:
     c = json.load(open(p))
+    st = os.stat(p)
 except Exception:
     sys.exit(0)
 c.setdefault("network", {})["egress_state"] = state
@@ -304,7 +330,28 @@ tmp = p + ".tmp"
 with open(tmp, "w") as f:
     json.dump(c, f, indent=2, sort_keys=True)
 os.replace(tmp, p)
+os.chown(p, st.st_uid, st.st_gid)
+os.chmod(p, st.st_mode & 0o7777)
 PYE
+}
+
+apply_sudoers() {
+  # Non-root controller: allow exactly nsenter into this cell's named netns
+  # (the cell sandbox runs bwrap + setpriv as root inside it).
+  local user="${CONTROLLER_USER:-}"
+  [ -n "$user" ] && id "$user" >/dev/null 2>&1 || return 0
+  local nsenter
+  nsenter=$(command -v nsenter || echo /usr/bin/nsenter)
+  local f="/etc/sudoers.d/agentctl-cell-${CELL_ID}"
+  cat > "$f" <<EOF
+# agentctl cell ${CELL_ID}: controller may enter the cell netns
+${user} ALL=(root) NOPASSWD: ${nsenter} --net=/run/netns/${NETNS} -- *
+EOF
+  chmod 0440 "$f"
+  if command -v visudo >/dev/null 2>&1; then
+    visudo -cf "$f" >/dev/null 2>&1 || { rm -f "$f"; echo "DRIFT sudoers rule invalid, removed"; return 0; }
+  fi
+  echo "OK       sudoers rule $f (${user} nsenter ${NETNS})"
 }
 
 check_all() {
@@ -361,6 +408,7 @@ case "$ACTION" in
     apply_netns
     apply_cgroup
     apply_egress
+    apply_sudoers
     echo "APPLIED cell $CELL_ID ($ACCOUNT)"
     ;;
   check)
@@ -368,6 +416,7 @@ case "$ACTION" in
     echo "OK       cell $CELL_ID provisioned"
     ;;
   uninstall)
+    rm -f "/etc/sudoers.d/agentctl-cell-${CELL_ID}" 2>/dev/null || true
     ip netns exec "$NETNS" nft delete table inet "agentctl-cell-$CELL_ID" 2>/dev/null || true
     _short="${CELL_ID#c-}"; _short="${_short:0:8}"
     ip link del "vc-$_short" 2>/dev/null || true

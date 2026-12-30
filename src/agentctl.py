@@ -3446,7 +3446,7 @@ def main(argv: list[str] | None = None) -> int:
                             "exec"])
     p.add_argument("cell_sub", nargs="?",
                    help="sub-action for comms (start|stop|status|register|"
-                        "snapshot), dsh (init|start|stop), audit (verify), "
+                        "snapshot), dsh (init|start|stop|prompt|session), audit (verify), "
                         "mirror (status), quota (show|reset), evidence "
                         "(collect)")
     p.add_argument("--name", help="comms register: account name")
@@ -3489,6 +3489,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="cell bridge listen: return after one envelope")
     p.add_argument("--timeout", type=float, default=None,
                    help="cell bridge listen: stop after N seconds")
+    p.add_argument("--text", help="cell dsh prompt: prompt text to send")
+    p.add_argument("--session", help="cell dsh prompt: DSH session id "
+                   "(default: the cell root session, created if missing)")
+    p.add_argument("--mode", choices=["queue", "steer"], default="queue",
+                   help="cell dsh prompt: queue or steer the running turn")
     p.add_argument("--watch", action="store_true",
                    help="status/fleet: poll and re-emit status")
     p.add_argument("--interval", type=float, default=2.0,

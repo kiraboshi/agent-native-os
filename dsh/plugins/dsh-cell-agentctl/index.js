@@ -1,0 +1,211 @@
+/**
+ * agentctl cells in DSH: a `cell` tool plus the agentctl-cell skill.
+ *
+ * The tool calls the controller's Python cell API directly
+ * (`agentctl_cell.cell_api`) through one long-lived JSON-lines worker
+ * (`src/agentctl_cell_api.py`) — no `agentctl` CLI subprocess per call.  The
+ * controller state root is shared with the operator, so there is one state
+ * root and one audit chain.
+ *
+ * Actions are a thin wrapper: list/status/show/dsh prompt/exec are the
+ * everyday ones; create/destroy/start/stop are lifecycle verbs, and destroy
+ * requires `confirm` equal to the cell id.
+ */
+import { spawn } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+// Harness packages resolve through DSH's linked-bundle peer lookup; outside
+// DSH (plain `node --test`) fall back to same-shaped local stubs.
+let defineTool, z
+try {
+  ({ defineTool } = await import('@deepseek-ai/dsh-tools'))
+} catch {
+  defineTool = (t) => t
+}
+try {
+  z = (await import('@deepseek-ai/schemastery')).default
+} catch {
+  z = { object: (d) => ({ type: 'object', dict: d }),
+        string: () => ({ type: 'string', description() { return this } }) }
+}
+
+export const name = 'tool-cell'
+export const inject = ['tools']
+
+const SKILL = `# agentctl cells
+
+Manage isolated agent systems ("cells") through the controller API. Every
+call returns JSON; read the JSON, do not parse prose.
+
+## Everyday commands
+
+- action "list" — the cells on this controller (id, tier, status, ports).
+- action "status" with cell_id — health: prosody/msgboard/dsh probes, isolation, budget.
+- action "show" with cell_id — the full cell record (spec, ports, dsh, quota, isolation).
+- action "prompt" with cell_id and text — send a prompt to the cell's DSH root session
+  (the acknowledged parent→cell control path; creates the session if missing).
+- action "exec" with cell_id and command (argv array) — run one command inside the
+  cell's isolation boundary (diagnostics; fresh netns per call).
+- action "dsh_session" with cell_id — create/reuse the cell's root DSH session.
+
+## Lifecycle (state-changing)
+
+- action "create" — allocate a cell (optional spec path).
+- action "start" / "stop" with cell_id — comms + quota proxy + DSH up/down.
+- action "destroy" with cell_id and confirm=cell_id — remove a cell.
+- action "provision" with cell_id (provision_action check|apply|uninstall).
+- action "bootstrap" with cell_id — comms → dsh → seed → fleet.
+
+## Rules
+
+- A cell is a security boundary: never widen isolation to get work done; ask the operator.
+- \`destroy\` is destructive: pass \`confirm\` equal to the cell id.
+- Do not treat \`ok: false\` as success; the error code says what to fix.
+`
+
+/** One JSON-lines worker process for the cell API. */
+class ApiWorker {
+  constructor({ python, script, root }) {
+    this.python = python || 'python3'
+    this.script = script
+    this.root = root
+    this.proc = null
+    this.seq = 0
+    this.pending = new Map()
+    this.buf = ''
+  }
+
+  ensure() {
+    if (this.proc) return this.proc
+    const p = spawn(this.python, [this.script], { stdio: ['pipe', 'pipe', 'pipe'] })
+    p.stdout.setEncoding('utf8')
+    p.stdout.on('data', (chunk) => {
+      this.buf += chunk
+      let idx
+      while ((idx = this.buf.indexOf('\n')) >= 0) {
+        const line = this.buf.slice(0, idx); this.buf = this.buf.slice(idx + 1)
+        if (!line.trim()) continue
+        let msg
+        try { msg = JSON.parse(line) } catch { continue }
+        const waiter = this.pending.get(msg.id)
+        if (waiter) { this.pending.delete(msg.id); waiter.resolve(msg.out) }
+      }
+    })
+    p.on('exit', () => {
+      this.proc = null
+      for (const [, w] of this.pending) w.resolve({ ok: false, error: { code: 'api_worker_exit', message: 'cell API worker exited' } })
+      this.pending.clear()
+    })
+    p.on('error', (e) => {
+      this.proc = null
+      for (const [, w] of this.pending) w.resolve({ ok: false, error: { code: 'api_worker_error', message: String(e.message || e) } })
+      this.pending.clear()
+    })
+    this.proc = p
+    return p
+  }
+
+  dispose() {
+    if (this.proc) { try { this.proc.kill() } catch {} this.proc = null }
+  }
+
+  call(action, params, timeoutMs = 120000) {
+    return new Promise((resolve) => {
+      const p = this.ensure()
+      const id = ++this.seq
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        resolve({ ok: false, error: { code: 'api_timeout', message: `cell action ${action} timed out` } })
+      }, timeoutMs)
+      this.pending.set(id, { resolve: (out) => { clearTimeout(timer); resolve(out) } })
+      p.stdin.write(JSON.stringify({ id, action, params, root: this.root }) + '\n')
+    })
+  }
+}
+
+export function apply(ctx, config = {}) {
+  const root = config.root
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  // Default: the API worker shipped with this repo checkout (../../src/...).
+  const script = config.apiScript
+    || (process.env.AGENTCTL_REPO
+        ? path.resolve(process.env.AGENTCTL_REPO, 'src/agentctl_cell_api.py')
+        : path.resolve(here, '../../../src/agentctl_cell_api.py'))
+  const worker = new ApiWorker({ python: config.python, script, root })
+  if (ctx && typeof ctx.effect === 'function') {
+    ctx.effect(() => () => worker.dispose(), 'cell-api-worker')
+  }
+  const run = async (action, params, { timeoutMs = 120000 } = {}) =>
+    worker.call(action, params, timeoutMs)
+
+  ctx.tools.register(defineTool({
+    name: 'cell',
+    description: 'Work with agentctl cells: list/status/show, send a prompt to a cell\'s DSH root session, run a one-shot command in a cell, and lifecycle verbs (create/start/stop/destroy/provision/bootstrap). Returns the controller JSON.',
+    parameters: {
+      action: {
+        type: 'string', required: true,
+        description: 'What to do: list, status, show, prompt, dsh_session, exec, create, start, stop, destroy, provision, bootstrap, quota_show, doctor.',
+      },
+      cell_id: { type: 'string', description: 'Cell id, e.g. c-1a2b3c4d.' },
+      text: { type: 'string', description: 'prompt: the prompt text to send.' },
+      session: { type: 'string', description: 'prompt: a DSH session id (default: the cell root session).' },
+      mode: { type: 'string', enum: ['queue', 'steer'], description: 'prompt: queue or steer.' },
+      command: { type: 'array', items: { type: 'string' }, description: 'exec: argv to run inside the cell.' },
+      confirm: { type: 'string', description: 'destroy: echo the cell id to confirm.' },
+      spec: { type: 'string', description: 'create: path to a cell.toml spec.' },
+      provision_action: { type: 'string', enum: ['check', 'apply', 'uninstall'], description: 'provision: default check.' },
+      timeout: { type: 'number', description: 'exec: seconds (default 120).' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: value }],
+    },
+    async execute(args) {
+      const id = args.cell_id
+      const params = {
+        cell_id: id, text: args.text, session: args.session, mode: args.mode,
+        command: args.command, confirm: args.confirm, spec: args.spec,
+      }
+      const action = args.action
+      const needId = () => {
+        if (!id) throw new Error(`cell action "${action}" needs cell_id`)
+        return id
+      }
+      if (action === 'provision') {
+        const a = args.provision_action || 'check'
+        params.apply = a === 'apply'
+        params.check = a === 'check'
+        params.uninstall = a === 'uninstall'
+      }
+      if (action === 'prompt' && !args.text) throw new Error('cell prompt needs text')
+      if (action === 'exec' && (!args.command || args.command.length === 0)) throw new Error('cell exec needs command')
+      if (action === 'destroy') {
+        const cid = needId()
+        if (args.confirm !== cid) throw new Error(`destroy needs confirm equal to ${cid}`)
+        params.confirm = cid
+      }
+      if (['status', 'show', 'start', 'stop', 'destroy', 'provision',
+           'bootstrap', 'quota_show', 'dsh_session', 'prompt', 'exec'].includes(action)) needId()
+      const timeoutMs = action === 'exec'
+        ? (args.timeout || 120) * 1000 + 5000 : 120000
+      const out = await run(action, params, { timeoutMs })
+      return JSON.stringify(out)
+    },
+  }))
+
+  ctx.inject(['skills'], (sctx) => {
+    sctx.skills.register({
+      name: 'agentctl-cell',
+      description: 'Work with agentctl cells from DSH: list/status/show, prompt a cell\'s DSH root session, one-shot exec, and lifecycle verbs.',
+      source: 'runtime',
+      provider: 'dsh-cell-agentctl',
+      content: SKILL,
+    })
+  })
+}
+
+export const Config = z.object({
+  python: z.string().description('Python interpreter for the cell API worker (default: python3).'),
+  apiScript: z.string().description('Path to agentctl_cell_api.py (default: this repo checkout).'),
+  root: z.string().description('Controller state root.'),
+})

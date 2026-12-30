@@ -36,9 +36,23 @@ def load_agentctl():
     return mod
 
 
+def _hermetic_env() -> dict:
+    """Subprocess env isolated from a host gateway config file.
+
+    The controller reads ~/.config/agent-native-os/llmproxy-gateway.json;
+    tests must not pick up the host's shared-gateway setting.
+    """
+    env = dict(os.environ)
+    env.pop("AGENTCTL_LLMPROXY_URL", None)
+    env.pop("AGENTCTL_LLMPROXY_STATE", None)
+    env["AGENTCTL_LLMPROXY_CONFIG"] = "/nonexistent/agentctl-test-gateway.json"
+    return env
+
+
 def run_cli(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(AGENTCTL), "--root", str(root),
-                           *args], capture_output=True, text=True, timeout=120)
+                           *args], capture_output=True, text=True, timeout=120,
+                          env=_hermetic_env())
 
 
 class IsolationArgvTests(unittest.TestCase):
@@ -95,6 +109,41 @@ class IsolationArgvTests(unittest.TestCase):
         sep = wrapped2.index("--")
         self.assertIn("setpriv", wrapped2[sep:])
 
+    def test_egress_netns_joins_provisioned_netns(self):
+        # A cell whose allowlist was applied by root provisioning joins the
+        # named netns cell-<id> instead of bwrap's private --unshare-net.
+        ns = self.tmp / "netns"
+        ns.mkdir(exist_ok=True)
+        cell = {**self.cell_obj, "network": {
+            "policy": "loopback-only",
+            "egress": ["1.1.1.1 tcp 443"],
+            "egress_state": "applied"}}
+        real = self.cell._cell_netns_path
+        self.cell._cell_netns_path = lambda c: ns / ("cell-" + c["id"])
+        try:
+            (ns / "cell-c-00000001").write_text("")
+            self.assertTrue(self.cell._egress_netns_ready(cell))
+            a = self.cell._bwrap_isolation_args(cell)
+            self.assertNotIn("--unshare-net", a)
+            wrapped = self.cell._wrap_cell_argv(cell, ["prosody"])
+            # non-root controller enters the root-owned netns via sudo -n
+            names = [Path(x).name for x in wrapped[:4]]
+            self.assertIn("nsenter", names)
+            self.assertIn(f"--net={ns}/cell-c-00000001", wrapped)
+            # not ready: no entries, not applied, or no netns file
+            for bad in ({**cell, "network": {"policy": "loopback-only"}},
+                        {**cell, "network": {**cell["network"],
+                                             "egress_state": "degraded-no-egress"}},
+                        {**cell, "network": {**cell["network"],
+                                             "egress_state": None}}):
+                self.assertFalse(self.cell._egress_netns_ready(bad))
+            (ns / "cell-c-00000001").unlink()
+            self.assertFalse(self.cell._egress_netns_ready(cell))
+            self.assertIn("--unshare-net",
+                          self.cell._bwrap_isolation_args(cell))
+        finally:
+            self.cell._cell_netns_path = real
+
     def test_policy_none_disables_isolation(self):
         c = {**self.cell_obj, "network": {"policy": "none"}}
         self.assertEqual(self.cell._wrap_cell_argv(c, ["x"]), ["x"])
@@ -134,6 +183,35 @@ class IsolationArgvTests(unittest.TestCase):
 
     def cell_netns_check(self, proc):
         return self.cell._netns_is_loopback_only(proc)
+
+
+class UidAllocationTests(unittest.TestCase):
+    def setUp(self):
+        self.ac = load_agentctl()
+        self.cell = load_cell()
+        self.tmp = Path(tempfile.mkdtemp(prefix="uidtest-"))
+        self.ac.configure_host(root_arg=str(self.tmp), host_id=None)
+        self.cell.G = {**self.ac.__dict__, "_CHECKOUT": ROOT}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_plan_skips_used_uids(self):
+        # a uid claimed by another cell must not be re-planned
+        p = self.cell._plan_for_index(1, {20001})
+        self.assertNotEqual(p["uid"], 20001)
+        self.assertGreaterEqual(p["uid"], 20000)
+        self.assertLessEqual(p["uid"], 29999)
+
+    def test_uid_free_checks_system(self):
+        # agentos-<uid> session accounts share the 20000 range; the
+        # allocator must skip a uid that exists on the system.
+        import pwd
+        try:
+            existing = pwd.getpwuid(20000).pw_uid
+        except KeyError:
+            self.skipTest("no 20000 account on this host")
+        self.assertFalse(self.cell._cell_uid_free(existing, set()))
 
 
 class ChainTests(unittest.TestCase):
@@ -234,7 +312,6 @@ class CliLifecycleTests(unittest.TestCase):
         b = self._json(run_cli(self.root, "cell", "show", c2))
         self.assertNotEqual(a["index"], b["index"])
         self.assertNotEqual(a["port_base"], b["port_base"])
-        self.assertEqual if False else None
         self.assertTrue(19300 <= a["port_base"] < 29300)
         self.assertEqual(a["ports"]["quota"], a["port_base"] + 31)
 
@@ -350,6 +427,9 @@ class IsolatedCommsTests(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
 
     def test_comms_start_status_stop_isolated(self):
+        lp = load_cell()._llmproxy_bin()
+        if not (lp and Path(lp[0]).exists()):
+            self.skipTest("llmproxy binary not built (nix build .#llmproxy)")
         r = run_cli(self.root, "cell", "create")
         self.assertEqual(r.returncode, 0, r.stderr)
         cid = json.loads(r.stdout)["id"]
@@ -1335,7 +1415,11 @@ class CellProfileDshTests(CliLifecycleTests):
         patch = (prof / "cordis.patch.yml").read_text()
         self.assertIn("maxDepth: 2", patch)
         self.assertIn("@deepseek-ai/dsh-tool-subagent", patch)
-        self.assertNotIn("{{", patch)
+        # No unrendered placeholders in the effective config (comments may
+        # mention a package.json-only placeholder such as {{KNOWLEDGE_LINK}}).
+        body = "\n".join(l for l in patch.splitlines()
+                         if not l.lstrip().startswith("#"))
+        self.assertNotIn("{{", body)
 
 class CellExecTests(CliLifecycleTests):
     """Headless one-shot exec inside the cell boundary (spec §6 path 3)."""
@@ -1365,3 +1449,282 @@ class CellExecTests(CliLifecycleTests):
         r = run_cli(self.root, "cell", "exec", cid)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("exec_missing", r.stdout + r.stderr)
+
+
+class DshControlClientTests(CliLifecycleTests):
+    """Controller-side DSH web API client (spec §6 parent->cell control).
+
+    Uses a fake DSH web server on loopback implementing the verified wire
+    protocol: GET /connect?token=..&interactions=none -> 302 + Set-Cookie,
+    POST /api/session/create and /api/session/prompt with the
+    {type:'client-request', rpcId, method, payload:{args}} envelope.
+    """
+
+    def setUp(self):
+        super().setUp()
+        import http.server
+        import threading
+        self.seen = []
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                outer.seen.append(("GET", self.path, dict(self.headers)))
+                if self.path.startswith("/connect"):
+                    if "token=" not in self.path:
+                        self.send_response(401)
+                        self.end_headers()
+                        return
+                    self.send_response(302)
+                    self.send_header("Set-Cookie",
+                                     "dsh-auth-test=v2.fake; Path=/")
+                    self.send_header("Location", "./api/remote.mux")
+                    self.end_headers()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                outer.seen.append(("POST", self.path, body,
+                                   self.headers.get("Cookie")))
+                cookie = self.headers.get("Cookie") or ""
+                if "dsh-auth-test" not in cookie:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                env = {"type": "server-response", "rpcId": body.get("rpcId"),
+                       "result": {"ok": True, "value": {}}}
+                if self.path == "/api/session/create":
+                    env["result"]["value"] = {"sessionId": "session-fake-1",
+                                              "agentPreset": "standard"}
+                elif self.path == "/api/session/prompt":
+                    env["result"]["value"] = {"accepted": True}
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(env).encode())
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        super().tearDown()
+
+    def _cell(self, policy="none"):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c["network"]["policy"] = policy
+        c["ports"]["dsh_web"] = self.port
+        c.setdefault("dsh", {})["web_port"] = self.port
+        p.write_text(json.dumps(c, indent=2))
+        run = self.root / "cells" / cid / "run"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "dsh.log").write_text(
+            f"dsh web: http://127.0.0.1:{self.port}/?token=faketoken123\n")
+        return cid
+
+    def test_connect_exchanges_token_for_cookie(self):
+        cid = self._cell()
+        r = run_cli(self.root, "cell", "dsh", "session", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertEqual(d["session_id"], "session-fake-1")
+        # the token was persisted 0600 controller-side, not in the profile
+        tok = self.root / "cells" / cid / "dsh-token"
+        self.assertEqual(tok.read_text(), "faketoken123")
+        self.assertEqual(tok.stat().st_mode & 0o777, 0o600)
+        gets = [s for s in self.seen if s[0] == "GET"]
+        self.assertTrue(any("/connect?token=faketoken123" in s[1] for s in gets))
+
+    def test_prompt_creates_session_then_sends_prompt(self):
+        cid = self._cell()
+        r = run_cli(self.root, "cell", "dsh", "prompt", cid, "--text", "hi")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertTrue(d["accepted"])
+        self.assertEqual(d["session_id"], "session-fake-1")
+        posts = [s for s in self.seen if s[0] == "POST"]
+        paths = [s[1] for s in posts]
+        self.assertIn("/api/session/create", paths)
+        self.assertIn("/api/session/prompt", paths)
+        prompt = [s for s in posts if s[1] == "/api/session/prompt"][0]
+        body = prompt[2]
+        self.assertEqual(body["type"], "client-request")
+        self.assertEqual(body["method"], "session/prompt")
+        req = body["payload"]["args"]["request"]
+        self.assertEqual(req["sessionId"], "session-fake-1")
+        self.assertEqual(req["content"][0]["text"], "hi")
+        self.assertEqual(req["mode"], "queue")
+
+    def test_prompt_reuses_recorded_root_session(self):
+        cid = self._cell()
+        self.assertEqual(run_cli(self.root, "cell", "dsh", "session",
+                                 cid).returncode, 0)
+        n_before = sum(1 for s in self.seen if s[0] == "POST")
+        r = run_cli(self.root, "cell", "dsh", "prompt", cid, "--text", "again")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        posts = [s for s in self.seen if s[0] == "POST"][n_before:]
+        self.assertEqual([s[1] for s in posts], ["/api/session/prompt"])
+
+    def test_prompt_requires_text(self):
+        cid = self._cell()
+        r = run_cli(self.root, "cell", "dsh", "prompt", cid)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("prompt_missing", r.stdout + r.stderr)
+
+
+class SharedGatewayModeTests(unittest.TestCase):
+    """Cells route LLM traffic through the shared llmproxy gateway.
+
+    With AGENTCTL_LLMPROXY_URL set the cell's profile points at
+    <gateway>/p/<provider>, the per-cell gateway key is issued on the shared
+    gateway state, the per-cell proxy is skipped, and the cell's egress
+    allowlist gets the gateway host:port.
+    """
+
+    def setUp(self):
+        self.ac = load_agentctl()
+        self.cell = load_cell()
+        self.tmp = Path(tempfile.mkdtemp(prefix="gwtest-"))
+        self.ac.configure_host(root_arg=str(self.tmp), host_id=None)
+        self.cell.G = {**self.ac.__dict__, "_CHECKOUT": ROOT}
+        cdir = self.tmp / "cells" / "c-00000002"
+        (cdir / "dsh-home" / "profiles" / "cell").mkdir(parents=True)
+        (cdir / "dsh-home" / "profiles" / "cell" / "cordis.patch.yml").write_text(
+            "providers:\n  trymorse:\n    baseURL: https://inference.trymorse.ai/v1\n"
+            "    apiKeyEnv: TRYMORSE_API_KEY\n")
+        self.cdir = cdir
+        self.cell_obj = {
+            "id": "c-00000002", "tier": "same-uid", "uid": os.geteuid(),
+            "gid": os.getegid(), "quota": {"tokens_per_hour": 500, "port": 19331},
+            "dsh": {"profile": "cell"},
+            "network": {"policy": "loopback-only", "egress": []},
+        }
+        self.gwstate = self.tmp / "gwstate"
+        self.gwstate.mkdir()
+        # isolate from a host gateway config file
+        self._old_cfg = os.environ.get("AGENTCTL_LLMPROXY_CONFIG")
+        os.environ["AGENTCTL_LLMPROXY_CONFIG"] = str(self.tmp / "none.json")
+
+    def tearDown(self):
+        os.environ.pop("AGENTCTL_LLMPROXY_URL", None)
+        os.environ.pop("AGENTCTL_LLMPROXY_STATE", None)
+        if self._old_cfg is None:
+            os.environ.pop("AGENTCTL_LLMPROXY_CONFIG", None)
+        else:
+            os.environ["AGENTCTL_LLMPROXY_CONFIG"] = self._old_cfg
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_gateway_url_and_egress_entry(self):
+        self.assertIsNone(self.cell._llmproxy_gateway_url())
+        os.environ["AGENTCTL_LLMPROXY_URL"] = "http://10.200.0.1:18080/"
+        self.assertEqual(self.cell._llmproxy_gateway_url(),
+                         "http://10.200.0.1:18080")
+        self.assertTrue(self.cell._ensure_gateway_egress(self.cell_obj))
+        self.assertIn("10.200.0.1 tcp 18080",
+                      self.cell_obj["network"]["egress"])
+        # idempotent
+        self.assertFalse(self.cell._ensure_gateway_egress(self.cell_obj))
+
+    def test_profile_points_at_gateway_and_proxy_skipped(self):
+        os.environ["AGENTCTL_LLMPROXY_URL"] = "http://10.200.0.1:18080"
+        os.environ["AGENTCTL_LLMPROXY_STATE"] = str(self.gwstate)
+        # a stub llmproxy CLI on PATH answers `key issue`
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "llmproxy"
+        stub.write_text(
+            "#!/bin/sh\n"
+            "echo '{\"id\": \"k-test\", \"key\": \"sk-cell-test\"}'\n")
+        stub.chmod(0o755)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{bin_dir}:{old_path}"
+        self.cell.G["_quota_proxy_bin"] = lambda isolated=False: [str(stub)]
+        try:
+            q = self.cell.quota_setup(self.cell_obj)
+            self.assertEqual(q.get("mode"), "shared-gateway")
+            self.assertTrue(q.get("has_key"), q)
+            self.cell._rewrite_profile_for_quota(
+                self.cell_obj, "sk-cell-test", 19331)
+            text = (self.cdir / "dsh-home" / "profiles" / "cell" /
+                    "cordis.patch.yml").read_text()
+            self.assertIn("baseURL: http://10.200.0.1:18080/p/trymorse", text)
+            self.assertIn("apiKeyEnv: CELL_QUOTA_KEY", text)
+            self.assertNotIn("inference.trymorse.ai", text)
+            st = self.cell.quota_proxy_start(self.cell_obj)
+            self.assertEqual(st.get("skipped"), "shared-gateway")
+        finally:
+            os.environ["PATH"] = old_path
+
+    def test_gateway_config_file_fallback(self):
+        cfg = self.tmp / "gw.json"
+        cfg.write_text(json.dumps(
+            {"url": "http://10.200.0.1:18080", "state": str(self.gwstate)}))
+        os.environ["AGENTCTL_LLMPROXY_CONFIG"] = str(cfg)
+        self.assertEqual(self.cell._llmproxy_gateway_url(),
+                         "http://10.200.0.1:18080")
+        self.assertEqual(self.cell._llmproxy_gateway_state(), self.gwstate)
+        # env still wins over the file
+        os.environ["AGENTCTL_LLMPROXY_URL"] = "http://10.200.0.9:18080"
+        self.assertEqual(self.cell._llmproxy_gateway_url(),
+                         "http://10.200.0.9:18080")
+
+    def test_missing_gateway_state_reports_error(self):
+        os.environ["AGENTCTL_LLMPROXY_URL"] = "http://10.200.0.1:18080"
+        q = self.cell.quota_setup(self.cell_obj)
+        self.assertEqual(q.get("mode"), "shared-gateway")
+        self.assertIn("AGENTCTL_LLMPROXY_STATE", q.get("error", ""))
+
+
+class CellApiTests(unittest.TestCase):
+    """The direct (in-process) cell API used by the DSH cell tool."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _api(self, action, params=None):
+        return load_cell().cell_api(action, params or {}, root=str(self.root))
+
+    def test_list_create_show_exec_destroy(self):
+        self.assertEqual(self._api("list")["cells"], [])
+        c = self._api("create")
+        self.assertTrue(c["ok"])
+        cid = c["id"]
+        self.assertEqual(self._api("show", {"cell_id": cid})["id"], cid)
+        self.assertEqual(self._api("status", {"cell_id": cid})["cell_id"], cid)
+        ex = self._api("exec", {"cell_id": cid, "command": ["echo", "hi"]})
+        self.assertEqual(ex["stdout"].strip(), "hi")
+        self.assertTrue(self._api("destroy", {"cell_id": cid, "confirm": cid})["ok"])
+
+    def test_destroy_needs_confirm(self):
+        cid = self._api("create")["id"]
+        r = self._api("destroy", {"cell_id": cid})
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"]["code"], "confirm_required")
+
+    def test_missing_cell_id_and_unknown_action(self):
+        self.assertEqual(self._api("status")["error"]["code"], "cell_id_required")
+        self.assertEqual(self._api("nope")["error"]["code"], "unknown_action")
+
+    def test_api_worker_roundtrip(self):
+        import subprocess as sp
+        script = Path(__file__).resolve().parent / "agentctl_cell_api.py"
+        req = json.dumps({"id": 7, "action": "list", "root": str(self.root)}) + "\n"
+        r = sp.run([sys.executable, str(script)], input=req,
+                   capture_output=True, text=True, timeout=30)
+        out = json.loads(r.stdout.strip().splitlines()[0])
+        self.assertEqual(out["id"], 7)
+        self.assertTrue(out["out"]["ok"])

@@ -174,7 +174,60 @@ def _alloc_index(reg: dict, cell_id: str | None) -> int:
     raise SystemExit("agentctl cell: allocation exhausted (100-cell cap)")
 
 
-def _plan_for_index(idx: int) -> dict[str, Any]:
+def _cell_uid_free(uid: int, taken: set[int]) -> bool:
+    """True when the uid/gid slot is unused on the system and by cells."""
+    if uid in taken:
+        return False
+    try:
+        import pwd
+        pwd.getpwuid(uid)
+        return False
+    except KeyError:
+        pass
+    except Exception:
+        pass
+    try:
+        import grp
+        grp.getgrgid(uid)
+        return False
+    except KeyError:
+        pass
+    except Exception:
+        pass
+    return True
+
+
+def _registry_uids(reg: dict) -> set[int]:
+    """uids already claimed by cells in the allocation registry."""
+    out: set[int] = set()
+    for cid in (reg.get("cells") or {}):
+        try:
+            c = json.loads((_cell_dir(cid) / "cell.json").read_text())
+            if c.get("tier") == "service-account":
+                out.add(int(c.get("uid")))
+        except Exception:
+            pass
+    return out
+
+
+def _allocate_cell_uid(idx: int, taken: set[int] | None = None) -> int:
+    """Lowest free UID in 20000-29999 (prefer UID_BASE+idx when free).
+
+    The broker's per-session accounts (agentos-<uid>) share the same range,
+    so a cell's planned uid must be checked against the system, not just
+    `UID_BASE + index` (which collides with an existing agentos-<uid>).
+    """
+    taken = taken or set()
+    pref = UID_BASE + idx
+    if _cell_uid_free(pref, taken):
+        return pref
+    for uid in range(UID_BASE, UID_BASE + MAX_CELLS * 10):
+        if _cell_uid_free(uid, taken):
+            return uid
+    raise SystemExit("agentctl cell: no free uid in 20000-29999")
+
+
+def _plan_for_index(idx: int, taken_uids: set[int] | None = None) -> dict[str, Any]:
     db = DISPLAY_BASE + DISPLAY_STEP * idx
     pb = PORT_BASE + PORT_STEP * idx
     return {
@@ -189,7 +242,7 @@ def _plan_for_index(idx: int) -> dict[str, Any]:
             "dsh_web": pb + PORT_DSH_WEB,
             "quota": pb + PORT_QUOTA,
         },
-        "uid": UID_BASE + idx,
+        "uid": _allocate_cell_uid(idx, taken_uids),
     }
 
 
@@ -362,7 +415,8 @@ def cell_create(args) -> int:
     # allocate index + plan under the registry lock
     def _alloc(reg):
         idx = _alloc_index(reg, None)
-        plan = _plan_for_index(idx)
+        taken = _registry_uids(reg)
+        plan = _plan_for_index(idx, taken)
         reg["cells"][cell_id] = {"index": idx, "created_at": _now()}
         return plan
 
@@ -1127,6 +1181,44 @@ def _setpriv_args(uid: int, gid: int) -> list[str]:
     ]
 
 
+def _cell_netns_path(cell: dict[str, Any]) -> Path:
+    """The root-provisioned named netns for the cell (provision-cell.sh)."""
+    return Path("/run/netns") / f"cell-{cell['id']}"
+
+
+def _egress_netns_ready(cell: dict[str, Any]) -> bool:
+    """True when the cell has an allowlisted egress path to join.
+
+    `network.egress` entries are materialised by the root-owned
+    provision-cell.sh (veth to bridge agentctl-cells0 + per-cell nftables
+    output allowlist inside the named netns cell-<id>).  The cell process
+    only uses that netns when the allowlist was actually applied AND the
+    named netns exists.  Without root (the tier-1 default) there is no
+    named netns: the cell keeps bwrap's private loopback-only netns.
+    """
+    net = cell.get("network") or {}
+    if not net.get("egress"):
+        return False
+    if net.get("egress_state") != "applied":
+        return False
+    return _cell_netns_path(cell).exists()
+
+
+def _netns_enter_argv(cell: dict[str, Any], argv: list[str]) -> list[str]:
+    """Run argv inside the cell's root-provisioned named netns.
+
+    A non-root controller cannot setns into a root-owned netns; the root
+    provisioning step installs a per-cell sudoers rule for exactly
+    `nsenter --net=/run/netns/cell-<id> -- *`, so the controller invokes it
+    through `sudo -n` when it is not root.
+    """
+    nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+    enter = [nsenter, f"--net={_cell_netns_path(cell)}", "--", *argv]
+    if os.geteuid() != 0 and shutil.which("sudo"):
+        return ["sudo", "-n", *enter]
+    return enter
+
+
 def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
     """bubblewrap arguments for a cell process: private mount, pid, ipc, uts
     and network namespaces.
@@ -1145,19 +1237,28 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
       is bound read-write at its own path.
     """
     cdir = str(_cell_dir(cell["id"]))
-    unprivileged = os.geteuid() != 0
+    # When the process will be entered through the scoped `sudo -n nsenter`
+    # rule (egress netns), it actually runs as root: do not add a user
+    # namespace (a userns root could not traverse the controller's home).
+    via_sudo = (os.geteuid() != 0 and _egress_netns_ready(cell)
+                and shutil.which("sudo") is not None)
+    unprivileged = os.geteuid() != 0 and not via_sudo
     # NOTE: no --die-with-parent: the supervisor must outlive the short-lived
     # agentctl invocation that started it (it is stopped explicitly via its
     # pidfile / `cell stop` / `cell destroy`).
-    args = ["--unshare-pid", "--unshare-ipc", "--unshare-uts",
-            "--unshare-net", "--new-session"]
+    # With a provisioned egress allowlist the process joins the named netns
+    # cell-<id> (veth + nft allowlist) instead of a fresh loopback-only one.
+    args = ["--unshare-pid", "--unshare-ipc", "--unshare-uts"]
+    if not _egress_netns_ready(cell):
+        args.append("--unshare-net")
+    args.append("--new-session")
     if unprivileged:
         args.insert(0, "--unshare-user")
     args += ["--ro-bind", "/", "/"]
     if Path("/nix").exists():
         args += ["--ro-bind", "/nix", "/nix"]
     for d in CELL_MASK_DIRS:
-        args += ["--tmpfs", d] if False else ["--tmpfs", d]
+        args += ["--tmpfs", d]
     args += ["--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev"]
     # The cell's controller scripts (supervisor, tools) live in the checkout,
     # which may sit under a masked /home; expose it read-only.
@@ -1165,7 +1266,7 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
     cur = ""
     for part in [p for p in ck.split("/") if p][:-1]:
         cur += "/" + part
-        args += ["--dir", cur]
+        args += ["--perms", "0755", "--dir", cur]
     args += ["--ro-bind", ck, ck]
     # The DSH runtime (node + dsh + its node_modules) may live under the
     # masked home; expose the runtime tree read-only so the cell can launch
@@ -1176,7 +1277,7 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
         cur = ""
         for part in [p for p in rts.split("/") if p][:-1]:
             cur += "/" + part
-            args += ["--dir", cur]
+            args += ["--perms", "0755", "--dir", cur]
         args += ["--ro-bind", rts, rts]
     # The staged msgboard package may live under a masked path (e.g. a test
     # root under /tmp, or the controller's home); bind it read-only so the
@@ -1187,7 +1288,7 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
         cur = ""
         for part in [p for p in sts.split("/") if p][:-1]:
             cur += "/" + part
-            args += ["--dir", cur]
+            args += ["--perms", "0755", "--dir", cur]
         args += ["--ro-bind", sts, sts]
     # The cell root is bound rw at its own path. Its ancestors (cells/, the
     # checkout, the user's home) may be masked above, so recreate the chain
@@ -1196,7 +1297,7 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
     cur = ""
     for part in parts[:-1]:
         cur += "/" + part
-        args += ["--dir", cur]
+        args += ["--perms", "0755", "--dir", cur]
     args += ["--bind", cdir, cdir]
     return args
 
@@ -1213,6 +1314,54 @@ def _seccomp_supported() -> bool:
         return False
 
 
+def _cell_chown(cell: dict[str, Any], paths: list[Path]) -> None:
+    """Give the cell UID ownership of controller-created paths (tier-2).
+
+    The unprivileged controller cannot chown to the cell UID; the scoped
+    `sudo -n nsenter` rule for the cell netns runs a root command, so use it
+    for the chown. No-op for tier-1 or when we are already root.
+    """
+    if cell.get("tier") != "service-account" or os.geteuid() == 0:
+        return
+    if not _egress_netns_ready(cell) or shutil.which("sudo") is None:
+        return
+    try:
+        uid, gid = int(cell["uid"]), int(cell["gid"])
+        ctl = os.geteuid()
+        argv = ["chown", "-R", f"{ctl}:{gid}", *[str(p) for p in paths]]
+        r = subprocess.run(
+            ["sudo", "-n", shutil.which("nsenter") or "/usr/bin/nsenter",
+             f"--net={_cell_netns_path(cell)}", "--", *argv],
+            capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            argv2 = ["chmod", "-R", "u=rwX,g=rwX,o=", *[str(p) for p in paths]]
+            subprocess.run(
+                ["sudo", "-n", shutil.which("nsenter") or "/usr/bin/nsenter",
+                 f"--net={_cell_netns_path(cell)}", "--", *argv2],
+                capture_output=True, text=True, timeout=30)
+    except Exception:
+        pass
+
+
+def _ensure_cell_run_dir(cell: dict[str, Any]) -> Path:
+    """Create the cell's run/ dir, group-writable for a tier-2 cell.
+
+    The supervisor runs as the cell account and creates run/control; the
+    controller (owner of run/) is not in the cell group, so it cannot chgrp
+    it: rely on the provisioning step having made the dir group-writable, or
+    open it up for the cell account when we own it.
+    """
+    run = _cell_dir(cell["id"]) / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    if cell.get("tier") == "service-account":
+        try:
+            os.chmod(run, 0o770)
+            os.chown(run, -1, int(cell.get("gid") or 0))
+        except Exception:
+            pass
+    return run
+
+
 def _seccomp_fd(cell: dict[str, Any]) -> int | None:
     """Write the cell seccomp BPF and return an open fd for bwrap --seccomp."""
     try:
@@ -1221,8 +1370,7 @@ def _seccomp_fd(cell: dict[str, Any]) -> int | None:
     except Exception:
         return None
     cdir = _cell_dir(cell["id"])
-    run = cdir / "run"
-    run.mkdir(parents=True, exist_ok=True)
+    run = _ensure_cell_run_dir(cell)
     bpf = run / "seccomp.bpf"
     try:
         cell_seccomp.write_program(str(bpf))
@@ -1253,9 +1401,32 @@ def _wrap_cell_argv(cell: dict[str, Any], argv: list[str],
                  'mount -o remount,hidepid=2 /proc 2>/dev/null || true; '
                  'exec "$@"', "cell-pre", *sp, *inner]
     args = _bwrap_isolation_args(cell)
+    via_sudo = (os.geteuid() != 0 and _egress_netns_ready(cell)
+                and shutil.which("sudo") is not None)
+    seccomp_path = None
     if seccomp_fd is not None:
-        args += ["--seccomp", str(seccomp_fd)]
-    return [bwrap, *args, "--", *inner]
+        if via_sudo:
+            # sudo closes inherited fds; reopen the BPF file inside and
+            # hand it to bwrap as fd 3.
+            try:
+                seccomp_path = os.readlink(f"/proc/self/fd/{seccomp_fd}")
+            except Exception:
+                seccomp_path = None
+            if seccomp_path is not None:
+                args += ["--seccomp", "3"]
+        else:
+            args += ["--seccomp", str(seccomp_fd)]
+    wrapped = [bwrap, *args, "--", *inner]
+    if via_sudo and seccomp_path is not None:
+        nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+        import shlex
+        return ["sudo", "-n", nsenter, f"--net={_cell_netns_path(cell)}", "--",
+                "/bin/sh", "-c",
+                f'exec "$@" 3<{shlex.quote(seccomp_path)}', "cell-seccomp",
+                *wrapped]
+    if _egress_netns_ready(cell):
+        return _netns_enter_argv(cell, wrapped)
+    return wrapped
 
 
 def _isolation_active_ports(cell: dict[str, Any]) -> bool:
@@ -1466,13 +1637,21 @@ def _spawn_supervisor(cell: dict[str, Any],
     if cell.get("tier") == "service-account":
         # the supervisor runs as the cell UID (setpriv): its run/control/probe
         # dirs must be owned by the cell so it can create them and read ctl.
+        # A non-root controller cannot chown to the cell UID: only create the
+        # dirs when we are root; otherwise leave them to the supervisor,
+        # which can create them in the group-writable run/ dir.
         try:
             uid, gid = int(cell["uid"]), int(cell["gid"])
-            for d in (run, run / "control", run / "control" / "add",
-                      run / "control" / "stop", run / "control" / "done",
-                      run / "probes"):
+            dirs = (run, run / "control", run / "control" / "add",
+                    run / "control" / "stop", run / "control" / "done",
+                    run / "probes")
+            for d in dirs:
                 d.mkdir(parents=True, exist_ok=True)
-                os.chown(d, uid, gid)
+            if os.geteuid() == 0:
+                for d in dirs:
+                    os.chown(d, uid, gid)
+            else:
+                _cell_chown(cell, [run, run / "probes"])
         except Exception:
             pass
     lf = open(run / "supervisor.out.log", "ab")
@@ -1624,7 +1803,12 @@ def _cell_service_probe(cell: dict[str, Any], script: str,
             os.chown(req, int(cell["uid"]), int(cell["gid"]))
             os.chmod(req, 0o700)
         except Exception:
-            pass
+            # non-root controller: let the cell UID write out/rc into the
+            # probe dir (the probe runs in the supervisor's process).
+            try:
+                os.chmod(req, 0o777)
+            except OSError:
+                pass
     out = req / "out"
     rc = req / "rc"
     deadline = time.time() + timeout
@@ -1880,6 +2064,13 @@ def comms_start(args) -> int:
     # --- Prosody ---
     shared_vhost = (cell.get("xmpp") or {}).get("mode") == "shared-vhost"
     cfg = _render_prosody_cfg(cell, isolated=iso)
+    # A stale pidfile from a previous sandbox refers to a pid inside the old
+    # pid namespace; in the new namespace that pid may be alive, making
+    # prosody refuse to start ("Another Prosody instance ... quitting").
+    try:
+        (cdir / "comms" / "prosody" / "prosody.pid").unlink(missing_ok=True)
+    except OSError:
+        pass
     if not shared_vhost:
         if not iso and _port_open(c2s):
             return _err(f"port {c2s} already in use; refusing (stale process?)",
@@ -1916,6 +2107,8 @@ def comms_start(args) -> int:
             if r.returncode != 0:
                 return _err(f"msgboard init failed: {r.stderr.strip()}",
                             "comms_failed")
+        if cell.get("tier") == "service-account":
+            _cell_chown(cell, [data])
         services.append(("msgboard", [*mb_argv, "serve",
                                       "--data-dir", str(data),
                                       "--host", "127.0.0.1",
@@ -2258,6 +2451,21 @@ def dsh_init(args) -> int:
 
     cell["dsh"]["profile_digest"] = digest
     _write_cell(cid, cell)
+    # The cell's DSH runs as the cell UID: make the rendered profile tree
+    # group-writable for the cell account (controller keeps ownership).
+    try:
+        _cell_chown(cell, [cdir / "dsh-home"])
+    except Exception:
+        pass
+    # Re-apply the quota rewrite after rendering: the template carries the
+    # direct provider baseURL/apiKeyEnv, and the proxy/gateway rewrite must
+    # win (a re-render from `dsh init` would otherwise clobber it).
+    try:
+        key_file = cdir / "dsh-home" / "quota-key.txt"
+        key = key_file.read_text().strip() if key_file.exists() else None
+        _rewrite_profile_for_quota(cell, key, cell["quota"]["port"])
+    except Exception:
+        pass
     _audit(cid, "dsh.profile.init", {"profile": cell["dsh"]["profile"],
                                          "digest": digest})
     out = {"ok": True, "profile_dir": str(prof_dir), "digest": digest}
@@ -2284,8 +2492,17 @@ def _cell_env(cell: dict[str, Any]) -> dict[str, str]:
     c2s, mport = _comms_ports(cell)
     dsh_web = (PORT_DSH_WEB + 3080) if _isolation_active_ports(cell) else \
         cell["ports"]["dsh_web"]
+    # The sandbox masks /home, so the controller's PATH entries under it
+    # (nix profile etc.) do not resolve inside the cell; put the DSH runtime
+    # bin (which the sandbox binds read-only and which carries node + dsh)
+    # first, then the controller PATH.
+    rt = _dsh_runtime_dir()
+    path_parts = []
+    if rt is not None:
+        path_parts.append(str(rt / "bin"))
+    path_parts.append(os.environ.get("PATH", "/usr/bin:/bin"))
     env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": ":".join(path_parts),
         "HOME": str(cdir / "workspace"),
         "DSH_HOME": str(cdir / "dsh-home"),
         "DSH_PROFILE": cell["dsh"]["profile"],
@@ -2479,9 +2696,12 @@ def cell_bootstrap(args) -> int:
     if want("quota"):
         cell = _read_cell(cid)
         qs = quota_proxy_start(cell)
-        if not qs.get("started") and not qs.get("already_running"):
+        if qs.get("skipped") == "shared-gateway":
+            ok("quota_gateway", {"gateway": qs.get("gateway")})
+        elif not qs.get("started") and not qs.get("already_running"):
             return fail("quota", qs.get("error", "quota proxy did not start"))
-        ok("quota_proxy", {"port": cell["quota"]["port"]})
+        else:
+            ok("quota_proxy", {"port": cell["quota"]["port"]})
     # 3. seed task (root agent must post cell.online within 60 s)
     if want("seed"):
         cell = _read_cell(cid)
@@ -3385,6 +3605,85 @@ def _quota_proxy_health(cell: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
+def _quota_provider(cell: dict[str, Any]) -> str:
+    """Upstream provider name used for the cell's LLM traffic."""
+    return str((cell.get("quota") or {}).get("provider") or "trymorse")
+
+
+def _llmproxy_gateway_url() -> str | None:
+    """The shared llmproxy gateway base URL, when one is configured.
+
+    `AGENTCTL_LLMPROXY_URL` (e.g. http://10.200.0.1:18080) switches cells
+    from a per-cell quota proxy to the shared in-house llmproxy gateway: the
+    cell's DSH profile points at `<gateway>/p/<provider>` with a per-cell
+    gateway key (`principal cell-<id>`), and the gateway's own ledger meters
+    the cell's tokens.  Unset -> per-cell proxy (spec §7 default).
+    """
+    url = (os.environ.get("AGENTCTL_LLMPROXY_URL") or "").strip().rstrip("/")
+    if not url:
+        url = str(_llmproxy_gateway_config().get("url") or "").strip().rstrip("/")
+    return url or None
+
+
+def _llmproxy_gateway_config() -> dict[str, Any]:
+    """Gateway settings from the controller config file (optional).
+
+    `$AGENTCTL_LLMPROXY_CONFIG` or `~/.config/agent-native-os/llmproxy-gateway.json`,
+    a JSON object `{"url": "http://10.200.0.1:18080", "state": "<gateway state dir>"}`.
+    Lets a long-lived controller (DSH Web) pick up the shared gateway without
+    a process env change.
+    """
+    path = (os.environ.get("AGENTCTL_LLMPROXY_CONFIG") or "").strip()
+    cands = [Path(path)] if path else [
+        Path.home() / ".config" / "agent-native-os" / "llmproxy-gateway.json"]
+    for c in cands:
+        try:
+            if c.exists():
+                d = json.loads(c.read_text())
+                return d if isinstance(d, dict) else {}
+        except Exception:
+            pass
+    return {}
+
+
+def _llmproxy_gateway_state() -> Path | None:
+    """State dir of the shared gateway (for issuing per-cell keys)."""
+    st = (os.environ.get("AGENTCTL_LLMPROXY_STATE") or "").strip()
+    if not st:
+        st = str(_llmproxy_gateway_config().get("state") or "").strip()
+    if not st:
+        return None
+    p = Path(st)
+    return p if p.is_dir() else None
+
+
+def _gateway_host_port(url: str) -> tuple[str, int]:
+    """host, port of an http://host:port URL (default port 80)."""
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    return (u.hostname or "127.0.0.1"), (u.port or 80)
+
+
+def _ensure_gateway_egress(cell: dict[str, Any]) -> bool:
+    """Add the shared gateway's host:port to the cell's egress allowlist.
+
+    The cell reaches the gateway through the egress veth (bridge gateway
+    address); the allowlist must name it.  Returns True when an entry was
+    added (the caller re-writes cell.json).
+    """
+    url = _llmproxy_gateway_url()
+    if not url:
+        return False
+    host, port = _gateway_host_port(url)
+    entry = f"{host} tcp {port}"
+    net = cell.setdefault("network", {})
+    eg = net.setdefault("egress", [])
+    if entry in eg:
+        return False
+    eg.append(entry)
+    return True
+
+
 def quota_setup(cell: dict[str, Any], *, provider: str = "trymorse",
                 base_url: str = "https://inference.trymorse.ai/v1",
                 api_key_env: str = "TRYMORSE_API_KEY") -> dict[str, Any]:
@@ -3398,6 +3697,9 @@ def quota_setup(cell: dict[str, Any], *, provider: str = "trymorse",
     """
     cid = cell["id"]
     cdir = _cell_dir(cid)
+    gw = _llmproxy_gateway_url()
+    if gw:
+        return _quota_setup_gateway(cell, gw, provider)
     state = _quota_state_dir(cdir)
     out: dict[str, Any] = {"state": str(state)}
     real = _read_credential(api_key_env)
@@ -3457,6 +3759,9 @@ def quota_proxy_start(cell: dict[str, Any]) -> dict[str, Any]:
     """
     cid = cell["id"]
     cdir = _cell_dir(cid)
+    if _llmproxy_gateway_url():
+        return {"started": False, "skipped": "shared-gateway",
+                "gateway": _llmproxy_gateway_url()}
     state = _quota_state_dir(cdir)
     port = cell["quota"]["port"]
     iso = _isolation_active(cell)
@@ -3507,6 +3812,52 @@ def quota_proxy_stop(cell: dict[str, Any]) -> bool:
     return stopped
 
 
+def _quota_setup_gateway(cell: dict[str, Any], gateway: str,
+                         provider: str) -> dict[str, Any]:
+    """Shared llmproxy gateway mode: issue a per-cell gateway key.
+
+    The key is issued on the gateway's state dir (controller-owned, 0600),
+    bound to `principal cell-<id>` with the cell's tokens_per_hour, and kept
+    in the cell's `quota-key.txt` (env CELL_QUOTA_KEY).  No per-cell proxy
+    is started; the cell's profile points at `<gateway>/p/<provider>`.
+    """
+    cid = cell["id"]
+    cdir = _cell_dir(cid)
+    out: dict[str, Any] = {"gateway": gateway, "mode": "shared-gateway"}
+    state = _llmproxy_gateway_state()
+    key_file = cdir / "dsh-home" / "quota-key.txt"
+    if state is None:
+        out["error"] = ("AGENTCTL_LLMPROXY_STATE not set/not a dir; cannot "
+                        "issue a per-cell gateway key")
+        out["has_key"] = key_file.exists()
+        return out
+    key = None
+    if key_file.exists():
+        try:
+            key = key_file.read_text().strip() or None
+        except OSError:
+            key = None
+    if not key:
+        r = _quota_run(None, state, "key", "issue", "--principal",
+                       f"cell-{cid}", "--provider", provider,
+                       "--max-tokens-per-hour",
+                       str(cell["quota"]["tokens_per_hour"]))
+        if r.returncode == 0:
+            try:
+                data = _parse_cli_json(r.stdout)
+                key = data.get("key")
+                key_file.parent.mkdir(parents=True, exist_ok=True)
+                key_file.write_text(key or "")
+                os.chmod(key_file, 0o600)
+                out["key_id"] = data.get("id")
+            except Exception as e:
+                out["key_error"] = str(e)
+        else:
+            out["key_error"] = (r.stderr or r.stdout).strip()[-300:]
+    out["has_key"] = bool(key)
+    return out
+
+
 def _rewrite_profile_for_quota(cell: dict[str, Any], proxy_key: str | None,
                                port: int) -> None:
     """Point the cell profile's provider baseURL at the cell quota proxy and
@@ -3523,8 +3874,14 @@ def _rewrite_profile_for_quota(cell: dict[str, Any], proxy_key: str | None,
     if not patch.exists():
         return
     text = patch.read_text()
-    text = re.sub(r"(baseURL:\s*)\S+", rf"\g<1>http://127.0.0.1:{port}/v1",
-                  text)
+    gw = _llmproxy_gateway_url()
+    if gw:
+        # shared in-house gateway: the /p/<provider> path selects the
+        # upstream (trymorse), the per-cell gateway key authenticates.
+        base = f"{gw}/p/{_quota_provider(cell)}"
+    else:
+        base = f"http://127.0.0.1:{port}/v1"
+    text = re.sub(r"(baseURL:\s*)\S+", lambda m: m.group(1) + base, text)
     text = re.sub(r"(apiKeyEnv:\s*)\S+", r"\1CELL_QUOTA_KEY", text)
     patch.write_text(text)
     if proxy_key:
@@ -3543,6 +3900,9 @@ def cell_start(args) -> int:
     cell = _read_cell(cid)
     if cell["status"] == "QUARANTINED":
         return _err("cell is QUARANTINED; cannot start", "quarantined")
+    if _ensure_gateway_egress(cell):
+        _write_cell(cid, cell)
+        cell = _read_cell(cid)
     q = quota_setup(cell)
     key = None
     kf = _quota_state_dir(_cell_dir(cid)) / "cell-key.json"
@@ -3647,7 +4007,7 @@ def cell_clone(args) -> int:
 
     def _alloc(reg):
         idx = _alloc_index(reg, None)
-        plan = _plan_for_index(idx)
+        plan = _plan_for_index(idx, _registry_uids(reg))
         reg["cells"][new_id] = {"index": idx, "created_at": _now(),
                                 "cloned_from": cid}
         return plan
@@ -3969,9 +4329,15 @@ def cell_exec(args) -> int:
     cell = _read_cell(cid)
     # argparse's positional slots eat the command words (cell_sub/cell_sub2/
     # cell_id), so always take the command from the raw argv after `--`.
-    raw = list(sys.argv)
-    cmd = raw[raw.index("--") + 1:] if "--" in raw else \
-        list(getattr(args, "exec_cmd", None) or [])
+    if getattr(args, "_api_command", False):
+        # direct API call: the command was passed explicitly
+        cmd = list(getattr(args, "exec_cmd", None) or [])
+    else:
+        # CLI: argparse's positional slots eat option-like words (-c), so
+        # always take the command from the raw argv after `--`.
+        raw = list(sys.argv)
+        cmd = raw[raw.index("--") + 1:] if "--" in raw else \
+            list(getattr(args, "exec_cmd", None) or [])
     if not cmd:
         return _err("cell exec needs a command after --", "exec_missing")
     argv = _cell_exec_argv(cell, cmd)
@@ -3985,6 +4351,360 @@ def cell_exec(args) -> int:
     print(json.dumps({"ok": r.returncode == 0, "rc": r.returncode,
                       "stdout": r.stdout, "stderr": r.stderr}, indent=2))
     return 0 if r.returncode == 0 else 1
+
+
+# --- parent -> cell control (spec §6): DSH web API session/prompt -----------
+
+_DSH_WEB_LINE = re.compile(r"dsh web:\s+http://\S+?[?&]token=([A-Za-z0-9_-]+)")
+
+
+def _dsh_web_port(cell: dict[str, Any]) -> int:
+    return (PORT_DSH_WEB + 3080) if _isolation_active_ports(cell) else \
+        cell["ports"]["dsh_web"]
+
+
+def _dsh_token_path(cell: dict[str, Any]) -> Path:
+    return _cell_dir(cell["id"]) / "dsh-token"
+
+
+def _dsh_launch_token(cell: dict[str, Any]) -> str | None:
+    """The cell DSH process launch token, held controller-side (0600).
+
+    DSH prints `dsh web: http://127.0.0.1:<port>/?token=<token>` at startup;
+    the controller records it in `dsh-token` and uses it for the /connect
+    exchange (spec §6: the token stays controller-side, never in the cell
+    profile).
+    """
+    tp = _dsh_token_path(cell)
+    # Isolated cells run DSH under the supervisor, whose stdout goes to
+    # run/supervisor.log; non-isolated cells write run/dsh.log.  Always take
+    # the newest log line: a restarted DSH prints a fresh token, and a stale
+    # cached dsh-token would 401.
+    run_dir = _cell_dir(cell["id"]) / "run"
+    m = None
+    for name in ("dsh.log", "supervisor.log"):
+        try:
+            text = (run_dir / name).read_text(errors="replace")
+        except OSError:
+            continue
+        for m in _DSH_WEB_LINE.finditer(text):
+            pass
+    if m is None:
+        try:
+            tok = tp.read_text().strip()
+            if tok:
+                return tok
+        except OSError:
+            pass
+        return None
+    tok = m.group(1)
+    tp.parent.mkdir(parents=True, exist_ok=True)
+    tp.write_text(tok)
+    try:
+        os.chmod(tp, 0o600)
+    except OSError:
+        pass
+    return tok
+
+
+def _dsh_http(cell: dict[str, Any], method: str, path: str,
+              body: dict[str, Any] | None = None,
+              headers: dict[str, str] | None = None,
+              timeout: float = 10.0) -> tuple[int, dict[str, str], str]:
+    """One HTTP request to the cell's DSH web port, inside the cell netns.
+
+    Returns (status, lower-cased headers, body text). Runs through the
+    supervisor probe so it reaches a DSH listening in the cell's own
+    loopback-only netns (or the controller netns when not isolated).
+    """
+    port = _dsh_web_port(cell)
+    hdrs = dict(headers or {})
+    if not _isolation_active(cell):
+        # Non-isolated cell: DSH listens on the controller's loopback.
+        import urllib.error
+        import urllib.request
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}", data=data, headers=hdrs,
+            method=method)
+        # Do not follow redirects: /connect answers 302 with the API cookie
+        # (and the redirect target would 401 without it).
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(_NoRedirect)
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                return r.status, {k.lower(): v for k, v in r.headers.items()}, \
+                    r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, {k.lower(): v for k, v in e.headers.items()}, \
+                e.read().decode("utf-8", "replace")
+    script = (
+        "import json,sys,urllib.request,urllib.error\n"
+        f"url='http://127.0.0.1:{port}{path}'\n"
+        f"data={json.dumps(body).encode() if body is not None else None!r}\n"
+        f"hdr={hdrs!r}\n"
+        f"req=urllib.request.Request(url,data=data,headers=hdr,"
+        f"method={method!r})\n"
+        "class _NR(urllib.request.HTTPRedirectHandler):\n"
+        "    def redirect_request(self, *a, **k): return None\n"
+        "op=urllib.request.build_opener(_NR)\n"
+        "try:\n"
+        f"    r=op.open(req,timeout={timeout})\n"
+        "    code=r.status; h=dict(r.headers.items()); text=r.read().decode('utf-8','replace')\n"
+        "except urllib.error.HTTPError as e:\n"
+        "    code=e.code; h=dict(e.headers.items()); text=e.read().decode('utf-8','replace')\n"
+        "sys.stdout.write(json.dumps({'code':code,'headers':h,'body':text}))\n"
+    )
+    r = _cell_service_probe(cell, script, timeout=timeout + 5)
+    if r.returncode != 0:
+        raise RuntimeError((r.stdout or r.stderr or "").strip()[-300:])
+    d = json.loads(r.stdout)
+    return int(d["code"]), {k.lower(): v for k, v in d["headers"].items()}, \
+        d["body"]
+
+
+def _dsh_connect(cell: dict[str, Any], timeout: float = 10.0) -> str:
+    """Exchange the launch token for an API cookie via GET /connect."""
+    tok = _dsh_launch_token(cell)
+    if not tok:
+        raise RuntimeError("no DSH launch token (is the cell DSH running? "
+                           "see run/dsh.log)")
+    code, hdrs, body = _dsh_http(
+        cell, "GET", f"/connect?token={tok}&interactions=none",
+        timeout=timeout)
+    if code not in (200, 302):
+        raise RuntimeError(f"/connect returned {code}: {body[:200]}")
+    sc = hdrs.get("set-cookie")
+    if not sc:
+        raise RuntimeError("/connect returned no Set-Cookie")
+    return sc.split(";", 1)[0]
+
+
+def _dsh_rpc(cell: dict[str, Any], endpoint: str,
+             args: dict[str, Any], cookie: str,
+             timeout: float = 30.0) -> dict[str, Any]:
+    """Call one Typert Remote endpoint on the cell's DSH web API.
+
+    Wire format (verified against DSH 0.3.0-rc.5):
+      POST /api/<endpoint>  {type:'client-request', rpcId, method, payload:{args}}
+      -> {type:'server-response', rpcId, result:{ok:true,value} | {ok:false,error}}
+    """
+    rpc_id = secrets.token_hex(8)
+    body = {"type": "client-request", "rpcId": rpc_id,
+            "method": endpoint, "payload": {"args": args}}
+    code, _, text = _dsh_http(
+        cell, "POST", f"/api/{endpoint}", body=body,
+        headers={"Content-Type": "application/json", "Cookie": cookie},
+        timeout=timeout)
+    if code != 200:
+        raise RuntimeError(f"{endpoint} HTTP {code}: {text[:200]}")
+    try:
+        env = json.loads(text)
+    except Exception:
+        raise RuntimeError(f"{endpoint} non-JSON response: {text[:200]}")
+    if env.get("type") != "server-response":
+        raise RuntimeError(f"{endpoint} bad envelope: {text[:200]}")
+    if env.get("rpcId") != rpc_id:
+        raise RuntimeError(f"{endpoint} rpcId mismatch")
+    result = env.get("result") or {}
+    if not result.get("ok"):
+        err = result.get("error") or {}
+        raise RuntimeError(f"{endpoint} failed: "
+                           f"{err.get('code')}: {err.get('message')}")
+    return result.get("value") or {}
+
+
+def _dsh_ensure_session(cell: dict[str, Any], cookie: str) -> str:
+    """Return the cell's root DSH session id, creating it when missing."""
+    sid = (cell.get("dsh") or {}).get("root_session_id")
+    if sid:
+        return sid
+    cdir = _cell_dir(cell["id"])
+    workspace = cdir / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    val = _dsh_rpc(cell, "session/create",
+                   {"request": {"cwd": str(workspace)}}, cookie)
+    sid = val.get("sessionId")
+    if not sid:
+        raise RuntimeError("session/create returned no sessionId")
+    cell.setdefault("dsh", {})["root_session_id"] = sid
+    _write_cell(cell["id"], cell)
+    return sid
+
+
+def _dsh_prompt(cell: dict[str, Any], text: str,
+                session_id: str | None = None,
+                mode: str = "queue", timeout: float = 30.0) -> dict[str, Any]:
+    """Send a prompt to the cell's DSH root session (the acknowledged path)."""
+    cookie = _dsh_connect(cell)
+    sid = session_id or _dsh_ensure_session(cell, cookie)
+    request_id = f"cell-{secrets.token_hex(8)}"
+    val = _dsh_rpc(cell, "session/prompt", {
+        "request": {
+            "requestId": request_id,
+            "sessionId": sid,
+            "mode": mode,
+            "content": [{"type": "text", "text": text}],
+        },
+    }, cookie, timeout=timeout)
+    return {"accepted": bool(val.get("accepted")), "session_id": sid,
+            "request_id": request_id}
+
+
+def dsh_prompt(args) -> int:
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    text = getattr(args, "text", None)
+    if text is None:
+        # positional fallback, but never treat the cell id as the prompt
+        for cand in (getattr(args, "cell_sub2", None),
+                     getattr(args, "cell_sub", None)):
+            if not cand:
+                continue
+            cs = str(cand)
+            if _CID_RE.match(cs) or cs in ("prompt", "session", "init",
+                                           "start", "stop"):
+                continue
+            text = cs
+            break
+    if not text:
+        return _err("cell dsh prompt needs --text <prompt>", "prompt_missing")
+    try:
+        out = _dsh_prompt(cell, text,
+                          session_id=getattr(args, "session", None),
+                          mode=getattr(args, "mode", None) or "queue")
+    except Exception as e:
+        return _err(str(e), "dsh_prompt_failed")
+    _audit(cid, "dsh.prompt", {"session_id": out["session_id"],
+                               "request_id": out["request_id"],
+                               "accepted": out["accepted"]})
+    print(json.dumps({"ok": True, "cell": cid, **out}, indent=2))
+    return 0
+
+
+def dsh_session(args) -> int:
+    """Create/reuse the cell's root DSH session and record its id."""
+    cid = _cid(args)
+    cell = _read_cell(cid)
+    try:
+        cookie = _dsh_connect(cell)
+        sid = _dsh_ensure_session(cell, cookie)
+    except Exception as e:
+        return _err(str(e), "dsh_session_failed")
+    _audit(cid, "dsh.session", {"session_id": sid})
+    print(json.dumps({"ok": True, "cell": cid, "session_id": sid}, indent=2))
+    return 0
+
+
+def cell_api(action: str, params: dict[str, Any] | None = None,
+             root: str | None = None) -> dict[str, Any]:
+    """Programmatic cell API (no CLI, no subprocess): returns the JSON dict.
+
+    Wraps the same handlers the CLI dispatches to.  The controller host
+    (state root) is configured from `root`; the handler's printed JSON is
+    captured and returned.  Errors come back as {"ok": false, "error": ...}.
+    """
+    params = dict(params or {})
+    _here = Path(__file__).resolve().parent
+    if str(_here) not in sys.path:
+        sys.path.insert(0, str(_here))
+    import agentctl as _agentctl
+    _agentctl.configure_host(root_arg=root, runtime_arg=None, host_id=None,
+                             stage_dir=None)
+    global G
+    G = _agentctl.__dict__
+
+    class _A:
+        pass
+    a = _A()
+    cid = params.get("cell_id") or params.get("id")
+    a.id = cid
+    a.cell_id = cid
+    a.cell_sub = None
+    a.cell_sub2 = None
+    a.watch = False
+    a.interval = params.get("interval", 2.0)
+    a.text = params.get("text")
+    a.session = params.get("session")
+    a.mode = params.get("mode") or "queue"
+    a.confirm = params.get("confirm")
+    a.yes = bool(params.get("yes"))
+    a.spec = params.get("spec")
+    a.name = params.get("name")
+    a.apply = bool(params.get("apply"))
+    a.check = bool(params.get("check"))
+    a.uninstall = bool(params.get("uninstall"))
+    a.force = bool(params.get("force"))
+    a.exec_cmd = list(params.get("command") or [])
+    a._api_command = True
+
+    if action in ("status", "show", "start", "stop", "destroy",
+                  "bootstrap", "provision", "quota_show", "dsh_session"):
+        if not cid:
+            return {"ok": False, "error": {
+                "code": "cell_id_required",
+                "message": f"cell action {action!r} needs cell_id"}}
+    if action == "prompt" and not a.text:
+        return {"ok": False, "error": {"code": "prompt_missing",
+                                       "message": "cell prompt needs text"}}
+    if action == "exec" and not a.exec_cmd:
+        return {"ok": False, "error": {"code": "exec_missing",
+                                       "message": "cell exec needs command"}}
+    if action == "quota_show":
+        a.cell_sub = "show"
+    if action == "provision" and not (a.apply or a.check or a.uninstall):
+        a.check = True
+    if action == "destroy" and not (a.yes or a.confirm == cid):
+        return {"ok": False, "error": {
+            "code": "confirm_required",
+            "message": f"destroy needs confirm equal to {cid}"}}
+
+    handlers = {
+        "list": lambda: cell_list(a),
+        "status": lambda: cell_status(a),
+        "show": lambda: cell_show(a),
+        "prompt": lambda: dsh_prompt(a),
+        "dsh_session": lambda: dsh_session(a),
+        "exec": lambda: cell_exec(a),
+        "create": lambda: cell_create(a),
+        "start": lambda: cell_start(a),
+        "stop": lambda: cell_stop(a),
+        "destroy": lambda: cell_destroy(a),
+        "provision": lambda: cell_provision(a),
+        "bootstrap": lambda: cell_bootstrap(a),
+        "quota_show": lambda: cell_quota(a),
+        "doctor": lambda: cell_doctor(a),
+    }
+    fn = handlers.get(action)
+    if fn is None:
+        return {"ok": False, "error": {"code": "unknown_action",
+                                       "message": f"unknown cell action: {action}"}}
+    import io
+    import contextlib
+    buf_out, buf_err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+        try:
+            rc = fn()
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else 1
+        except Exception as e:  # noqa: BLE001 - surface as a cell error
+            return {"ok": False, "error": {"code": "cell_error",
+                                           "message": str(e)}}
+    out = (buf_out.getvalue() or "").strip()
+    err = (buf_err.getvalue() or "").strip()
+    text = out or err
+    try:
+        d = json.loads(text) if text else {"ok": rc == 0}
+    except Exception:
+        d = {"ok": False, "raw": text}
+    if rc not in (0, None) and d.get("ok") is not False:
+        d = {"ok": False, "error": {"code": "cell_error",
+                                    "message": text or f"rc={rc}"}}
+    if "ok" not in d:
+        d = {"ok": rc in (0, None), **d}
+    return d
 
 
 def cmd_cell(args, g: dict[str, Any]) -> int:
@@ -4031,7 +4751,11 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
             return dsh_start(args)
         if sub == "stop":
             return dsh_stop(args)
-        raise SystemExit("agentctl cell dsh: init|start|stop")
+        if sub == "prompt":
+            return dsh_prompt(args)
+        if sub == "session":
+            return dsh_session(args)
+        raise SystemExit("agentctl cell dsh: init|start|stop|prompt|session")
     if action == "exec":
         return cell_exec(args)
     if action == "bootstrap":

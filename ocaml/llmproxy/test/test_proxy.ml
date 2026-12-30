@@ -645,6 +645,24 @@ let main () =
   check "unsubscribed stream receives no further events"
     (Eio.Stream.take_nonblocking sq = None);
 
+  (* --host parsing: dotted-quad -> raw bytes, invalid rejected *)
+  (let open Llmproxy in
+   let ok =
+     Proxy.ipv4_of_string "10.200.0.1" = Eio.Net.Ipaddr.of_raw
+       (String.init 4 (function 0 -> '\010' | 1 -> '\200' | 2 -> '\000' | _ -> '\001'))
+   in
+   check "--host ipv4 parses to the right raw bytes" ok;
+   let bad =
+     try ignore (Proxy.ipv4_of_string "999.1.1.1"); false
+     with Failure _ -> true
+   in
+   check "--host rejects an out-of-range ipv4" bad;
+   let bad2 =
+     try ignore (Proxy.ipv4_of_string "not-an-ip"); false
+     with Failure _ -> true
+   in
+   check "--host rejects a non-ipv4 string" bad2);
+
   Printf.printf "\n%d failure(s)\n%!" !failures;
   if !failures > 0 then exit 1
 
