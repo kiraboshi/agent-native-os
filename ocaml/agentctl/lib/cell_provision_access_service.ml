@@ -11,6 +11,6 @@ let access_fields ~cell_id ~cell =
     let exists = Sys.file_exists sudoers_path in
     let readable = exists && (try Unix.access sudoers_path [ Unix.R_OK ]; true with _ -> false) in
     let access = Tier2_access_contract.controller_access ~tier ~uid ~cell_dir:dir ~owner ~sudoers_exists:exists ~sudoers_readable:readable in
-    let sudo_nsenter_ok = false in
+    let sudo_nsenter_ok = Cell_tier2_probe_service.sudo_enter_ok ~cell_id in
     let fields = Tier2_access_contract.provision_check_access ~cell_id ~tier ~uid ~controller_access:access ~sudo_nsenter_ok in
     fields
