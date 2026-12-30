@@ -270,16 +270,34 @@ QEMU test VM as root where kernel privileges are needed):
   include under `runtime/xmpp-shared/vhosts/<id>.cfg.lua`, and skips the
   per-cell Prosody (documented degrade for >20 cells).
 
+Closed in this cycle:
+
+- **Bridge reliability + heartbeat gaps** — `cell_bridge.py` keeps unsent
+  envelopes in a durable spool (`comms/bridge-spool.jsonl`) and retries every
+  tick, so a parent restart does not lose reports; it also sends a signed
+  `bridge.heartbeat` envelope each interval. `cell bridge listen --gap-timeout
+  N` flags a cell that stops sending heartbeats once (`cell.report_gap`);
+  verified on the host by killing the relay and observing the audit record.
+- **Agent-token revocation on leak** — the token-leak audit now collects the
+  leaked `fbt_<cred_id>` ids, revokes each leaked per-agent token via
+  `DELETE /v1/tokens/{cred_id}` (with the still-valid operator token),
+  reissues them via `/v1/join`, and rotates the operator token through the
+  msgboard CLI `rotate-operator-token` (writing random text to
+  `operator.token` would break auth). Audited as `comms.token_revoke` /
+  `comms.token_reissue`. Verified with a real isolated msgboard.
+- **Shared-vhost host Prosody generator** — `cell comms shared-vhost
+  status|render|start|stop` generates the host-level shared Prosody config
+  (`runtime/xmpp-shared/prosody.cfg.lua`) with one VirtualHost include per
+  shared-vhost cell, and can start/stop that daemon.
+
 Still open (tracked here):
 
-- The shared-vhost path is a config/render + record degrade only: the
-  host-level shared Prosody daemon itself is not started by agentctl (a
-  deployment step).
-- `cell bridge` has no automatic retry/buffering across parent restarts
-  beyond the relay's "don't advance seq on send failure" behaviour; the
-  parent heartbeat-gap detection is not implemented.
-- Per-cell msgboard agent tokens are issued at `comms start`; reissue on
-  token-leak audit covers the operator token only (agent tokens are not
-  individually revoked yet).
-- The `--xmpp shared-vhost` include is not yet wired into a host Prosody
-  config generator (operator-level step).
+- The shared-vhost daemon is started/stopped by the controller command, but
+  the host-level Prosody binary and its data dirs are operator-provisioned
+  (the guest VM has no Prosody in the base snapshot).
+- The bridge relay's `sent_seq` resets on relay restart (it re-sends from the
+  chain head, which the parent dedupes by seq); the parent's gap detection is
+  a one-shot flag per gap, not a continuous health metric.
+- `cell comms shared-vhost` does not yet enforce per-VirtualHost resource
+  accounting in the shared daemon (the spec's "documented degrade" is a
+  config path, not a per-cell budget).
