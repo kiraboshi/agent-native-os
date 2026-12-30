@@ -168,6 +168,13 @@ let dsh_mode_arg = Arg.(value & opt string "queue" & info [ "mode" ] ~docv:"MODE
 let cell_dsh_session_t = Term.(const dsh_session $ root_arg_cell $ cell_id_arg)
 let cell_dsh_prompt_t = Term.(const dsh_prompt $ root_arg_cell $ cell_id_arg $ dsh_text_arg $ dsh_session_opt_arg $ dsh_mode_arg)
 
+let cell_provision root cid mode =
+  print_json (Cell_provision_service.run ~root ~cell_id:cid ~mode);
+  0
+
+let provision_mode_arg = Arg.(value & opt string "check" & info [ "mode" ] ~docv:"MODE")
+let cell_provision_t = Term.(const cell_provision $ root_arg_cell $ cell_id_arg $ provision_mode_arg)
+
 let cell_evidence root cid =
   print_json (Evidence_collect_service.run ~root ~cell_id:cid);
   0
@@ -275,6 +282,7 @@ let cell_cmd =
       Cmd.v (Cmd.info "destroy" ~doc:"Destroy a cell state root.") cell_destroy_t;
       Cmd.v (Cmd.info "exec" ~doc:"Run a one-shot command in a cell.") cell_exec_t;
       Cmd.v (Cmd.info "evidence" ~doc:"Collect cell evidence.") cell_evidence_t;
+      Cmd.v (Cmd.info "provision" ~doc:"Run cell provisioning checks/actions.") cell_provision_t;
       cell_comms_cmd;
       cell_dsh_cmd ]
 
