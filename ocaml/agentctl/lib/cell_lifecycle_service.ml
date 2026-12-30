@@ -62,16 +62,7 @@ let isolation_active ~cell =
     policy <> "none" && bwrap_available ()
 
 let isolated_argv ~cell_id ~cell argv =
-  if not (isolation_active ~cell) then argv
-  else
-    let tier = Json_util.string_default "tier" cell "same-uid" in
-    let uid = Json_util.int_default "uid" cell 0 in
-    let gid = Json_util.int_default "gid" cell 0 in
-    let cell_dir = match Json_util.member "root" cell with Some (`String r) -> r | _ -> "" in
-    if cell_dir = "" then argv
-    else
-      let root = Unix.geteuid () = 0 in
-      Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root ~tier ~uid ~gid argv
+  if not (isolation_active ~cell) then argv else Cell_isolation_service.wrap ~cell_id ~cell argv
 
 let read_credential key =
   let home = Option.value ~default:"/root" (Sys.getenv_opt "HOME") in

@@ -19,7 +19,17 @@ let wrap ~cell_id ~cell argv =
       let tier = Json_util.string_default "tier" cell "same-uid" in
       let uid = Json_util.int_default "uid" cell 0 in
       let gid = Json_util.int_default "gid" cell 0 in
-      Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root:(Unix.geteuid () = 0) ~tier ~uid ~gid argv
+      let runtime =
+        match Sys.getenv_opt "HOME" with
+        | Some h -> let p = Filename.concat h ".local/share/deepseek-harness/runtime" in if Sys.file_exists p && Sys.is_directory p then Some p else None
+        | None -> None
+      in
+      let stage =
+        match Json_util.member "root" cell with
+        | Some (`String r) -> let p = Filename.concat (Filename.concat (Filename.concat r "runtime") "cells") "msgboard" in if Sys.file_exists p && Sys.is_directory p then Some p else None
+        | _ -> None
+      in
+      Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root:(Unix.geteuid () = 0) ~tier ~uid ~gid ?dsh_runtime:runtime ?msgboard_stage:stage argv
 
 let record ~cell =
   Policy.isolation_record ~tier:(Json_util.string_default "tier" cell "same-uid") ~active:(active ~cell) ~cgroup_applied:false ~seccomp_supported:(Sys.file_exists "/proc/self/status")
