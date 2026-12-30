@@ -11,6 +11,27 @@ let access_ok ~controller_access = Json_util.bool_default "ok" controller_access
 let missing ~controller_access = Json_util.list_default "missing" controller_access
 let access_error ~cell_id ~verb ~uid ~missing = Printf.sprintf "cell %s is tier-2 (service-account) but the controller user (uid %d) lacks provisioned access (missing %s); cannot %s. Run the root provisioning step first:\n  %s\nThen re-check: agentctl cell provision %s --check" cell_id uid (String.concat ", " missing) verb (provision_cmd ~checkout_root:"." ~cell_id) cell_id
 let access_gate_error ~cell_id ~verb ~uid ~missing = Json_util.error "needs_root" (access_error ~cell_id ~verb ~uid ~missing)
+let provision_check_access ~(cell_id : string) ~(tier : string) ~(uid : int) ~(controller_access : Yojson.Safe.t) ~(sudo_nsenter_ok : bool) =
+  let required = tier = "service-account" && uid <> 0 in
+  if not required then []
+  else
+    let access = Json_util.with_ok true controller_access in
+    let access =
+      match access with
+      | `Assoc f -> `Assoc (("sudo_nsenter_ok", `Bool sudo_nsenter_ok) :: List.remove_assoc "sudo_nsenter_ok" f)
+      | j -> j
+    in
+    let hint =
+      if Json_util.bool_default "ok" controller_access false && sudo_nsenter_ok then []
+      else
+        [
+          ( "hint",
+            `String
+              (Printf.sprintf "Run: %s  (then re-run `agentctl cell provision %s --check`)"
+                 (provision_cmd ~checkout_root:"." ~cell_id) cell_id) );
+        ]
+    in
+    ("controller_access", access) :: hint
 let sudo_enter_argv ~netns_path = [ "sudo"; "-n"; "nsenter"; "--net=" ^ netns_path; "--"; "true" ]
 let sudo_enter_timeout = 5
 let sudo_enter_flag = "-n"
