@@ -76,10 +76,24 @@ let hypertext () =
   Alcotest.(check (float 0.001)) "guide score" 8.5 guide_ep.score;
   Alcotest.(check string) "top is guide" "guide.md" (List.hd eps).path
 
+let frontmatter_headings () =
+  let content =
+    "---\ntype: doc\ntitle: Demo\ndescription: x\ntags: [a]\nlinks:\n  guide: [doc:other]\n---\n\n# Demo\n\n## Section\n\nBody.\n"
+  in
+  let docs = Hypertext.build_documents [ Hypertext.{ path = "demo.md"; content } ] in
+  let d = List.hd docs in
+  Alcotest.(check (option string)) "title" (Some "Demo") d.Hypertext.title;
+  Alcotest.(check int) "headings exclude frontmatter" 2 d.Hypertext.heading_count;
+  let hs = Yojson.Safe.Util.to_list d.Hypertext.headings in
+  let texts = List.map (fun h -> Yojson.Safe.Util.member "text" h |> Yojson.Safe.Util.to_string) hs in
+  Alcotest.(check bool) "no yaml heading" false
+    (List.exists (fun t -> String.length t > 4 && String.sub t 0 5 = "type:") texts);
+  Alcotest.(check bool) "word count excludes frontmatter" true (d.Hypertext.word_count < 20)
+
 let () =
   Alcotest.run "core_markdown"
     [
       ("markdown", [ Alcotest.test_case "headings" `Quick headings; Alcotest.test_case "links" `Quick links ]);
       ("okf", [ Alcotest.test_case "frontmatter concept and edges" `Quick okf_frontmatter ]);
-      ("hypertext", [ Alcotest.test_case "link resolution and backlinks" `Quick hypertext ]);
+      ("hypertext", [ Alcotest.test_case "link resolution and backlinks" `Quick hypertext; Alcotest.test_case "frontmatter is not a heading" `Quick frontmatter_headings ]);
     ]
