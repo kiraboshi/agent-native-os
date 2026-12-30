@@ -68,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="cell_supervisor")
     ap.add_argument("--run", required=True, help="cell root")
     ap.add_argument("--log", required=True, help="supervisor log path")
+    ap.add_argument("--cgroup", default=None,
+                    help="cgroup v2 dir to place the supervisor + services in")
     args, rest = ap.parse_known_args(argv)
     services = _split_services(rest)
     if not services:
@@ -82,6 +84,13 @@ def main(argv: list[str] | None = None) -> int:
         (ctl_dir / sub).mkdir(parents=True, exist_ok=True)
     log_path = Path(args.log)
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    # Place ourselves (and therefore all children) into the cell cgroup.
+    if args.cgroup:
+        try:
+            (Path(args.cgroup) / "cgroup.procs").write_text(
+                f"{os.getpid()}\n")
+        except OSError:
+            pass
 
     procs: dict[str, subprocess.Popen] = {}
     order: list[str] = []
@@ -96,6 +105,12 @@ def main(argv: list[str] | None = None) -> int:
             p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, env=child_env)
             procs[name] = p
+            if args.cgroup:
+                try:
+                    with open(Path(args.cgroup) / "cgroup.procs", "a") as cf:
+                        cf.write(f"{p.pid}\n")
+                except OSError:
+                    pass
             if name not in order:
                 order.append(name)
             (run_dir / f"{name}.pid").write_text(f"{p.pid}\n")

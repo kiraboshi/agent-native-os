@@ -70,13 +70,28 @@ apply_account() {
     echo "provision-cell: cell.json uid missing or outside 20000-29999: '$uid'" >&2
     exit 1
   fi
+  # Create the matching group with the planned GID (the cell principal's
+  # gid must equal the planned uid so cell.json uid/gid match the account).
+  if ! getent group "$ACCOUNT" >/dev/null 2>&1; then
+    groupadd --system --gid "$uid" "$ACCOUNT" 2>/dev/null || true
+  fi
   if ! id "$ACCOUNT" >/dev/null 2>&1; then
-    useradd --system --uid "$uid" --no-create-home --home-dir /nonexistent \
-      --shell "$SHELL_BIN" --comment "agentctl cell $CELL_ID" "$ACCOUNT"
+    useradd --system --uid "$uid" --gid "$ACCOUNT" --no-create-home \
+      --home-dir /nonexistent --shell "$SHELL_BIN" \
+      --comment "agentctl cell $CELL_ID" "$ACCOUNT"
+  else
+    usermod --gid "$ACCOUNT" "$ACCOUNT" 2>/dev/null || true
   fi
   usermod --shell "$SHELL_BIN" --home /nonexistent "$ACCOUNT"
   usermod --groups "" "$ACCOUNT"
-  echo "OK       account $ACCOUNT uid=$uid"
+  # Record the actual gid in cell.json (it must be the planned uid).
+  local actual_gid
+  actual_gid=$(getent passwd "$ACCOUNT" | awk -F: '{print $4}')
+  if [ "$actual_gid" != "$uid" ]; then
+    echo "provision-cell: gid mismatch for $ACCOUNT: $actual_gid != $uid" >&2
+    exit 1
+  fi
+  echo "OK       account $ACCOUNT uid=$uid gid=$actual_gid"
 }
 
 apply_ownership() {
@@ -101,7 +116,7 @@ apply_netns() {
     echo "provision-cell: ip(8) not found; cannot create netns" >&2
     exit 1
   fi
-  if ! ip netns list | grep -qx "$NETNS"; then
+  if ! ip netns list 2>/dev/null | grep -qE "^${NETNS}([[:space:]]|$)"; then
     ip netns add "$NETNS"
   fi
   ip -n "$NETNS" link set lo up
@@ -145,9 +160,13 @@ apply_cgroup() {
     echo "DEGRADED cgroup: /sys/fs/cgroup not writable; limits unapplied"
     return 0
   fi
-  mkdir -p "$CGROUP"
-  # delegate controllers from the parent slice (best effort)
+  # Delegate the controllers down the tree: root -> agentctl-cells -> slice.
+  # (A child cgroup only gets a controller's limit files once the parent has
+  # delegated it via cgroup.subtree_control.)
   printf '+memory +pids +cpu +io\n' > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true
+  mkdir -p "$CGROOT"
+  printf '+memory +pids +cpu +io\n' > "$CGROOT/cgroup.subtree_control" 2>/dev/null || true
+  mkdir -p "$CGROUP"
   local mem pids cpu applied=() missing=()
   mem=$(to_bytes "$(cell_field cgroup.memory_max)")
   pids=$(cell_field cgroup.pids_max)
@@ -183,6 +202,111 @@ os.replace(tmp, p)
 PY
 }
 
+apply_egress() {
+  # Explicit egress allowlist (spec §4): veth from the cell netns to host
+  # bridge agentctl-cells0 + root-owned nftables allowlist. No egress entries
+  # => loopback-only (nothing to do). Best-effort: partial apply is rolled
+  # back and recorded degraded-no-egress, never fatal.
+  local egress
+  egress=$(python3 - "$CELL_JSON" <<'PYE'
+import json, sys
+try:
+    c = json.load(open(sys.argv[1]))
+except Exception:
+    print("")
+    sys.exit(0)
+print(";".join(str(x) for x in (c.get("network", {}).get("egress") or [])))
+PYE
+)
+  if [ -z "$egress" ]; then
+    echo "OK       egress none (loopback only)"
+    return 0
+  fi
+  if ! command -v nft >/dev/null 2>&1 || ! command -v ip >/dev/null 2>&1; then
+    echo "DEGRADED egress: nft(8)/ip(8) not found; egress allowlist unapplied"
+    record_egress "degraded-no-egress"
+    return 0
+  fi
+  local bridge="agentctl-cells0" table="agentctl-cell-$CELL_ID"
+  if ! ip link show "$bridge" >/dev/null 2>&1; then
+    ip link add "$bridge" type bridge 2>/dev/null || true
+    ip addr add 10.200.0.1/16 dev "$bridge" 2>/dev/null || true
+    ip link set "$bridge" up 2>/dev/null || true
+  fi
+  # Interface names are limited to 15 chars (IFNAMSIZ-1); use short names.
+  local short_id="${CELL_ID#c-}"
+  short_id="${short_id:0:8}"
+  local veth="vc-$short_id" peer="vp-$short_id"
+  if ! ip link show "$veth" >/dev/null 2>&1; then
+    ip link add "$veth" type veth peer name "$peer" 2>/dev/null || true
+    ip link set "$peer" netns "$NETNS" 2>/dev/null || true
+    ip link set "$veth" master "$bridge" 2>/dev/null || true
+    ip link set "$veth" up 2>/dev/null || true
+    ip netns exec "$NETNS" ip link set "$peer" up 2>/dev/null || true
+    ip netns exec "$NETNS" ip link set lo up 2>/dev/null || true
+  fi
+  # cell-side address + default route (10.200.0.1 is the bridge gateway)
+  local idx
+  idx=$(python3 - "$CELL_JSON" <<'PYE'
+import json, sys
+try:
+    c = json.load(open(sys.argv[1]))
+    print(int(c.get("index", 1)) % 250 + 2)
+except Exception:
+    print(2)
+PYE
+)
+  ip netns exec "$NETNS" ip addr replace "10.200.$idx.2/16" dev "$peer" 2>/dev/null || true
+  ip netns exec "$NETNS" ip route replace default via 10.200.0.1 dev "$peer" 2>/dev/null || true
+  # host-side forwarding + masquerade for the cell bridge
+  sysctl -qw net.ipv4.ip_forward=1 2>/dev/null || true
+  nft 'add table ip agentctl-cells-nat' 2>/dev/null || true
+  nft 'add chain ip agentctl-cells-nat postrouting { type nat hook postrouting priority 100; }' 2>/dev/null || true
+  nft 'add rule ip agentctl-cells-nat postrouting ip saddr 10.200.0.0/16 oifname != "agentctl-cells0" masquerade' 2>/dev/null || true
+  local rules="" entry daddr proto port
+  IFS=';' read -ra entries <<< "$egress"
+  for entry in "${entries[@]}"; do
+    [ -z "$entry" ] && continue
+    read -r daddr proto port <<< "$entry"
+    if [ -n "$daddr" ] && [ -n "$proto" ] && [ -n "$port" ]; then
+      rules+="    ip daddr $daddr $proto dport $port accept
+"
+    elif [ -n "$daddr" ]; then
+      rules+="    ip daddr $daddr accept
+"
+    fi
+  done
+  # The allowlist lives INSIDE the cell netns (an output drop rule in the
+  # host namespace would cut off the host's own networking).
+  ip netns exec "$NETNS" nft delete table inet "$table" 2>/dev/null || true
+  if printf 'table inet %s {\n  chain output {\n    type filter hook output priority 0; policy drop;\n    oifname "lo" accept\n%b  }\n}\n' "$table" "$rules" | ip netns exec "$NETNS" nft -f - 2>/dev/null; then
+    echo "OK       egress allowlist $table (${#entries[@]} entries)"
+    record_egress "applied"
+  else
+    ip netns exec "$NETNS" nft delete table inet "$table" 2>/dev/null || true
+    ip link del "$veth" 2>/dev/null || true
+    echo "DEGRADED egress: nftables apply failed; rolled back (degraded-no-egress)"
+    record_egress "degraded-no-egress"
+  fi
+  return 0
+}
+
+record_egress() {
+  python3 - "$CELL_JSON" "$1" <<'PYE'
+import json, os, sys
+p, state = sys.argv[1], sys.argv[2]
+try:
+    c = json.load(open(p))
+except Exception:
+    sys.exit(0)
+c.setdefault("network", {})["egress_state"] = state
+tmp = p + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(c, f, indent=2, sort_keys=True)
+os.replace(tmp, p)
+PYE
+}
+
 check_all() {
   local fail=0
   if id "$ACCOUNT" >/dev/null 2>&1; then
@@ -208,12 +332,25 @@ check_all() {
   else
     echo "MISSING  $CELL_DIR"; fail=1
   fi
-  if ip netns list 2>/dev/null | grep -qx "$NETNS"; then
+  if ip netns list 2>/dev/null | grep -qE "^${NETNS}([[:space:]]|$)"; then
     echo "OK       netns $NETNS"
   else
     echo "MISSING  netns $NETNS"; fail=1
   fi
   [ -d "$CGROUP" ] && echo "OK       cgroup $CGROUP" || echo "MISSING  cgroup $CGROUP (degraded)"
+  local egress_state
+  egress_state=$(python3 - "$CELL_JSON" <<'PYE'
+import json, sys
+try:
+    c = json.load(open(sys.argv[1]))
+    print(c.get("network", {}).get("egress_state", ""))
+except Exception:
+    print("")
+PYE
+)
+  if [ -n "$egress_state" ]; then
+    echo "OK       egress state $egress_state"
+  fi
   return $fail
 }
 
@@ -223,6 +360,7 @@ case "$ACTION" in
     apply_ownership
     apply_netns
     apply_cgroup
+    apply_egress
     echo "APPLIED cell $CELL_ID ($ACCOUNT)"
     ;;
   check)
@@ -230,6 +368,9 @@ case "$ACTION" in
     echo "OK       cell $CELL_ID provisioned"
     ;;
   uninstall)
+    ip netns exec "$NETNS" nft delete table inet "agentctl-cell-$CELL_ID" 2>/dev/null || true
+    _short="${CELL_ID#c-}"; _short="${_short:0:8}"
+    ip link del "vc-$_short" 2>/dev/null || true
     ip netns del "$NETNS" 2>/dev/null || true
     [ -d "$CGROUP" ] && rmdir "$CGROUP" 2>/dev/null || true
     if id "$ACCOUNT" >/dev/null 2>&1; then

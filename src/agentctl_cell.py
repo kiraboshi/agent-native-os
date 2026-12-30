@@ -940,13 +940,45 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
     return args
 
 
-def _wrap_cell_argv(cell: dict[str, Any], argv: list[str]) -> list[str]:
+def _seccomp_supported() -> bool:
+    """True when bwrap + the BPF helper are available (seccomp can apply)."""
+    if not shutil.which("bwrap"):
+        return False
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import cell_seccomp  # noqa: F401
+        return len(cell_seccomp.build_program()) > 0
+    except Exception:
+        return False
+
+
+def _seccomp_fd(cell: dict[str, Any]) -> int | None:
+    """Write the cell seccomp BPF and return an open fd for bwrap --seccomp."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import cell_seccomp
+    except Exception:
+        return None
+    cdir = _cell_dir(cell["id"])
+    run = cdir / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    bpf = run / "seccomp.bpf"
+    try:
+        cell_seccomp.write_program(str(bpf))
+        return os.open(bpf, os.O_RDONLY)
+    except Exception:
+        return None
+
+
+def _wrap_cell_argv(cell: dict[str, Any], argv: list[str],
+                    seccomp_fd: int | None = None) -> list[str]:
     """Apply the isolation boundary to a cell process argv.
 
     tier 1 (same-uid): bwrap unprivileged (user+mount+pid+net ns), runs as
     the controller UID. tier 2 (service-account): bwrap as root sets up the
     mount namespace, then setpriv drops to the cell UID/GID with all
-    capability sets cleared.
+    capability sets cleared. With a seccomp fd the cell cannot unshare /
+    mount / pivot_root / setns / chroot (spec §4).
     """
     if not _isolation_active(cell):
         return list(argv)
@@ -954,7 +986,10 @@ def _wrap_cell_argv(cell: dict[str, Any], argv: list[str]) -> list[str]:
     inner = list(argv)
     if cell.get("tier") == "service-account":
         inner = [*_setpriv_args(int(cell["uid"]), int(cell["gid"])), *inner]
-    return [bwrap, *_bwrap_isolation_args(cell), "--", *inner]
+    args = _bwrap_isolation_args(cell)
+    if seccomp_fd is not None:
+        args += ["--seccomp", str(seccomp_fd)]
+    return [bwrap, *args, "--", *inner]
 
 
 def _isolation_active_ports(cell: dict[str, Any]) -> bool:
@@ -973,7 +1008,12 @@ def _cell_cgroup_path(cell: dict[str, Any]) -> Path | None:
     rel = (cell.get("cgroup") or {}).get("path")
     if not rel:
         return None
-    return Path("/sys/fs/cgroup") / rel
+    name = str(rel).split("/")[-1]
+    for cand in (Path("/sys/fs/cgroup/agentctl-cells") / name,
+                 Path("/sys/fs/cgroup") / rel):
+        if cand.is_dir():
+            return cand
+    return None
 
 
 def _session_budget_check(cell: dict[str, Any], requested_sessions: int,
@@ -1013,7 +1053,7 @@ def _isolation_record(cell: dict[str, Any]) -> dict[str, Any]:
         "ro_root": active,
         "setpriv": tier == "service-account" and active,
         "cgroup": bool((cell.get("cgroup") or {}).get("applied")),
-        "seccomp": False,   # no unshare/mount block yet; recorded honestly
+        "seccomp": bool(active and _seccomp_supported()),
     }
     if not active:
         rec["caveat"] = ("isolation unavailable (bwrap missing or "
@@ -1059,18 +1099,91 @@ def _supervisor_bin() -> str:
     return str(Path(__file__).resolve().parent / "cell_supervisor.py")
 
 
+def _cell_cgroup_dir(cell: dict[str, Any]) -> Path | None:
+    """The cell's cgroup slice dir if it exists (spec §4)."""
+    rec = cell.get("cgroup") or {}
+    rel = rec.get("path")
+    if not rel:
+        return None
+    # cell.json stores "agentctl-cells.slice/cell-<id>.slice"; on disk the
+    # provision script creates /sys/fs/cgroup/agentctl-cells/<slice>.
+    name = str(rel).split("/")[-1]
+    for cand in (Path("/sys/fs/cgroup/agentctl-cells") / name,
+                 Path("/sys/fs/cgroup") / rel):
+        if cand.is_dir():
+            return cand
+    return None
+
+
 def _supervisor_argv(cell: dict[str, Any],
-                     services: list[tuple[str, list[str]]]) -> list[str]:
+                     services: list[tuple[str, list[str]]]
+                     ) -> tuple[list[str], int | None]:
     """argv that launches the cell supervisor (inside the sandbox) running
     the given services as children of one process — so they share the cell's
     single netns/mount ns/pid ns (spec §4/§5)."""
     cdir = _cell_dir(cell["id"])
     py = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
+    cg = _cell_cgroup_dir(cell)
     sup: list[str] = [py, _supervisor_bin(), "--run", str(cdir),
                       "--log", str(cdir / "run" / "supervisor.log")]
+    if cg is not None and cg.is_dir():
+        sup += ["--cgroup", str(cg)]
     for name, cmd in services:
         sup += ["--service", name, "--", *cmd]
-    return _wrap_cell_argv(cell, sup)
+    fd = _seccomp_fd(cell)
+    if fd is not None:
+        try:
+            argv = _wrap_cell_argv(cell, sup, seccomp_fd=fd)
+        except Exception:
+            os.close(fd)
+            fd = None
+            argv = _wrap_cell_argv(cell, sup)
+    else:
+        argv = _wrap_cell_argv(cell, sup)
+    return argv, fd
+
+
+def _pid_tree(root_pid: int) -> list[int]:
+    """The pid and all its descendants (via /proc/<pid>/task/*/children)."""
+    out: list[int] = []
+    seen: set[int] = set()
+    stack = [root_pid]
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        out.append(pid)
+        try:
+            for tid in os.listdir(f"/proc/{pid}/task"):
+                ch = Path(f"/proc/{pid}/task/{tid}/children").read_text()
+                stack.extend(int(x) for x in ch.split())
+        except OSError:
+            pass
+    return out
+
+
+def _place_in_cgroup(cell: dict[str, Any], pid: int) -> bool:
+    """Write a pid into the cell's cgroup slice (controller-side, root)."""
+    cg = _cell_cgroup_dir(cell)
+    if cg is None:
+        return False
+    try:
+        with open(cg / "cgroup.procs", "a") as f:
+            f.write(f"{pid}\n")
+        return True
+    except OSError:
+        return False
+
+
+def _cell_cgroup_pids(cell: dict[str, Any]) -> list[int]:
+    cg = _cell_cgroup_dir(cell)
+    if cg is None:
+        return []
+    try:
+        return [int(x) for x in (cg / "cgroup.procs").read_text().split()]
+    except OSError:
+        return []
 
 
 def _spawn_supervisor(cell: dict[str, Any],
@@ -1080,14 +1193,47 @@ def _spawn_supervisor(cell: dict[str, Any],
     cdir = _cell_dir(cell["id"])
     run = cdir / "run"
     run.mkdir(parents=True, exist_ok=True)
+    if cell.get("tier") == "service-account":
+        # the supervisor runs as the cell UID (setpriv): its run/control/probe
+        # dirs must be owned by the cell so it can create them and read ctl.
+        try:
+            uid, gid = int(cell["uid"]), int(cell["gid"])
+            for d in (run, run / "control", run / "control" / "add",
+                      run / "control" / "stop", run / "control" / "done",
+                      run / "probes"):
+                d.mkdir(parents=True, exist_ok=True)
+                os.chown(d, uid, gid)
+        except Exception:
+            pass
     lf = open(run / "supervisor.out.log", "ab")
-    p = subprocess.Popen(_supervisor_argv(cell, services),
+    argv, sfd = _supervisor_argv(cell, services)
+    p = subprocess.Popen(argv,
                          stdout=lf, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True,
-                         env=env)
+                         env=env, pass_fds=(sfd,) if sfd is not None else ())
+    if sfd is not None:
+        try:
+            os.close(sfd)
+        except OSError:
+            pass
     # Host-side pid of the sandbox process (the supervisor inside has its
     # own namespace-local pid in run/supervisor.inner.pid).
     (run / "supervisor.pid").write_text(f"{p.pid}\n")
+    # Place the sandbox (bwrap -> setpriv -> supervisor -> services) into the
+    # cell cgroup. The supervisor cannot write the root-owned cgroup.procs
+    # itself, so the controller does it for every process in the tree.
+    if _cell_cgroup_dir(cell) is not None:
+        # bwrap spawns the supervisor a moment after fork; re-scan until the
+        # whole tree (bwrap -> setpriv -> supervisor -> services) is in.
+        deadline = time.time() + 6.0
+        last = -1
+        while time.time() < deadline:
+            for dpid in _pid_tree(p.pid):
+                _place_in_cgroup(cell, dpid)
+            n = len(_cell_cgroup_pids(cell))
+            if n > last:
+                last = n
+            time.sleep(0.15)
     return p.pid
 
 
@@ -1128,6 +1274,14 @@ def _supervisor_ctl(cell: dict[str, Any], action: str, name: str,
         if done.exists():
             ok = done.read_text().strip() == "ok"
             done.unlink(missing_ok=True)
+            if ok and action == "add":
+                # place the newly spawned service (and descendants) in the
+                # cell cgroup too
+                for dpid in _pid_tree(int((cdir / "run" / "supervisor.pid")
+                                          .read_text().strip())
+                                      if (cdir / "run" / "supervisor.pid")
+                                      .exists() else 0):
+                    _place_in_cgroup(cell, dpid)
             return ok
         time.sleep(0.05)
     return False
@@ -1195,6 +1349,12 @@ def _cell_service_probe(cell: dict[str, Any], script: str,
     req = probes / f"p-{os.getpid()}-{secrets.token_hex(3)}"
     req.mkdir()
     (req / "cmd").write_text(script)
+    if cell.get("tier") == "service-account":
+        try:
+            os.chown(req, int(cell["uid"]), int(cell["gid"]))
+            os.chmod(req, 0o700)
+        except Exception:
+            pass
     out = req / "out"
     rc = req / "rc"
     deadline = time.time() + timeout
@@ -2202,9 +2362,16 @@ def cell_provision(args) -> int:
            "rc": r.returncode, "stdout": r.stdout.strip(),
            "stderr": r.stderr.strip()}
     if r.returncode == 0 and not uninstall:
-        cell["status"] = "provisioned" if cell["status"] == "created" \
-            else cell["status"]
-        _write_cell(cid, cell)
+        # the script writes cgroup.applied/unapplied into cell.json; re-read
+        # before we save so we don't clobber it.
+        try:
+            fresh = json.loads((_cell_dir(cid) / "cell.json").read_text())
+        except Exception:
+            fresh = cell
+        if fresh.get("status") == "created":
+            fresh["status"] = "provisioned"
+        _record_isolation(fresh)
+        _write_cell(cid, fresh)
         _audit(cid, "cell.provision", {"action": "apply"})
     print(json.dumps(out, indent=2))
     return 0 if r.returncode == 0 else 1

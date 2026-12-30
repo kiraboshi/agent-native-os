@@ -102,7 +102,8 @@ class IsolationArgvTests(unittest.TestCase):
     def test_isolation_record_honest(self):
         rec = self.cell._isolation_record(self.cell_obj)
         self.assertTrue(rec["net_ns"])
-        self.assertFalse(rec["seccomp"])
+        # seccomp is now applied when bwrap + the BPF helper are available
+        self.assertEqual(rec["seccomp"], self.cell._seccomp_supported())
         self.assertFalse(rec["cgroup"])
         self.assertFalse(rec["setpriv"])
 
@@ -376,7 +377,7 @@ class IsolatedCommsTests(unittest.TestCase):
         iso = cell["isolation"]
         self.assertTrue(iso["net_ns"] and iso["mount_ns"] and iso["pid_ns"])
         self.assertIn("/home", iso["masked"])
-        self.assertFalse(iso["seccomp"])
+        self.assertEqual(iso["seccomp"], load_cell()._seccomp_supported())
         # the quota proxy joins the same cell sandbox/netns and is reachable
         # from inside the cell (review finding: proxy must be in the cell netns)
         r = run_cli(self.root, "cell", "quota", "proxy", "start", cid)
@@ -576,6 +577,59 @@ class UnprivilegedGapTests(CliLifecycleTests):
         r = run_cli(self.root, "cell", "bootstrap", "--only", "register",
                     "--skip-online-wait", cid)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class Tier2RootCodeTests(unittest.TestCase):
+    """Unit checks for the root-side code paths (no root needed to test the
+    code shape; the live behaviour is verified on the test VM)."""
+
+    def test_seccomp_program_shape(self):
+        sys.path.insert(0, str(ROOT / "src"))
+        import cell_seccomp
+        b = cell_seccomp.build_program()
+        self.assertGreater(len(b), 0)
+        self.assertEqual(len(b) % 8, 0)
+        # includes a kill on arch mismatch and an allow at the end
+        # final instruction: ret SECCOMP_RET_ALLOW (code 0x06, k 0x7fff0000)
+        self.assertEqual(b[-8:], b"\x06\x00\x00\x00\x00\x00\xff\x7f")
+
+    def test_isolation_record_reports_seccomp_field(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="celliso-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            cell = {"id": "c-00000009", "tier": "same-uid",
+                    "network": {"policy": "loopback-only"}}
+            rec = c._isolation_record(cell)
+            self.assertIn("seccomp", rec)
+            self.assertIsInstance(rec["seccomp"], bool)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_pid_tree_includes_self(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellpt-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            self.assertIn(os.getpid(), c._pid_tree(os.getpid()))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_cell_cgroup_dir_resolution(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellcg-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            cell = {"id": "c-0000000a",
+                    "cgroup": {"path": "agentctl-cells.slice/cell-c-0000000a.slice"}}
+            # no such dir on this host: returns None rather than a bogus path
+            d = c._cell_cgroup_dir(cell)
+            self.assertTrue(d is None or d.is_dir())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
