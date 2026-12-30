@@ -1021,6 +1021,57 @@ def _comms_ports(cell: dict[str, Any]) -> tuple[int, int]:
     return cell["ports"]["xmpp_c2s"], cell["ports"]["msgboard"]
 
 
+def _comms_audit(cid: str, action: str, detail: dict[str, Any]) -> None:
+    """Append to the comms hash chain (spec/cell.md §5/§8)."""
+    cdir = _cell_dir(cid)
+    _chain_append(cdir / "comms" / "audit" / "comms.jsonl",
+                  {"cell_id": cid, "actor": "cell-controller",
+                   "action": action, "detail": detail})
+
+
+def _ensure_accounts(cell: dict[str, Any], names: list[str]) -> dict[str, str]:
+    """Controller-only account provisioning (prosodyctl register) with random
+    passwords kept 0600 in the cell's agent-xmpp/accounts.json."""
+    cid = cell["id"]
+    cdir = _cell_dir(cid)
+    acct_file = cdir / "agent-xmpp" / "accounts.json"
+    accts: dict[str, Any] = {}
+    if acct_file.exists():
+        try:
+            accts = json.loads(acct_file.read_text())
+        except Exception:
+            accts = {}
+    cfg = cdir / "comms" / "prosody" / "prosody.cfg.lua"
+    env = dict(os.environ, PROSODY_CONFIG=str(cfg))
+    created: dict[str, str] = {}
+    for name in names:
+        if name in accts and accts[name].get("password"):
+            created[name] = accts[name]["password"]
+            continue
+        pw = secrets.token_urlsafe(18)
+        r = subprocess.run([_prosodyctl_bin(), "register", name,
+                            cell["xmpp"]["domain"], pw],
+                           capture_output=True, text=True, env=env, timeout=30)
+        if r.returncode != 0:
+            # the account may already exist in the datastore; keep the
+            # generated password so the controller stays consistent.
+            pass
+        accts[name] = {"jid": f"{name}@{cell['xmpp']['domain']}",
+                       "password": pw}
+        created[name] = pw
+        _comms_audit(cid, "comms.account.create",
+                     {"jid": accts[name]["jid"],
+                      "password_sha256":
+                          hashlib.sha256(pw.encode()).hexdigest()})
+    acct_file.parent.mkdir(exist_ok=True)
+    acct_file.write_text(json.dumps(accts, indent=2))
+    try:
+        os.chmod(acct_file, 0o600)
+    except OSError:
+        pass
+    return created
+
+
 def comms_start(args) -> int:
     cid = _cid(args)
     cell = _read_cell(cid)
@@ -1079,6 +1130,13 @@ def comms_start(args) -> int:
     _record_isolation(cell)
     _write_cell(cid, cell)
     _audit(cid, "comms.start", started)
+    _comms_audit(cid, "comms.start", {"c2s_port": c2s, "msgboard": mport})
+    # Spec §5: accounts are controller-provisioned at start (no in-band
+    # registration); passwords stay 0600 in agent-xmpp/accounts.json.
+    try:
+        _ensure_accounts(cell, ["cell-lead", "cell-controller"])
+    except Exception as e:  # noqa: BLE001
+        started["accounts_error"] = str(e)
     print(json.dumps({"ok": True, "cell": cid, "started": started},
                      indent=2))
     return 0
@@ -1172,6 +1230,7 @@ def comms_stop(args) -> int:
         cell["status"] = "stopped"
         _write_cell(cid, cell)
     _audit(cid, "comms.stop", {"stopped": stopped})
+    _comms_audit(cid, "comms.stop", {"stopped": stopped})
     print(json.dumps({"ok": True, "cell": cid, "stopped": stopped},
                      indent=2))
     return 0
@@ -1243,6 +1302,10 @@ def comms_register(args) -> int:
     _audit(cid, "comms.account.create",
            {"jid": accts[name]["jid"],
             "password_sha256": hashlib.sha256(password.encode()).hexdigest()})
+    _comms_audit(cid, "comms.account.create",
+                 {"jid": accts[name]["jid"],
+                  "password_sha256":
+                      hashlib.sha256(password.encode()).hexdigest()})
     print(json.dumps({"ok": True, "jid": accts[name]["jid"]}))
     return 0
 
@@ -1377,6 +1440,15 @@ def _cell_env(cell: dict[str, Any]) -> dict[str, str]:
         "CELL_MSGBOARD_URL": f"http://127.0.0.1:{mport}",
         "CELL_DSH_WEB_URL": f"http://127.0.0.1:{dsh_web}",
     }
+    acct_file = cdir / "agent-xmpp" / "accounts.json"
+    if acct_file.exists():
+        try:
+            accts = json.loads(acct_file.read_text())
+            pw = (accts.get("cell-lead") or {}).get("password")
+            if pw:
+                env["AGENT_XMPP_PASSWORD"] = pw
+        except Exception:
+            pass
     # Spec §7: the cell profile only ever holds the proxy key (dummy key
     # from the provider's point of view); the real provider key stays in the
     # controller-owned quota-proxy state.
