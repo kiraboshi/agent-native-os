@@ -355,7 +355,7 @@ let cell_reprovision_t = Term.(const cell_reprovision $ root_arg_cell $ cell_id_
 let cell_bridge root action socket timeout once =
   match action with
   | "status" -> print_json (Cell_bridge_service.status ~root); 0
-  | "listen" -> print_json (Cell_bridge_listener_service.run ~root ~socket ~timeout ~once); 0
+  | "listen" -> print_json (Cell_bridge_listener_service.run ~root ~socket ~timeout ~once ()); 0
   | _ -> fail "bridge_error" ("unknown bridge action: " ^ action)
 let cell_bridge_action_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"ACTION")
 let cell_bridge_socket_arg = Arg.(value & opt (some string) None & info [ "bridge-socket" ] ~docv:"PATH")

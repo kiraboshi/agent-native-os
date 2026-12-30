@@ -3,7 +3,7 @@ let with_root f = let d=Filename.temp_file "agentctl-bridge-listener-" "" in Sys
 let () = with_root (fun root ->
   let sock = Filename.concat root "bridge.sock" in
   let pid = Unix.fork () in
-  if pid = 0 then (ignore (Cell_bridge_listener_service.run ~root ~socket:(Some sock) ~timeout:0.2 ~once:true); exit 0);
+  if pid = 0 then (ignore (Cell_bridge_listener_service.run ~root ~socket:(Some sock) ~timeout:0.2 ~once:true ~gap_timeout:5.0 ~cell:"c-1" ()); exit 0);
   let rec wait n = if Sys.file_exists sock || n <= 0 then () else (Unix.sleepf 0.02; wait (n-1)) in
   wait 50;
   let s = Unix.socket Unix.PF_UNIX Unix.SOCK_DGRAM 0 in
