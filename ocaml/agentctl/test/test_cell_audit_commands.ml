@@ -11,6 +11,7 @@ let test_audit_commands () =
   check (Json_util.string_default "head_hash" a "" = "h2") "head update";
   let d = Cell_audit_commands.audit_broken_detail ~chains:[ ("a", `Assoc [ ("ok", `Bool false); ("reason", `String "bad") ]) ] in
   check (match d with `Assoc f -> List.mem_assoc "chains" f | _ -> false) "detail";
+  check (Cell_audit_commands.audit_broken_detail ~chains:[ ("a", `Assoc [ ("ok", `Bool true) ]) ] = `Assoc [ ("chains", `Assoc []) ]) "empty detail";
   check (Cell_audit_commands.audit_verify_exit false = 1) "exit"
 
 let () = test_audit_commands (); print_endline "ok - cell audit commands"
