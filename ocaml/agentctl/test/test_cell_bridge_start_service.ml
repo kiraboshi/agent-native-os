@@ -7,5 +7,6 @@ let () = with_root (fun root ->
   | Ok cell ->
       let cid = Json_util.string_default "id" cell "" in
       let r = Cell_bridge_start_service.run ~root ~cell_id:cid in
-      (match r with Ok j -> ignore (Json_util.int_default "pid" j 0) | Error _ -> failwith "start");
+      let pid = match r with Ok j -> Json_util.int_default "pid" j 0 | Error _ -> failwith "start" in
+      if pid > 0 then (try Unix.kill pid Sys.sigterm with _ -> ());
       print_endline "ok - cell bridge start service")

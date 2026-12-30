@@ -14,10 +14,11 @@ let run ~root ~cell_id =
       State_store.rec_mkdir (Filename.dirname socket);
       let key = Option.value ~default:"" (State_store.read_file key_path) in
       let key = String.trim key in
+      let binary = Sys.executable_name in
       let pid = Unix.fork () in
       if pid = 0 then (
-        let rc = Sys.command (Printf.sprintf "exec agentctl cell bridge listen --bridge-socket %s --bridge-key %s --cell %s" (Filename.quote socket) (Filename.quote key) (Filename.quote cell_id)) in
-        exit rc);
+        let argv = [| binary; "cell"; "bridge"; "listen"; "--bridge-socket"; socket; "--bridge-key"; key; "--cell"; cell_id |] in
+        Unix.execv binary argv);
       State_store.rec_mkdir (Filename.concat cdir "run");
       let pid_path = Filename.concat (Filename.concat cdir "run") "bridge.pid" in
       let oc = open_out pid_path in output_string oc (string_of_int pid); close_out oc;
