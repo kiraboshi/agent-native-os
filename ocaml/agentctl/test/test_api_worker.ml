@@ -43,4 +43,28 @@ let test_errors () =
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":18,\"action\":\"list\",\"params\":[[\"a\",[\"b\"]]]}" in
   check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool true) | _ -> false) | _ -> false) "nested value pair params"
 
-let () = test_errors (); print_endline "ok - api worker"
+let test_bootstrap_params () =
+  let d = Filename.temp_file "agentctl-api-bootstrap-" "" in
+  Sys.remove d;
+  Unix.mkdir d 0o700;
+  let cleanup () = ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote d))) in
+  (try
+     let spec = Spec.parse Spec.default_toml in
+     match Cell_create.create ~root:d ~euid:1000 ~egid:1000 spec with
+     | Error _ -> failwith "create"
+     | Ok cell ->
+         let cid = Json_util.string_default "id" cell "" in
+         let line =
+           Api_worker.handle_line ~root:d
+             (Printf.sprintf "{\"id\":1,\"action\":\"bootstrap\",\"params\":{\"cell_id\":\"%s\",\"only\":\"register\",\"skip_online_wait\":true}}" cid)
+         in
+         let out = match line with `Assoc f -> Option.get (List.assoc_opt "out" f) | _ -> failwith "response" in
+         check (Json_util.bool_default "ok" out false) "bootstrap register via worker";
+         let c = match State_store.read_cell d cid with Ok c -> c | Error _ -> failwith "read" in
+         check (Json_util.string_default "status" c "" = "active") "active after register";
+         cleanup ()
+   with e ->
+     cleanup ();
+     raise e)
+
+let () = test_errors (); test_bootstrap_params (); print_endline "ok - api worker"

@@ -32,7 +32,15 @@ let test_validation () =
   let r = req "exec" (`Assoc [ ("command", `String "ab") ]) in
   check (r.command = [ "a"; "b" ]) "string command";
   let r = req "show" (`Assoc [ ("cell_id", `Int 123) ]) in
-  check (r.cell_id = Some "123") "numeric id"
+  check (r.cell_id = Some "123") "numeric id";
+  let r = req "bootstrap" (`Assoc [ ("cell_id", `String "c-00000001"); ("only", `String "seed,register"); ("online_timeout", `Float 5.0); ("skip_online_wait", `Bool true) ]) in
+  check (r.only = Some "seed,register") "bootstrap only";
+  check (r.online_timeout = 5.0) "bootstrap timeout";
+  check r.skip_online_wait "bootstrap skip wait";
+  let r = req "bootstrap" (`Assoc [ ("cell_id", `String "c-00000001"); ("online_timeout", `Int 0) ]) in
+  check (r.online_timeout = 60.0) "bootstrap zero timeout defaults";
+  let r = req "bootstrap" (`Assoc [ ("cell_id", `String "c-00000001"); ("skip_online_wait", `Int 1) ]) in
+  check r.skip_online_wait "bootstrap truthy skip wait"
 
 let test_actions () =
   check (Api.dispatch_action (req "quota_show" (`Assoc [])) = Cli_dispatch.Quota) "quota";

@@ -116,7 +116,7 @@ let run ?(online_timeout = 60.0) ?(skip_online_wait = false) ~root ~cell_id ~onl
                       | Error e -> Error e
                       | Ok () ->
                           if skip_online_wait || online_wait ~root ~cell_id ~timeout:online_timeout then
-                            (if skip_online_wait then loop rest else match ok_step "online" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
+                            (if skip_online_wait then loop rest else match ok_step "online" (Bootstrap_tail_contract.online_wait_detail ~timeout:online_timeout) with Ok () -> loop rest | Error e -> Error e)
                           else fail "seed" (Bootstrap_tail_contract.online_timeout_error ~timeout:online_timeout))
               | "register" -> (
                   let c = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> cell in

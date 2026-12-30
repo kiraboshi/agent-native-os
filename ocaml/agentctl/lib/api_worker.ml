@@ -112,7 +112,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
       | "bootstrap" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'bootstrap' needs cell_id"
-          | Some cid -> Json_util.with_ok true (Cell_bootstrap_service.run ~root ~cell_id:cid ~only:None ()))
+          | Some cid -> Json_util.with_ok true (Cell_bootstrap_service.run ~root ~cell_id:cid ~only:r.only ~online_timeout:r.online_timeout ~skip_online_wait:r.skip_online_wait ()))
       | "provision" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'provision' needs cell_id"
