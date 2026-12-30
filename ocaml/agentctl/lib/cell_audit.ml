@@ -1,6 +1,17 @@
 (** Pure verification for cell audit, mirror, and bridge records. *)
 
 let cell_verify_chain (path : string) : Yojson.Safe.t =
+  if not (Sys.file_exists path) then
+    `Assoc
+      [
+        ("path", `String path);
+        ("ok", `Bool false);
+        ("records", `Int 0);
+        ("first_bad_seq", `Null);
+        ("reason", `String "chain does not exist");
+        ("last_hash", `Null);
+      ]
+  else
   let lines = Audit.read_lines path |> List.filter (fun l -> String.trim l <> "") in
   let records = List.length lines in
   let prev = ref "" in
