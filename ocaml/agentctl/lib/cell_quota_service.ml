@@ -49,6 +49,13 @@ let rewrite_profile ~root ~cell_id ~cell =
 
 let proxy ~root ~cell_id ~cell =
   let gw = gateway_url () in
+  let cell =
+    if gw <> "" then
+      let updated, changed = Cell_quota_egress_service.ensure ~cell ~url:gw in
+      if changed then State_store.write_cell root cell_id updated;
+      updated
+    else cell
+  in
   if gw <> "" then `Assoc [ ("started", `Bool false); ("skipped", `String "shared-gateway"); ("gateway", `String gw) ]
   else
   let setup = if gw <> "" then Cell_quota_setup_service.setup_gateway ~root ~cell_id ~cell ~gateway:gw else Cell_quota_setup_service.setup ~root ~cell_id ~cell in
