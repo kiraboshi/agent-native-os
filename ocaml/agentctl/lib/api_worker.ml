@@ -25,10 +25,12 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
           | Error p -> Json_util.error "cell_error" ("agentctl cell: cannot read spec: [Errno 2] No such file or directory: '" ^ p ^ "'")
           | Ok spec_text ->
               let spec = Spec.parse spec_text in
-              (match Cell_create.create ~root ~euid:(Unix.geteuid ()) ~egid:(Unix.getegid ()) spec with
-              | Ok j -> Json_util.with_ok true j
-              | Error (`Spec_invalid errs) -> Json_util.error "spec_invalid" (String.concat "; " errs)
-              | Error (`Alloc_exhausted e) -> Json_util.error "alloc_exhausted" e))
+              if spec.Spec.version <> 1 then `Assoc [ ("ok", `Bool false) ]
+              else
+                (match Cell_create.create ~root ~euid:(Unix.geteuid ()) ~egid:(Unix.getegid ()) spec with
+                | Ok j -> Json_util.with_ok true j
+                | Error (`Spec_invalid errs) -> Json_util.error "spec_invalid" (String.concat "; " errs)
+                | Error (`Alloc_exhausted e) -> Json_util.error "alloc_exhausted" e))
       | "destroy" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_error" "missing cell id"
