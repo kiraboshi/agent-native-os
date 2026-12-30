@@ -1023,3 +1023,9 @@
  (name test_approval_gui_service)
  (modules test_approval_gui_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_timeout_service)
+ (modules test_approval_timeout_service)
+ (libraries agentctl_core yojson unix str))
