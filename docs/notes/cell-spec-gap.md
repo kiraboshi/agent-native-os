@@ -240,16 +240,46 @@ QEMU test VM as root where kernel privileges are needed):
   mirror lag → QUARANTINED, `audit.verified:false` → QUARANTINED; `--watch`
   polling with `--interval`.
 
+Closed in this cycle (verified on the host where unprivileged, and on the
+QEMU test VM as root where kernel privileges are needed):
+
+- **`/proc` hidepid=2** — tier-2 runs a root pre-exec (`/bin/sh -c 'mount -o
+  remount,hidepid=2 /proc; exec "$@"'`) inside the sandbox before setpriv
+  drops privileges; verified on the VM (`hidepid=invisible` in
+  /proc/mounts). Tier-1 gets a private pid ns instead (recorded
+  `isolation.hidepid = "2" | "pidns"`).
+- **msgboard `/v1/join` agent tokens** — `comms start` issues a per-agent
+  bearer token for `cell-lead` / `cell-controller` via an invite created
+  with the operator token and redeemed at `/v1/join`; tokens are kept 0600
+  in `comms/msgboard/agent-tokens.json`, `CELL_MSGBOARD_TOKEN` is injected
+  into the DSH env, and the operator token stays controller-side.
+- **cell→parent bridge** — `src/cell_bridge.py` tails `comms/audit/comms.jsonl`
+  and pushes HMAC-signed envelopes `{cell_id, seq, hash, kind, payload, ts}`
+  to the parent's Unix datagram socket (`cell bridge start <id>`); the parent
+  (`cell bridge listen|drain`) verifies the signature, enforces seq
+  continuity (duplicates ignored), and audits `cell.report` (bad signature →
+  `cell.report_bad_sig`). One-way only: the parent never writes back.
+- **root-owned append-via-socket mirror** — `cell mirror listen` binds a Unix
+  stream socket owned by the controller; tier-2 cells send sealed records
+  and the controller (the only writer) calls `_mirror_append`.
+- **Clone credential rotation** — cloning now also drops the copied
+  msgboard `board-data/` (operator token + DB), `agent-tokens.json` and
+  `comms/bridge.key` so the clone gets fresh credentials at comms start.
+- **shared-vhost Prosody degrade** — `cell comms start --xmpp shared-vhost`
+  records `xmpp.mode = "shared-vhost"`, renders a per-cell VirtualHost
+  include under `runtime/xmpp-shared/vhosts/<id>.cfg.lua`, and skips the
+  per-cell Prosody (documented degrade for >20 cells).
+
 Still open (tracked here):
 
-- **Root-owned append-via-socket** audit for tier-2 (the mirror chain is
-  controller-owned; a root-owned unix-datagram transport is not implemented).
-- **`/proc` hidepid=2** remount for cells.
-- **msgboard `/v1/join` bearer tokens** for cell agents (cells currently use
-  the operator token file; per-agent tokens are not issued by agentctl).
-- **cell→parent bridge** (XMPP/msgboard relay between a cell and the
-  controller fleet).
-- **Cross-cell gateway** / shared-vhost Prosody degrade (`--xmpp
-  shared-vhost`).
-- **Clone**: operator-token rotation on clone (XMPP passwords are
-  regenerated; msgboard tokens are not yet).
+- The shared-vhost path is a config/render + record degrade only: the
+  host-level shared Prosody daemon itself is not started by agentctl (a
+  deployment step).
+- `cell bridge` has no automatic retry/buffering across parent restarts
+  beyond the relay's "don't advance seq on send failure" behaviour; the
+  parent heartbeat-gap detection is not implemented.
+- Per-cell msgboard agent tokens are issued at `comms start`; reissue on
+  token-leak audit covers the operator token only (agent tokens are not
+  individually revoked yet).
+- The `--xmpp shared-vhost` include is not yet wired into a host Prosody
+  config generator (operator-level step).
