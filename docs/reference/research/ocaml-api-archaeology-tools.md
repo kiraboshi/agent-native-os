@@ -4,7 +4,7 @@ title: "OCaml API archaeology: tools that stop agents digging through compiled a
 description: Survey of OCaml API inspection tools and a layered strategy for agents on this host.
 tags: [ocaml, api, archaeology, tools, agents]
 links:
-  env: [doc:research/nix-ocaml-env-guidance]
+  env: [doc:docs/reference/research/nix-ocaml-env-guidance]
 status: current
 last_verified: 2026-12-30
 ---

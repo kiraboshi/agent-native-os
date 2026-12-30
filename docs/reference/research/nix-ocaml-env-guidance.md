@@ -4,7 +4,7 @@ title: Nix OCaml environment on this host — durable guidance
 description: Research notes for building and using ocaml/llmproxy with Nix on this host.
 tags: [nix, ocaml, env, dune, host]
 links:
-  llmproxy: [doc:llmproxy]
+  llmproxy: [doc:docs/reference/llmproxy]
 status: current
 last_verified: 2026-12-30
 ---

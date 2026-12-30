@@ -4,11 +4,11 @@ title: llmproxy — in-house LLM gateway
 description: Contract of the OCaml LLM gateway - providers, pricing, proxy keys, quotas, ledger, dashboard, cellquota role.
 tags: [reference, llmproxy, ocaml, gateway, quota, ledger]
 status: current
-supersedes: [doc:llmproxy]
+supersedes: [doc:docs/reference/llmproxy]
 last_verified: 2026-12-30
 links:
-  guide: [doc:llmproxy-dsh-setup]
-  env: [doc:research/nix-ocaml-env-guidance]
+  guide: [doc:docs/reference/llmproxy-dsh-setup]
+  env: [doc:docs/reference/research/nix-ocaml-env-guidance]
 ---
 
 # llmproxy — in-house LLM gateway

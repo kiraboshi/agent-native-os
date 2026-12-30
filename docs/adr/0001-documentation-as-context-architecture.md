@@ -6,7 +6,7 @@ tags: [adr, documentation, governance, okf]
 status: accepted
 date: 2026-12-30
 links:
-  policy: [decision:adr/0006-okf-front-matter-for-library]
+  policy: [decision:docs/adr/0006-okf-front-matter-for-library]
 ---
 
 # ADR-0001: Documentation as context architecture

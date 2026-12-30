@@ -4,10 +4,10 @@ title: Knowledge system architecture
 description: The agentkb library and session-memory service behind the dsh-knowledge plugin.
 tags: [reference, knowledge, agentkb, memory, okf, search]
 status: current
-supersedes: [doc:knowledge-system]
+supersedes: [doc:docs/reference/knowledge-system]
 last_verified: 2026-12-30
 links:
-  plugin: [doc:dsh-integration]
+  plugin: [doc:docs/reference/dsh-integration]
 ---
 
 # Knowledge system architecture
@@ -30,7 +30,7 @@ Each base has **generations**: a rebuild builds a new generation and swaps it in
 
 ## Pipeline
 
-- **Library sync**: read the Git default branch at the registered path (`docs/` by default; whole repository only if registered so); parse Markdown including OKF front matter (`type`, `title`, `description`, `tags`, `status`, `supersedes`, `depends_on`, `relaxes`, `links`, `derived_from`, `promoted_from`; library references `doc:`/`decision:`/`plan:`/`evaluation:` resolve to concept paths — `doc:` ids are paths under `docs/`); index with BM25; build the discovery snapshot (RAKE phrases, concept aggregation, typed edges `supersedes`, `depends_on`, `relaxes`, `library_link`, `markdown_link`, `citation`, `derived_from`, `promoted_from`, clusters, entrypoints). Worktree edits are current in the checkout, not in the library, until merged.
+- **Library sync**: read the Git default branch at the registered path (`docs/` by default; whole repository only if registered so); parse Markdown including OKF front matter (`type`, `title`, `description`, `tags`, `status`, `supersedes`, `depends_on`, `relaxes`, `links`, `derived_from`, `promoted_from`; library references `doc:`/`decision:`/`plan:`/`evaluation:` resolve to concept paths — written repo-root-relative (`doc:docs/reference/sandbox`, `decision:docs/adr/0002-...`), which is how the whole-repository registration (ADR-0006) resolves them; under the current `docs/`-only registration a root-relative reference does not resolve); index with BM25; build the discovery snapshot (RAKE phrases, concept aggregation, typed edges `supersedes`, `depends_on`, `relaxes`, `library_link`, `markdown_link`, `citation`, `derived_from`, `promoted_from`, clusters, entrypoints). Worktree edits are current in the checkout, not in the library, until merged.
 - **Memory sync**: discover harness session logs, reduce events into turns (redact, bound, 400 most recent turns per thread), index into the central `sessions` base with project/engine/origin as metadata. Runs on a systemd timer (`systemd/agentkb-memory-sync.timer`, every 20 minutes) and on a DSH `session/event` `turn/end` nudge (throttled, needs the memory token).
 - **Turn summaries**: extractive, not distilled.
 - **Jobs**: sync, rebuild and memory-sync are leased jobs; backup is a `pg_dump` unit (`systemd/agentkb-backup.timer`); `systemd/agentkb*.service|timer`.

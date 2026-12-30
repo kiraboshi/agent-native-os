@@ -4,9 +4,9 @@ title: Adding the llmproxy gateway to a DSH profile
 description: Step-by-step: start the llmproxy systemd unit, store the proxy key, add provider routes to a DSH profile.
 tags: [llmproxy, dsh, gateway, profile, setup]
 depends_on:
-  - doc:llmproxy
+  - doc:docs/reference/llmproxy
 links:
-  doc: [doc:llmproxy]
+  doc: [doc:docs/reference/llmproxy]
 last_verified: 2026-12-30
 status: current
 ---

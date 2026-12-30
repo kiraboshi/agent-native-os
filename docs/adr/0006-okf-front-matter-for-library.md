@@ -13,7 +13,7 @@ date: 2026-12-30
 **Date:** 2026-12-30
 **Confidence:** firm
 **Depends-on:** [ADR-0001](0001-documentation-as-context-architecture.md)
-**Constraints-established:** The knowledge service indexes a registered project's path at the default branch (`docs/` unless registered otherwise; `project_register` currently sets `whole_repo = false`) and treats every Markdown file except `index.md` and `log.md` as an OKF concept; maintained pages declare `type`, `title`, `description`, `tags` and `status`, and `last_verified` where they describe implementation; library references (`doc:`, `decision:`, `plan:`, `evaluation:`) name paths under the library root (`docs/` for library references, as `library_resolve` assumes).
+**Constraints-established:** The knowledge service indexes a registered project's path at the default branch (`docs/` unless registered otherwise; `project_register` currently sets `whole_repo = false`) and treats every Markdown file except `index.md` and `log.md` as an OKF concept; maintained pages declare `type`, `title`, `description`, `tags` and `status`, and `last_verified` where they describe implementation; library references (`doc:`, `decision:`, `plan:`, `evaluation:`) are written repo-root-relative (`doc:docs/reference/sandbox`, `decision:docs/adr/0002-broker-as-sole-authority`) so they resolve under the whole-repository registration; `library_resolve` treats the id as a concept path from the library root, so under the current `docs/`-only registration they do not resolve until the registration is changed.
 **Supersedes:** none
 
 ## Context

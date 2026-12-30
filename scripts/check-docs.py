@@ -27,7 +27,9 @@ STATUSES = {"current", "proposed", "draft", "accepted", "superseded", "deprecate
 REQUIRED = ["type", "title", "description", "tags", "status"]
 SKIP_DIRS = {".git", "vendor", "node_modules", "cells", "hosts", "runtime", "_build", ".tmp"}
 IMPLEMENTATION_TYPES = {"reference", "guide", "onboarding", "diagram", "architecture", "policy", "constitution", "spec", "adr"}
-LIBRARY_KINDS = {"doc": "", "decision": "adr", "plan": "plans", "evaluation": "evaluations"}
+# Library references are repo-root-relative (whole-repo registration, ADR-0006):
+# doc:<path>, decision:<path>, plan:<path>, evaluation:<path>.
+LIBRARY_KINDS = {"doc", "decision", "plan", "evaluation"}
 ABSOLUTE_PATH_RE = re.compile(r"(?<![\w.~/:*])(?:/Users/|/home/)[A-Za-z0-9_][A-Za-z0-9_.-]*")
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 LIBREF_RE = re.compile(r"\b(doc|decision|plan|evaluation):([A-Za-z0-9_./-]+)")
@@ -99,9 +101,7 @@ def strip_code(text: str) -> str:
 
 
 def library_target(root: Path, kind: str, ident: str):
-    prefix = LIBRARY_KINDS[kind]
-    base = root / "docs" / prefix if prefix else root / "docs"
-    return base / (ident + ".md")
+    return root / (ident + ".md")
 
 
 def check(root: Path):
@@ -162,7 +162,7 @@ def check(root: Path):
                 kind, ident = m.group(1), m.group(2).rstrip(".,;)")
                 if kind in LIBRARY_KINDS and (root / "docs").exists():
                     if not library_target(root, kind, ident).exists():
-                        problems.append(f"{rel}: unresolved library reference '{kind}:{ident}'")
+                        problems.append(f"{rel}: unresolved library reference '{kind}:{ident}' (paths are repo-root-relative)")
 
     # ADR index and numbering
     adr_dir = root / "docs" / "adr"

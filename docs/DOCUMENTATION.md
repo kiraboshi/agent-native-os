@@ -96,7 +96,7 @@ links:                     # optional typed library links (kind:path; kind is do
 
 Types: `constitution`, `policy`, `architecture`, `adr`, `reference`, `guide`, `onboarding`, `diagram`, `spec`, `plan`, `research`, `note`, `evaluation`, `evidence`, `archive`, `presentation`.
 
-Library references (`doc:`, `decision:`, `plan:`, `evaluation:`) are resolved relative to the library root by the knowledge service (`ocaml/agentkb/lib/okf.ml`, `library_resolve`). Inside `docs/` they name paths under `docs/` (`doc:reference/sandbox`); documents outside `docs/` (`spec/`, `AGENTS.md`) use relative Markdown links instead of library references.
+Library references (`doc:`, `decision:`, `plan:`, `evaluation:`) are resolved relative to the library root by the knowledge service (`ocaml/agentkb/lib/okf.ml`, `library_resolve`). They are written **repo-root-relative**, so they work unchanged under a whole-repository registration (the ADR-0006 target): `doc:docs/reference/sandbox`, `decision:docs/adr/0002-broker-as-sole-authority`. Under the current `docs/`-only registration a root-relative reference does not resolve until the project is registered with the whole repository; use relative Markdown links for any other link.
 
 ## Consumption Before Action
 
