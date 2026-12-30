@@ -184,7 +184,9 @@ class ProxyTests(unittest.TestCase):
         # throughput series + summary (duration_ms is recorded per request)
         tp = d["throughput"]
         self.assertGreater(tp["bucket_s"], 0)
-        self.assertEqual(len(tp["buckets"]), 60)
+        # auto buckets: 5s for a short window (1h), so ~721 slices
+        self.assertEqual(tp["bucket_s"], 5.0)
+        self.assertGreaterEqual(len(tp["buckets"]), 720)
         self.assertGreaterEqual(tp["summary"]["requests"], 1)
         self.assertGreaterEqual(tp["summary"]["completion_tokens"], 500)
         self.assertGreater(tp["summary"]["duration_s"], 0)

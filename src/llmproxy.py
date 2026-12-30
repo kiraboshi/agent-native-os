@@ -974,7 +974,10 @@ def throughput_series(store: Store, window_s: float, buckets: int = 60,
         bucket_s = float(bucket_s)
         buckets = max(1, int(window_s / bucket_s) + 1)
     else:
-        bucket_s = max(1.0, window_s / max(1, buckets))
+        # "auto": 5s buckets for short windows (a live view), falling back to
+        # 60 equal slices for long ones so the payload stays bounded.
+        bucket_s = 5.0 if window_s <= 3600 else max(1.0, window_s / max(1, buckets))
+        buckets = max(1, int(window_s / bucket_s) + 1)
     series = [{"t": start + i * bucket_s, "completion": 0, "prompt": 0,
                "total": 0, "requests": 0, "duration_s": 0.0,
                "models": {}, "groups": {}}

@@ -447,7 +447,13 @@ let ui_summary cfg ~window ?(filters = []) ?(group_by = "model")
     | Some b when b > 0.0 ->
       buckets_n := max 1 (int_of_float (since_s /. b) + 1);
       b
-    | _ -> max 1.0 (since_s /. float_of_int !buckets_n)
+    | _ ->
+      (* "auto": 5s buckets for short windows (a live view), 60 equal slices
+         for long ones so the payload stays bounded. *)
+      let b = if since_s <= 3600.0 then 5.0
+              else max 1.0 (since_s /. float_of_int !buckets_n) in
+      buckets_n := max 1 (int_of_float (since_s /. b) + 1);
+      b
   in
   let buckets_n = !buckets_n in
   let series : (float * int * int * int * float) array =

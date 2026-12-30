@@ -175,9 +175,9 @@
       <div class="row" style="margin-top:14px">
         <span class="muted">window</span>
         <span class="seg" id="window-seg">
-          <button data-w="5m" onclick="setWindow('5m')">5m</button>
+          <button data-w="5m" class="on" onclick="setWindow('5m')">5m</button>
           <button data-w="1h" onclick="setWindow('1h')">1h</button>
-          <button data-w="24h" class="on" onclick="setWindow('24h')">24h</button>
+          <button data-w="24h" onclick="setWindow('24h')">24h</button>
           <button data-w="7d" onclick="setWindow('7d')">7d</button>
           <button data-w="30d" onclick="setWindow('30d')">30d</button>
         </span>
@@ -258,7 +258,7 @@
 <footer>llmproxy dashboard · read-only view of the controller-owned state dir</footer>
 
 <script>
-let WINDOW = '24h';
+let WINDOW = '5m';
 let GROUP_BY = 'model';
 let BUCKET_S = '';
 let FILTERS = {provider: '', model: '', principal: ''};
