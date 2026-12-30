@@ -266,6 +266,36 @@ let refuse ~status ~reason ~message =
     (`Assoc [("error", `Assoc [("message", `String message); ("type", `String "proxy_error");
                                 ("code", `String reason)])])
 
+
+let respond_html ~status body =
+  Cohttp_eio.Server.respond ~status ~headers:(Http.Header.of_list [("content-type", "text/html; charset=utf-8")])
+    ~body:(Eio.Flow.string_source body) ()
+
+(* ---- dashboard UI (GET /ui, GET /ui/api/summary) ------------------------ *)
+
+let ui_html_path =
+  (* src/llmproxy_ui.html lives beside the Python module; the OCaml binary is
+     built from ocaml/llmproxy, so look for the file relative to the repo
+     root or an explicit LLMPROXY_UI_HTML override. *)
+  lazy
+    (match Sys.getenv_opt "LLMPROXY_UI_HTML" with
+     | Some p -> p
+     | None ->
+       let candidates = [
+         Filename.concat (Sys.getcwd ()) "src/llmproxy_ui.html";
+         Filename.concat (Sys.getcwd ()) "../../src/llmproxy_ui.html";
+         Filename.concat (Sys.getcwd ()) "../../../src/llmproxy_ui.html";
+       ] in
+       match List.find_opt Sys.file_exists candidates with
+       | Some p -> p
+       | None -> "src/llmproxy_ui.html")
+
+let ui_html () =
+  let path = Lazy.force ui_html_path in
+  let ic = open_in_bin path in
+  Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+      really_input_string ic (in_channel_length ic))
+
 (* ---- routing ---------------------------------------------------------- *)
 
 let split_path p = List.filter (fun s -> s <> "") (String.split_on_char '/' p)
@@ -361,6 +391,120 @@ let health_summary cfg =
     Mutex.unlock health_mutex;
     s
 
+let ui_summary cfg ~window =
+  let since_s = match window with Some w -> Util.parse_duration w | None -> 86400. in
+  let since_t = Unix.time () -. since_s in
+  let providers =
+    List.map
+      (fun (name, p) ->
+         let models =
+           List.map
+             (fun m ->
+                let id = match Util.member_s "id" m with Some i -> i | None -> "" in
+                let price = List.assoc_opt id p.Store.pricing in
+                `Assoc
+                  [ ("id", `String id);
+                    ("context_length", (match Util.member_i "context_length" m with Some i -> `Int i | None -> `Null));
+                    ("max_output_tokens", (match Util.member_i "max_output_tokens" m with Some i -> `Int i | None -> `Null));
+                    ("input", (match price with Some pr -> `Float pr.Pricing.input | None -> `Null));
+                    ("output", (match price with Some pr -> `Float pr.Pricing.output | None -> `Null)) ])
+             p.Store.models
+         in
+         `Assoc
+           [ ("name", `String name);
+             ("base_url", `String p.Store.base_url);
+             ("refreshed_at", (match p.Store.models_refreshed_at with Some t -> `String t | None -> `Null));
+             ("models", `List models) ])
+      (Store.load_providers cfg.store)
+  in
+  let keys =
+    List.map
+      (fun (_kid, k) ->
+         `Assoc
+           [ ("id", `String k.Store.id);
+             ("principal", `String k.Store.principal);
+             ("provider", (match k.Store.provider with Some p -> `String p | None -> `Null));
+             ("created_at", `String k.Store.created_at);
+             ("expires_at", (match k.Store.expires_at with Some f -> `Float f | None -> `Null));
+             ("max_tokens_per_hour", (match k.Store.max_tokens_per_hour with Some i -> `Int i | None -> `Null));
+             ("max_cost_per_day", (match k.Store.max_cost_per_day with Some f -> `Float f | None -> `Null));
+             ("revoked_at", (match k.Store.revoked_at with Some t -> `String t | None -> `Null)) ])
+      (Store.load_keys cfg.store)
+  in
+  (* per-principal usage totals over the window *)
+  let tbl : (string, int * int * int * int * float * int * int * float * float * float) Hashtbl.t =
+    Hashtbl.create 8
+  in
+  let recent = ref [] in
+  List.iter
+    (fun rec_ ->
+       if Util.member_s "event" rec_ = Some "usage" then begin
+         let ts = match Util.member_f "ts_epoch" rec_ with Some t -> t | None -> 0. in
+         if ts >= since_t then begin
+           let p = match Util.member_s "principal" rec_ with Some p -> p | None -> "?" in
+           let pt = match Util.member_i "prompt_tokens" rec_ with Some i -> i | None -> 0 in
+           let ct = match Util.member_i "completion_tokens" rec_ with Some i -> i | None -> 0 in
+           let tt = match Util.member_i "total_tokens" rec_ with Some i -> i | None -> 0 in
+           let cached = match Util.member_i "cached_tokens" rec_ with Some i -> i | None -> 0 in
+           let cost = match Util.member_f "cost_usd" rec_ with Some f -> f | None -> 0. in
+           let priced = Util.member_b "priced" rec_ = Some true in
+           let cached_cost = match Util.member_f "cached_input_cost_usd" rec_ with Some f -> f | None -> 0. in
+           let new_cost = match Util.member_f "new_inference_cost_usd" rec_ with Some f -> f | None -> 0. in
+           let computed = match Util.member_f "computed_cost_usd" rec_ with Some f -> f | None -> 0. in
+           let (r, a, b, c, d, u, ck, cc, nc, mc) =
+             match Hashtbl.find_opt tbl p with
+             | Some x -> x
+             | None -> (0, 0, 0, 0, 0., 0, 0, 0., 0., 0.)
+           in
+           Hashtbl.replace tbl p
+             (r + 1, a + pt, b + ct, c + tt, d +. cost,
+              u + (if priced || tt = 0 then 0 else 1), ck + cached, cc +. cached_cost, nc +. new_cost, mc +. computed);
+           recent :=
+             `Assoc
+               [ ("ts", (match Util.member_s "ts" rec_ with Some t -> `String t | None -> `Null));
+                 ("principal", `String p);
+                 ("provider", (match Util.member_s "provider" rec_ with Some x -> `String x | None -> `Null));
+                 ("model", (match Util.member_s "model" rec_ with Some x -> `String x | None -> `Null));
+                 ("total_tokens", `Int tt);
+                 ("cost_usd", `Float cost);
+                 ("status", (match Util.member_i "status" rec_ with Some i -> `Int i | None -> `Null));
+                 ("streamed", `Bool (Util.member_b "streamed" rec_ = Some true)) ]
+             :: !recent
+         end
+       end)
+    (Ledger.records (Store.ledger cfg.store));
+  let usage_j =
+    `Assoc
+      (Hashtbl.fold
+         (fun p (r, a, b, c, d, u, ck, cc, nc, mc) acc ->
+            (p, `Assoc
+                   [ ("requests", `Int r); ("prompt_tokens", `Int a);
+                     ("completion_tokens", `Int b); ("total_tokens", `Int c);
+                     ("cached_tokens", `Int ck);
+                     ("cost_usd", `Float d);
+                     ("cached_input_cost_usd", `Float cc);
+                     ("new_inference_cost_usd", `Float nc);
+                     ("computed_cost_usd", `Float mc);
+                     ("unpriced", `Int u) ]) :: acc)
+         tbl [])
+  in
+  let recent = match List.rev !recent with l -> List.filteri (fun i _ -> i < 50) l in
+  let s = health_summary cfg in
+  `Assoc
+    [ ("version", `String "0.2.0");
+      ("window", `String (match window with Some w -> w | None -> "24h"));
+      ("providers", `List providers);
+      ("keys", `List keys);
+      ("usage", usage_j);
+      ("recent", `List recent);
+      ("ledger", `Assoc
+                   [ ("ok", `Bool (s.Ledger.verdict = `Ok));
+                     ("records", `Int s.records);
+                     ("first_bad_seq", `Null);
+                     ("reason", `Null);
+                     ("head_hash", `String s.head_hash) ]) ]
+
+
 (* ---- the handler ------------------------------------------------------ *)
 
 (* [writer] is cohttp-eio's per-request writer (the connection's request
@@ -375,7 +519,18 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
   let query = Uri.query (Request.uri req) |> Uri.encoded_of_query in
   let reply status j = respond (respond_json ~status j) in
   let deny status ~reason ~message = respond (refuse ~status ~reason ~message) in
-  if meth = `GET && path = "/health" then
+  if meth = `GET && (path = "/ui" || path = "/ui/") then
+    (try respond (respond_html ~status:`OK (ui_html ()))
+     with e ->
+       ignore e;
+       deny `Not_found ~reason:"ui_unavailable" ~message:"dashboard asset not found")
+  else if meth = `GET && path = "/ui/api/summary" then
+    let window =
+      Uri.query (Request.uri req) |> List.assoc_opt "window"
+      |> Option.map List.hd
+    in
+    reply `OK (ui_summary cfg ~window)
+  else if meth = `GET && path = "/health" then
     let s = health_summary cfg in
     reply `OK
       (`Assoc
