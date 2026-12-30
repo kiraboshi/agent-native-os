@@ -777,3 +777,16 @@
  (name test_cell_audit_archive)
  (modules test_cell_audit_archive)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_host_executor)
+ (modules test_host_executor)
+ (libraries agentctl_core yojson unix str))
+
+
+
+(test
+ (name test_cell_lifecycle_service)
+ (modules test_cell_lifecycle_service)
+ (libraries agentctl_core yojson unix str))

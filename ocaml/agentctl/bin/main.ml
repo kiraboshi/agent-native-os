@@ -126,6 +126,19 @@ let cell_destroy root cid confirm yes =
 
 let cell_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"CELL_ID")
 let root_arg_cell = Arg.(value & opt string "" & info [ "root" ] ~docv:"DIR" ~doc:"Controller state root")
+let cell_start root cid =
+  let j = Cell_lifecycle_service.start ~root ~cell_id:cid in
+  print_json j;
+  if Json_util.bool_default "ok" j false then 0 else 1
+
+let cell_stop root cid =
+  let j = Cell_lifecycle_service.stop ~root ~cell_id:cid in
+  print_json j;
+  if Json_util.bool_default "ok" j false then 0 else 1
+
+let cell_start_t = Term.(const cell_start $ root_arg_cell $ cell_id_arg)
+let cell_stop_t = Term.(const cell_stop $ root_arg_cell $ cell_id_arg)
+
 let cell_list_t = Term.(const cell_list $ root_arg_cell)
 let cell_show_t = Term.(const cell_show $ root_arg_cell $ cell_id_arg)
 let cell_audit_t = Term.(const cell_audit $ root_arg_cell $ cell_id_arg)
@@ -150,6 +163,8 @@ let cell_cmd =
       Cmd.v (Cmd.info "mirror" ~doc:"Show mirror status.") cell_mirror_t;
       Cmd.v (Cmd.info "quota" ~doc:"Show quota state.") cell_quota_t;
       Cmd.v (Cmd.info "create" ~doc:"Create a cell state root.") cell_create_t;
+      Cmd.v (Cmd.info "start" ~doc:"Start cell services.") cell_start_t;
+      Cmd.v (Cmd.info "stop" ~doc:"Stop cell services.") cell_stop_t;
       Cmd.v (Cmd.info "status" ~doc:"Show state-derived cell status.") cell_status_t;
       Cmd.v (Cmd.info "gc" ~doc:"Find expired cells.") cell_gc_t;
       Cmd.v (Cmd.info "destroy" ~doc:"Destroy a cell state root.") cell_destroy_t ]
