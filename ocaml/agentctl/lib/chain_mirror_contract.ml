@@ -1,0 +1,49 @@
+(** Pure hash-chain and mirror-append contracts. *)
+
+let chain_path ~cell_dir ~rel = Filename.concat cell_dir rel
+let chain_default_last = ("", 0)
+let next_seq seq = seq + 1
+let chain_record ~seq ~ts ~record ~prev_hash = `Assoc (("seq", `Int (seq + 1)) :: ("ts", `String ts) :: record @ [ ("prev_hash", `String prev_hash) ])
+let chain_hash ~record = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string record)))
+let chain_record_hashed ~seq ~ts ~record ~prev_hash = let r = chain_record ~seq ~ts ~record ~prev_hash in match r with `Assoc f -> `Assoc (f @ [ ("hash", `String (chain_hash ~record:r)) ]) | _ -> r
+let lock_path ~path = path ^ ".lock"
+let chain_mode = 0o600
+let chain_append_lock_suffix = ".lock"
+let chain_last_hash_key = "hash"
+let chain_prev_hash_key = "prev_hash"
+let chain_seq_key = "seq"
+let chain_ts_key = "ts"
+let mirror_dir ~runtime = Filename.concat (Filename.concat runtime "cells") "mirror"
+let mirror_chain_path ~runtime ~cell_id = Filename.concat (mirror_dir ~runtime) ("mirror-" ^ cell_id ^ ".jsonl")
+let mirror_socket_path ~runtime = Filename.concat (Filename.concat runtime "cells") "mirror.sock"
+let mirror_spool_dir ~cell_dir = Filename.concat (Filename.concat cell_dir "mirror") "spool"
+let mirror_spool_path ~cell_dir ~seq = Filename.concat (mirror_spool_dir ~cell_dir) (string_of_int seq ^ ".json")
+let payload_digest detail = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string detail)))
+let sealed_record ~cell_id ~cell_seq ~cell_hash ~kind ~detail = `Assoc [ ("cell_id", `String cell_id); ("cell_seq", `Int cell_seq); ("cell_hash", match cell_hash with Some h -> `String h | None -> `Null); ("kind", `String kind); ("payload_digest", `String (payload_digest detail)) ]
+let mirror_record ~mirror_seq ~cell_id ~cell_seq ~cell_hash ~prev_mirror_hash ~ts = `Assoc [ ("mirror_seq", `Int mirror_seq); ("cell_id", `String cell_id); ("cell_seq", `Int cell_seq); ("cell_hash", match cell_hash with Some h -> `String h | None -> `Null); ("prev_mirror_hash", `String prev_mirror_hash); ("ts", `String ts) ]
+let mirror_record_hashed ~mirror_seq ~cell_id ~cell_seq ~cell_hash ~prev_mirror_hash ~ts = let r = mirror_record ~mirror_seq ~cell_id ~cell_seq ~cell_hash ~prev_mirror_hash ~ts in match r with `Assoc f -> `Assoc (f @ [ ("mirror_hash", `String (chain_hash ~record:r)) ]) | _ -> r
+let mirror_chain_mode = 0o600
+let mirror_seq_key = "mirror_seq"
+let mirror_hash_key = "mirror_hash"
+let mirror_prev_key = "prev_mirror_hash"
+let mirror_cell_seq_key = "cell_seq"
+let mirror_cell_hash_key = "cell_hash"
+let mirror_kind_key = "kind"
+let mirror_payload_digest_key = "payload_digest"
+let mirror_lock_suffix = ".lock"
+let mirror_spool_suffix = ".json"
+let mirror_socket_name = "mirror.sock"
+let mirror_chain_prefix = "mirror-"
+let mirror_chain_suffix = ".jsonl"
+let mirror_cell_id_key = "cell_id"
+let mirror_default_prev = ""
+let mirror_default_seq = 0
+let chain_jsonl_suffix = ".jsonl"
+let chain_lock_suffix = ".lock"
+let chain_fsync = true
+let chain_flock = true
+let chain_append_mode = 0o600
+let mirror_append_best_effort = true
+let mirror_parent_owned = true
+let mirror_socket_dgram = true
+let mirror_record_kind = "cell.report"
