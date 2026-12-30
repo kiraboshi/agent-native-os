@@ -14,6 +14,13 @@ let key_path ~root ~cell_id = Filename.concat (Filename.concat (State_store.cell
 
 let envelope_mac ~key ~body = Digestif.SHA256.(to_hex (digest_string (key ^ body)))
 
+let constant_time_equal a b =
+  if String.length a <> String.length b then false
+  else
+    let diff = ref 0 in
+    String.iteri (fun i c -> diff := !diff lor (Char.code c lxor Char.code b.[i])) a;
+    !diff = 0
+
 let verify_envelope ~key ~body ~mac =
   let expected = envelope_mac ~key ~body in
-  String.length expected = String.length mac && String.for_all (fun c -> c = '\000') "" && expected = mac
+  constant_time_equal expected mac
