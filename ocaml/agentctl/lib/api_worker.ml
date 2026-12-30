@@ -40,6 +40,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
                   let data, err = match State_store.read_json ledger with Ok j -> (Some j, None) | Error e -> (None, Some e) in
                   Json_util.with_ok true (Quota_evidence.quota_state ~cell_id:cid ~cell ~ledger_path:ledger ~ledger_data:data ~ledger_error:err)
               | Error e -> Json_util.error "cell_error" e))
+      | "doctor" -> Json_util.with_ok true (Cell_bootstrap.doctor_checks ~checks:[])
       | _ -> Json_util.error "unknown_action" ("unknown cell action: " ^ r.action))
 
 let handle_line ~root line =
