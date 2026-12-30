@@ -33,6 +33,7 @@ let test_health () =
             ("id", `String cell_id);
             ("status", `String "active");
             ("tier", `String "same-uid");
+            ("mirror", `Assoc [ ("integrity", `String "best-effort") ]);
             ("cgroup", `Assoc [ ("path", `String ("agentctl-cells.slice/cell-" ^ cell_id ^ ".slice")) ]);
             ("ports", `Assoc []);
             ("xmpp", `Assoc [ ("domain", `String "d") ]);

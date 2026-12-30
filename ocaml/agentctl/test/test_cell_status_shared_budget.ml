@@ -33,6 +33,8 @@ let test_budget () =
             ("id", `String cell_id);
             ("status", `String "active");
             ("tier", `String "same-uid");
+            ("mirror", `Assoc [ ("integrity", `String "best-effort") ]);
+            ("ports", `Assoc []);
             ( "xmpp",
               `Assoc
                 [
