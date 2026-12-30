@@ -815,7 +815,18 @@ let serve ?stop ?(clock : _ Eio.Time.clock option) (meta : meta)
                    if String.length s > max_body_bytes then Error too_large else Ok s
                  with
                  | Eio.Io _ | End_of_file -> Error too_large))
-        | None -> Error (Err.make Err.Wrong_type "Content-Length required")
+        | None ->
+            (* No Content-Length: a body-less request (a GET, or a POST with
+               zero bytes). RFC 9112 allows a missing length for such
+               requests; cohttp-eio ends the body at the end of the request,
+               and the cap keeps a streamed body bounded. A POST/PUT/DELETE
+               with an empty body still fails the JSON parse in the handler
+               as wrong_type, as before. *)
+            let cap = Eio.Buf_read.of_flow ~max_size:(max_body_bytes + 1) body in
+            (try
+               let s = Eio.Buf_read.take_all cap in
+               if String.length s > max_body_bytes then Error too_large else Ok s
+             with Eio.Io _ | End_of_file -> Error too_large)
     in
     let resp =
       match body_res with

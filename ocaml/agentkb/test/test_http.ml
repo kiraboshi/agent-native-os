@@ -376,7 +376,23 @@ let test_socket_roundtrip () =
       Alcotest.(check int) "resolve 200" 200 (status_int st);
       (match Json.of_string body with
       | Ok j -> Alcotest.(check (option string)) "ref" (Some "lib:a") (Json.string_opt "ref" j)
-      | Error m -> Alcotest.fail m))
+      | Error m -> Alcotest.fail m);
+      (* A client that omits Content-Length (node http.request on GET, the
+         DSH knowledge plugin) must not be refused: GET /kb/v1/bases returns
+         200, and a body-less POST still fails as invalid JSON. *)
+      let st, _ =
+        call ~meth:`GET
+          ~headers:[ ("authorization", "Bearer sk-kb-good") ]
+          "/kb/v1/bases"
+      in
+      Alcotest.(check int) "GET without content-length 200" 200 (status_int st);
+      let st, body =
+        call ~meth:`POST
+          ~headers:[ ("authorization", "Bearer sk-kb-good") ]
+          "/kb/v1/refs/resolve"
+      in
+      Alcotest.(check int) "empty POST without content-length 400" 400 (status_int st);
+      Alcotest.(check (option string)) "wrong_type" (Some "wrong_type") (error_code_of_body body))
 
 let () =
   Alcotest.run "agentkb http"
