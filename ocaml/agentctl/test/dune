@@ -752,3 +752,8 @@
  (name test_cell_status_shared_budget)
  (modules test_cell_status_shared_budget)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_cell_status_spool_lag)
+ (modules test_cell_status_spool_lag)
+ (libraries agentctl_core yojson unix str))

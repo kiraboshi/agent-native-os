@@ -18,7 +18,15 @@ let mirror_lag ~cell_dir =
   let spool = Filename.concat (Filename.concat cell_dir "mirror") "spool" in
   let seqs =
     if Sys.file_exists spool && Sys.is_directory spool then
-      Sys.readdir spool |> Array.to_list |> List.filter_map (fun n -> if Filename.check_suffix n ".json" then int_of_string_opt (Filename.chop_suffix n ".json") else None) |> List.sort compare
+      Sys.readdir spool |> Array.to_list
+      |> List.filter_map (fun n ->
+             if Filename.check_suffix n ".json" then
+               let stem = Filename.chop_suffix n ".json" in
+               if stem <> "" && String.for_all (fun c -> c >= '0' && c <= '9') stem then
+                 int_of_string_opt stem
+               else None
+             else None)
+      |> List.sort compare
     else []
   in
   match seqs with [] -> 0 | xs -> max 0 (List.hd (List.rev xs) - List.length xs)
