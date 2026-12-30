@@ -492,3 +492,8 @@
  (name test_bootstrap_contract)
  (modules test_bootstrap_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_fleet_status_contract)
+ (modules test_fleet_status_contract)
+ (libraries agentctl_core yojson unix))
