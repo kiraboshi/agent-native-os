@@ -69,9 +69,9 @@ let run ~root ~sid =
       in
       if bounded_ok then (
         let data = match State_store.read_session runtime sid with Ok (_, d) -> d | Error _ -> data in
-        let data = match data with `Assoc f -> `Assoc (("cua_mode", `String "bounded") :: List.remove_assoc "cua_mode" f) | _ -> data in
+        let data = match data with `Assoc f -> `Assoc (("cua_mode", `String "bounded") :: ("cua_window_id", `Int window_id) :: List.remove_assoc "cua_window_id" (List.remove_assoc "cua_mode" f)) | _ -> data in
         State_store.write_session runtime sid data;
-        ignore (Audit_store.append_cell root sid ~action:"cua_started" ~detail:(`Assoc [ ("permission_mode", `String "bounded"); ("window_id", `Int window_id); ("socket", `String socket); ("browser_socket", `String browser_socket) ]));
+        ignore (Audit_store.append_cell root sid ~action:"cua_started" ~detail:(`Assoc [ ("permission_mode", `String "bounded"); ("window_id", `Int window_id); ("socket", `String socket); ("browser_socket", `String browser_socket); ("browser_manifest", `String bp); ("desktop_manifest", `String dp) ]));
         Json_util.with_ok true (`Assoc [ ("socket", `String socket); ("browser_socket", `String browser_socket); ("cua_mode", `String "bounded"); ("window_id", `Int window_id) ]))
       else if Json_util.bool_default "fail_closed" data false then
         Json_util.error "cua_bounded_unavailable" "bounded CUA runtimes unavailable; refusing weaker standard daemon"
@@ -84,5 +84,5 @@ let run ~root ~sid =
         let data = Session_start_service.update_pid runtime sid data "cua" pid in
         let data = match data with `Assoc f -> `Assoc (("cua_mode", `String "standard") :: List.remove_assoc "cua_mode" f) | _ -> data in
         State_store.write_session runtime sid data;
-        ignore (Audit_store.append_cell root sid ~action:"cua_started" ~detail:(`Assoc [ ("pid", `Int pid); ("socket", `String socket); ("permission_mode", `String "standard") ]));
+        ignore (Audit_store.append_cell root sid ~action:"cua_started" ~detail:(`Assoc [ ("pid", `Int pid); ("socket", `String socket); ("permission_mode", `String "standard"); ("grant", `String "existing-profile"); ("bounded_manifest_artifact", `String bp) ]));
         Json_util.with_ok true (`Assoc [ ("pid", `Int pid); ("socket", `String socket); ("cua_mode", `String "standard") ]))
