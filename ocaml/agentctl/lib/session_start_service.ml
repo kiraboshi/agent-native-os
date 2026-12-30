@@ -94,6 +94,14 @@ let run ~root ~sid =
          in
          if not (Json_util.bool_default "ok" cua false) && Json_util.bool_default "fail_closed" data false then failwith (Json_util.string_default "error" cua "CUA startup failed");
          let data = match State_store.read_session runtime sid with Ok (_, d) -> d | Error _ -> data in
+         let cua_bin = Option.value ~default:"cua-driver" (find_binary "cua-driver") in
+         let cua_sock = Session_cua_service.cua_socket sid in
+         let rec wait_window n =
+           if n <= 0 then false
+           else if Session_start_contract.chrome_window_visible ~app_names:(Session_cua_service.list_windows ~cua:cua_bin ~socket:cua_sock) then true
+           else (Unix.sleepf 0.2; wait_window (n - 1))
+         in
+         ignore (wait_window 100);
          let data = match data with `Assoc f -> `Assoc (("status", `String "running") :: List.remove_assoc "status" f) | _ -> data in
          State_store.write_session runtime sid data;
          ignore (Audit_store.append_cell root sid ~action:"session_started" ~detail:(`Assoc [ ("session", `String sid) ]));
