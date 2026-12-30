@@ -549,5 +549,18 @@ let task_interval_arg = Arg.(value & opt float 1.0 & info [ "interval" ] ~docv:"
 let task_max_ticks_arg = Arg.(value & opt int (-1) & info [ "max-ticks" ] ~docv:"N")
 let task_cmd = Cmd.v (Cmd.info "task" ~doc:"Run a session as a task.") Term.(const task_run $ root_arg_cell $ session_id_arg $ task_interval_arg $ task_max_ticks_arg)
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd ]
+
+let cua_call root session tool args_json screenshot_out timeout =
+  match Session_cua_call_service.run ~root ~sid:session ~tool ~args_json ~screenshot_out ~timeout with
+  | Error e -> fail "cua_error" e
+  | Ok j -> print_json j; if Json_util.int_default "_exit" j 1 = 0 then 0 else 1
+let cua_session_arg = Arg.(value & opt string "" & info [ "session" ] ~docv:"SESSION")
+let cua_tool_arg = Arg.(required & opt (some string) None & info [ "tool" ] ~docv:"TOOL")
+let cua_args_arg = Arg.(value & opt string "{}" & info [ "args-json" ] ~docv:"JSON")
+let cua_shot_arg = Arg.(value & opt (some string) None & info [ "screenshot-out" ] ~docv:"PATH")
+let cua_timeout_arg = Arg.(value & opt float 90.0 & info [ "timeout" ] ~docv:"SECONDS")
+let cua_call_t = Term.(const cua_call $ root_arg_cell $ cua_session_arg $ cua_tool_arg $ cua_args_arg $ cua_shot_arg $ cua_timeout_arg)
+let cua_call_cmd = Cmd.v (Cmd.info "cua" ~doc:"Call an allowlisted CUA tool on a session.") cua_call_t
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd ]
 let () = exit (Cmd.eval' main_cmd)
