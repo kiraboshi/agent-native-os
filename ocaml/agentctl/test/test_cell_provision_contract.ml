@@ -1,0 +1,13 @@
+let fail fmt = Printf.ksprintf failwith fmt
+let check b msg = if not b then fail "%s" msg
+
+let test_provision () =
+  check (Cell_provision_contract.effective_check ~check:false ~uninstall:false ~apply:false) "default";
+  check (not (Cell_provision_contract.effective_check ~check:false ~uninstall:false ~apply:true)) "apply";
+  let r = Cell_provision_contract.check_response ~cell_id:"c" ~check:true ~rc:0 ~stdout:"ok" ~stderr:"" in
+  check (Json_util.bool_default "check" r false) "check";
+  check (Cell_provision_contract.needs_root_exit = 3) "root";
+  check (Cell_provision_contract.apply_flag = "--apply") "flag";
+  check (Cell_provision_contract.provisioned_status = "provisioned") "status"
+
+let () = test_provision (); print_endline "ok - cell provision contract"
