@@ -73,6 +73,27 @@ let isolated_argv ~cell_id ~cell argv =
       let root = Unix.geteuid () = 0 in
       Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root ~tier ~uid ~gid argv
 
+let read_credential key =
+  let home = Option.value ~default:"/root" (Sys.getenv_opt "HOME") in
+  let cred = Filename.concat (Filename.concat home ".dsh") ".credentials.yaml" in
+  let from_file =
+    match State_store.read_file cred with
+    | None -> None
+    | Some text ->
+        String.split_on_char '\n' text
+        |> List.find_map (fun line ->
+               let t = String.trim line in
+               match String.index_opt t ':' with
+               | None -> None
+               | Some i ->
+                   let k = String.trim (String.sub t 0 i) in
+                   if k = key then
+                     let v = String.trim (String.sub t (i + 1) (String.length t - i - 1)) in
+                     if v <> "" then Some v else None
+                   else None)
+  in
+  match from_file with Some v -> Some v | None -> Sys.getenv_opt key
+
 let base_env ~root ~cell_id ~cell =
   let cdir = State_store.cell_dir root cell_id in
   let iso = isolation_active ~cell in
@@ -82,8 +103,10 @@ let base_env ~root ~cell_id ~cell =
   let domain = match Json_util.member "xmpp" cell with Some x -> Json_util.string_default "domain" x "" | None -> "" in
   let muc = match Json_util.member "xmpp" cell with Some x -> Json_util.string_default "muc_domain" x "" | None -> "" in
   let profile = match Json_util.member "dsh" cell with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
+  let runtime_bin = match Sys.getenv_opt "HOME" with Some h -> let p = Filename.concat h ".local/share/deepseek-harness/runtime/bin" in if Sys.file_exists p then Some p else None | None -> None in
+  let path = match runtime_bin with Some b -> b ^ ":" ^ path_env () | None -> path_env () in
   [
-    ("PATH", path_env ());
+    ("PATH", path);
     ("HOME", Filename.concat cdir "workspace");
     ("DSH_HOME", Filename.concat cdir "dsh-home");
     ("DSH_PROFILE", profile);
@@ -105,7 +128,8 @@ let base_env ~root ~cell_id ~cell =
     let q = match State_store.read_file qk with Some v when String.trim v <> "" -> Some (String.trim v) | _ -> None in
     (match tok with Some t -> [ ("CELL_MSGBOARD_TOKEN", t) ] | None -> []) @
     (match pw with Some p -> [ ("AGENT_XMPP_PASSWORD", p) ] | None -> []) @
-    (match q with Some k -> [ ("CELL_QUOTA_KEY", k) ] | None -> []))
+    (match q with Some k -> [ ("CELL_QUOTA_KEY", k) ] | None -> []) @
+    (match q with Some _ -> [] | None -> match read_credential "TRYMORSE_API_KEY" with Some k when k <> "" -> [ ("TRYMORSE_API_KEY", k) ] | _ -> []))
 
 
 let dsh_binary () =
