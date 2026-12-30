@@ -117,6 +117,8 @@ src/agentos.py                        broker client: JSON over the Unix socket
 src/agentosd.py                       root broker: agents, grants, quotas, units
 systemd/agentosd.service              broker service unit
 systemd/agentos-task@.service         per-session task unit (Delegate=yes)
+systemd/llmproxy.service              in-house LLM gateway service unit
+ocaml/llmproxy/                       the LLM gateway (nix package: .#llmproxy)
 flake.nix, flake.lock                 Nix flake: the agent toolchain (spec §5.4)
 vendor/cua-driver/                    cua-driver flake input (binary NOT committed)
 scripts/provision-service-account.sh  one-time root setup: account, staging, ACLs

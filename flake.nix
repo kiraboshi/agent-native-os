@@ -125,6 +125,26 @@
         '';
       };
 
+      # The OCaml llmproxy binary (the in-house LLM gateway). Built from the
+      # source in ocaml/llmproxy with the same package set scripts/ocaml-env.sh
+      # uses, so the pinned env and the packaged binary agree.
+      llmproxy = pkgs.stdenv.mkDerivation {
+        pname = "llmproxy";
+        version = "0.2.0";
+        src = ./ocaml/llmproxy;
+        nativeBuildInputs = with pkgs.ocamlPackages_latest; [ dune_3 findlib ocaml ];
+        buildInputs = with pkgs.ocamlPackages_latest; [
+          eio eio_main cohttp-eio tls-eio ca-certs yojson digestif
+          mirage-crypto-rng mirage-crypto cmdliner
+        ];
+        dontConfigure = true;
+        buildPhase = "dune build -p llmproxy";
+        installPhase = ''
+          mkdir -p $out/bin
+          install -m755 _build/default/bin/main.exe $out/bin/llmproxy
+        '';
+      };
+
       unkernel-distro = pkgs.fetchurl {
         url = "https://github.com/pithings/unkernel/releases/download/v0.3.0-261211-8c60aa6/alpine.erofs";
         hash = "sha256-e74O3NmWgkbgRaEbg0VN91SFETDhB5BBuC3CDks8AFA=";
@@ -149,6 +169,7 @@
     {
       packages.${system} = {
         agent-toolchain = toolchain;
+        llmproxy = llmproxy;
         sandbox-config = sandboxConfig;
         unkernel-js = unkernel-js;
         unkernel-alpine = unkernel-distro;

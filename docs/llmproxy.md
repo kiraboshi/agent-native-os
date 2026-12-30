@@ -1,9 +1,9 @@
 # llmproxy — in-house LLM gateway
 
-`src/llmproxy.py` is a small, dependency-free (stdlib-only) transparent LLM
-API proxy for agent-native-os. It implements the `cellquota` role from
-`spec/cell.md` §7 and is written as a library so the same core can back a
-side-effect broker or a secrets custodian later.
+`ocaml/llmproxy/` is a transparent LLM API proxy for agent-native-os,
+implemented in OCaml (Eio + cohttp-eio + tls-eio). It implements the
+`cellquota` role from `spec/cell.md` §7 and is written as a library so the
+same core can back a side-effect broker or a secrets custodian later.
 
 ## What it does
 
@@ -80,9 +80,8 @@ side-effect broker or a secrets custodian later.
   pushed as `data: {usage record}` (the same fields the ledger records), with
   a `: keep-alive` comment every 15s. The dashboard's Live button subscribes
   to it and refreshes the summary on each event, falling back to polling if
-  EventSource is unavailable. Both the Python and OCaml servers serve this
-  stream (the OCaml one via Cohttp_eio's `Expert response action, writing
-  chunked framing and flushing per event).
+  EventSource is unavailable. The server answers with Cohttp_eio's `Expert
+  response action, writing chunked framing and flushing per event.
 
 Clients (DSH cell profiles) point `baseURL` at `http://127.0.0.1:<port>` and
 use a proxy key as the API key. The real provider key stays in the state
@@ -126,20 +125,18 @@ State dir default: `$LLMPROXY_STATE` or `/var/lib/agent-native-os/llmproxy`
 
 ## Reuse
 
-The module exposes `Store`, `Ledger`, `Meter`, `discover_models`,
-`usage_cost_usd` and `make_server`. A side-effect broker can issue keys
+The library exposes the `Store`, `Ledger`, `Meter`, `Pricing` and `Proxy`
+modules. A side-effect broker can issue keys
 with a principal per agent, reuse the hash-chained ledger for approvals,
 and reuse the `check`/`enter`/`leave` pattern for in-flight accounting.
 Secrets custody can reuse the provider registry's credential-source
 pattern (key by reference, never in client-visible state).
 
-## OCaml implementation
+## Building and running
 
-`ocaml/llmproxy/` is an OCaml (Eio + cohttp-eio + tls-eio) implementation
-with the same CLI, state files, ledger format and HTTP surface as
-`src/llmproxy.py`. From the repo root: `. scripts/ocaml-env.sh` (builds the
-pinned Nix env and exports `PATH`/`OCAMLPATH`), then `cd ocaml/llmproxy`,
-`dune build`, `dune exec test/test_proxy.exe`. `scripts/ocaml-api TERM`
+From the repo root: `. scripts/ocaml-env.sh` (builds the pinned Nix env and
+exports `PATH`/`OCAMLPATH`), then `cd ocaml/llmproxy`, `dune build`,
+`dune exec test/test_proxy.exe`. `scripts/ocaml-api TERM`
 looks up library signatures in the installed `.mli` files; the
 `ocaml-typesystem` skill in `.agents/skills/` covers the type-system/Eio
 workflow. Environment details: `docs/research/nix-ocaml-env-guidance.md`. See
