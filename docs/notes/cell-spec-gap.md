@@ -224,4 +224,8 @@ Still open (tracked here):
   open: the 60 s `cell.online` msgboard-post watchdog (seed post is sent;
   the online check is not enforced).
 - **Egress allowlist** — nftables bridge `agentctl-cells0` / veth.
-- **Health fan-in** — cgroup PSI, `--watch`, QUARANTINED transitions.
+- **Health fan-in** — DONE (partial): `cell status` reads cgroup
+  `memory.pressure` (avg10 > 25) and `memory.events` oom_kill → DEGRADED,
+  mirror spool lag > 1000 → QUARANTINED, `audit.verified:false` →
+  QUARANTINED; `health` block in status output. Still open: `--watch`
+  polling, `fleet status` fan-in of health, cross-cell gateway.
