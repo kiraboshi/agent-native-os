@@ -8,4 +8,6 @@ let () = with_root (fun root ->
   let r = Shared_vhost_service.run ~root ~mode:"status" in
   check (Json_util.int_default "count" r 0 = 1) "count";
   check (Sys.file_exists (Json_util.string_default "config" r "")) "config";
+  check (Json_util.member "accounting" r <> None) "accounting";
+  check (Json_util.member "budgets" r <> None) "budgets";
   print_endline "ok - shared vhost service")

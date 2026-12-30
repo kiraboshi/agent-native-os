@@ -3,6 +3,43 @@
 let root_dir root = Filename.concat (Filename.concat root "runtime") "xmpp-shared"
 let pidfile root = Filename.concat (root_dir root) "prosody.pid"
 
+let data_dir_of_cell root _cell_id cell =
+  let dom = Comms_service.domain_of_cell cell in
+  Filename.concat (Filename.concat (root_dir root) "data") (Msgboard_argv_contract.prosody_path_encode dom)
+
+let dir_stats dir =
+  let total = ref 0 in
+  let accounts = ref 0 in
+  let rec walk p =
+    if Sys.file_exists p && Sys.is_directory p then (
+      Array.iter (fun n -> walk (Filename.concat p n)) (Sys.readdir p))
+    else if Sys.file_exists p && not (Sys.is_directory p) then (
+      (try total := !total + (Unix.stat p).st_size with _ -> ());
+      if Filename.check_suffix p ".dat" then incr accounts)
+  in
+  if Sys.file_exists dir then walk dir;
+  (!accounts, !total)
+
+let accounting ~root ~cell_id ~cell =
+  let data_dir = data_dir_of_cell root cell_id cell in
+  let accounts, bytes = dir_stats data_dir in
+  Shared_vhost_accounting_contract.accounting ~cell_id ~data_dir ~accounts ~bytes
+
+let budget ~root ~cell_id ~cell =
+  let a = accounting ~root ~cell_id ~cell in
+  let accounts = Json_util.int_default "accounts" a 0 in
+  let bytes = Json_util.int_default "bytes" a 0 in
+  let xmpp = match Json_util.member "xmpp" cell with Some x -> x | None -> `Assoc [] in
+  Shared_vhost_accounting_contract.budget ~accounts ~bytes ~accounts_max:(Shared_vhost_accounting_contract.accounts_max ~xmpp) ~bytes_max:(Shared_vhost_accounting_contract.bytes_max ~xmpp)
+
+let record ~root ~cell_id ~cell =
+  let a = accounting ~root ~cell_id ~cell in
+  let b = budget ~root ~cell_id ~cell in
+  let updated = Shared_vhost_accounting_contract.record_accounting ~cell ~accounting:a ~budget:b in
+  State_store.write_cell root cell_id updated;
+  (a, b)
+
+
 let cells root =
   let d = Filename.concat root "cells" in
   if not (Sys.file_exists d) then []
@@ -23,7 +60,9 @@ let run ~root ~mode =
   let oc = open_out_gen [ Open_creat; Open_trunc; Open_wronly; Open_binary ] 0o600 cfg in output_string oc cfg_text; close_out oc;
   match mode with
   | "status" | "render" ->
-      Json_util.with_ok true (`Assoc [ ("config", `String cfg); ("cells", `List (List.map (fun (id, _) -> `String id) cs)); ("count", `Int (List.length cs)) ])
+      let accs = List.map (fun (id, c) -> let a, _ = record ~root ~cell_id:id ~cell:c in a) cs in
+      let buds = List.map (fun (id, c) -> let _, b = record ~root ~cell_id:id ~cell:c in b) cs in
+      Json_util.with_ok true (`Assoc [ ("config", `String cfg); ("cells", `List (List.map (fun (id, _) -> `String id) cs)); ("count", `Int (List.length cs)); ("accounting", `List accs); ("budgets", `List buds) ])
   | "check" ->
       let missing = ref [] in
       if Comms_service.find_binary "prosody" = None then missing := "prosody binary not found on PATH" :: !missing;
