@@ -1,0 +1,31 @@
+(** Pure DSH start/stop command contracts. *)
+
+let dsh_argv ~binary ~profile ~port = [ binary; "--profile"; profile; "--port"; string_of_int port; "--no-open" ]
+let start_port ~isolated ~dsh_web = if isolated then 6160 else dsh_web
+let port_in_use_error ~port = Json_util.error "port_in_use" (Printf.sprintf "port %d already in use" port)
+let supervisor_refused_error = Json_util.error "dsh_boot_failed" "supervisor refused dsh service"
+let boot_failed ~pid ~port ~timeout = Json_util.error "dsh_boot_failed" (Printf.sprintf "dsh (pid %s) did not open %d in %ds; see run/dsh.log" (match pid with Some p -> string_of_int p | None -> "None") port timeout)
+let start_response ~pid ~port = `Assoc [ ("ok", `Bool true); ("pid", match pid with Some p -> `Int p | None -> `Null); ("port", `Int port) ]
+let stop_response ~stopped = `Assoc [ ("ok", `Bool true); ("stopped", match stopped with Some p -> `Int p | None -> `Null) ]
+let start_audit ~pid ~port = `Assoc [ ("pid", match pid with Some p -> `Int p | None -> `Null); ("port", `Int port) ]
+let stop_audit ~pid = `Assoc [ ("pid", match pid with Some p -> `Int p | None -> `Null) ]
+let start_action = "dsh.start"
+let stop_action = "dsh.stop"
+let default_timeout = 30
+let stop_timeout = 10.0
+let stop_signal = 15
+let pid_file_name = "dsh.pid"
+let log_file_name = "dsh.log"
+let run_dir_name = "run"
+let service_name = "dsh"
+let supervisor_stop_command = [ "stop"; "dsh" ]
+let supervisor_add_command = [ "add"; "dsh" ]
+let no_open_flag = "--no-open"
+let profile_flag = "--profile"
+let port_flag = "--port"
+let pid_file ~cell_dir = Filename.concat (Filename.concat cell_dir "run") "dsh.pid"
+let log_file ~cell_dir = Filename.concat (Filename.concat cell_dir "run") "dsh.log"
+let dsh_pid ~cell = match Json_util.member "dsh" cell with Some (`Assoc f) -> (match List.assoc_opt "pid" f with Some (`Int i) -> Some i | _ -> None) | _ -> None
+let dsh_profile ~cell = match Json_util.member "dsh" cell with Some (`Assoc f) -> Json_util.string_default "profile" (`Assoc f) "cell" | _ -> "cell"
+let dsh_web_port ~ports = Json_util.int_default "dsh_web" ports 0
+let pid_from_text text = try Some (int_of_string (String.trim text)) with _ -> None
