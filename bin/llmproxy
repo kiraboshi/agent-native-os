@@ -1,3 +1,11 @@
 #!/usr/bin/env bash
-# llmproxy — wrapper for src/llmproxy.py (in-house LLM gateway).
-exec python3 "$(dirname "$(readlink -f "$0")")/../src/llmproxy.py" "$@"
+# llmproxy — wrapper for the OCaml LLM gateway (nix package .#llmproxy).
+# Build it with `nix build .#llmproxy`; the binary lands at result-llmproxy.
+set -eu
+here=$(dirname "$(readlink -f "$0")")
+for cand in "$here/../result-llmproxy/bin/llmproxy" \
+            "$here/../ocaml/llmproxy/_build/default/bin/main.exe"; do
+  if [ -x "$cand" ]; then exec "$cand" "$@"; fi
+done
+echo "llmproxy: no binary found (run 'nix build .#llmproxy' or 'dune build')" >&2
+exit 1

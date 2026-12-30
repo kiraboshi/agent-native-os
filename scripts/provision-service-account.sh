@@ -213,6 +213,16 @@ apply_flake() {
     chmod 0644 "$STAGE_DIR/current.lock"
     echo "APPLIED toolchain $real (recorded in $STAGE_DIR/current.lock)"
     if [ -n "$cua_tmp" ]; then rm -rf "$cua_tmp"; fi
+    # The llmproxy gateway binary, published next to the toolchain.
+    if "$nix_bin" --extra-experimental-features 'nix-command flakes' \
+         build "$flake#llmproxy" --out-link "$STAGE_DIR/llmproxy"; then
+      local lp
+      lp=$(readlink -f "$STAGE_DIR/llmproxy")
+      echo "APPLIED llmproxy $lp"
+    else
+      echo "provision-service-account: nix build failed for $flake#llmproxy" >&2
+      return 1
+    fi
   else
     echo "provision-service-account: nix build failed for $flake#agent-toolchain" >&2
     if [ -n "$cua_tmp" ]; then rm -rf "$cua_tmp"; fi

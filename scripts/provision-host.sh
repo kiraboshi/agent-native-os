@@ -135,6 +135,8 @@ apply_state() {
   install -d -o root -g root -m 0711 "$STATE_DIR/runtime" "$STATE_DIR/runtime/sessions"
   install -d -o root -g root -m 0700 "$STATE_DIR/controller"
   install -d -o root -g root -m 0755 "$STATE_DIR/evidence"
+  # llmproxy keeps its own controller-owned state (providers, keys, ledger).
+  install -d -o root -g root -m 0700 "$STATE_DIR/llmproxy"
 }
 
 apply_toolchain() {
@@ -159,6 +161,7 @@ apply_units() {
   have systemctl || fail "systemctl not found; use --no-systemd for a test host"
   install_unit "$HOME_DIR/systemd/agentosd.service" /etc/systemd/system/agentosd.service
   install_unit "$HOME_DIR/systemd/agentos-task@.service" /etc/systemd/system/agentos-task@.service
+  install_unit "$HOME_DIR/systemd/llmproxy.service" /etc/systemd/system/llmproxy.service
   systemctl daemon-reload
   systemctl enable agentosd.service
   systemctl restart agentosd.service
@@ -169,6 +172,9 @@ apply_units() {
   done
   [ -S /run/agent-native-os/broker.sock ] || fail "broker socket did not appear"
   systemctl is-active --quiet agentosd.service || fail "agentosd.service is not active"
+  # llmproxy: the in-house LLM gateway (nix-built binary from the stage dir).
+  systemctl enable llmproxy.service
+  systemctl restart llmproxy.service
 }
 
 apply_token() {
@@ -215,6 +221,8 @@ check_all() {
   if [ "$USE_SYSTEMD" = 1 ] && have systemctl; then
     check_one "agentosd.service active" systemctl is-active --quiet agentosd.service
     check_one "agentos-task@.service installed" test -f /etc/systemd/system/agentos-task@.service
+    check_one "llmproxy.service installed" test -f /etc/systemd/system/llmproxy.service
+    check_one "llmproxy.service active" systemctl is-active --quiet llmproxy.service
   fi
   check_one "broker health" "$HOME_DIR/bin/agentos" health
   if [ "$(id -u)" -eq 0 ]; then
