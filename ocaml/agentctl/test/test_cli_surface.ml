@@ -8,6 +8,8 @@ let test_surface () =
   check (match Cli_surface.validate_sub ~action:"dsh" ~sub:"prompt" with Ok () -> true | _ -> false) "dsh";
   check (Cli_surface.validate_sub ~action:"quota" ~sub:"proxy" = Ok ()) "quota proxy";
   check (match Cli_surface.validate_sub ~action:"quota" ~sub:"bad" with Error _ -> true | Ok () -> false) "quota bad";
+  check (Cli_surface.validate_sub ~action:"evidence" ~sub:"collect" = Ok ()) "evidence collect";
+  check (match Cli_surface.validate_sub ~action:"evidence" ~sub:"bad" with Error _ -> true | Ok () -> false) "evidence bad";
   check (Cli_surface.validate_sub ~action:"mirror" ~sub:"listen" = Ok ()) "mirror listen";
   check (match Cli_surface.validate_sub ~action:"mirror" ~sub:"bad" with Error _ -> true | Ok () -> false) "mirror bad";
   check (Cli_surface.sub_action ~action:"dsh" ~sub2:"init" = Some "init") "sub2";
