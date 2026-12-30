@@ -88,23 +88,48 @@ let status_view ~(cell_id : string) ~(cell : Yojson.Safe.t) ~(live : Yojson.Safe
     | `Assoc f -> List.exists (fun (_, v) -> match v with `Int _ -> true | _ -> false) f
     | _ -> false
   in
-  let mirror_integrity =
+  let required_string key =
     match cell with
-    | `Assoc f -> (match List.assoc_opt "mirror" f with Some (`Assoc m) -> Json_util.string_default "integrity" (`Assoc m) "" | _ -> "")
-    | _ -> ""
+    | `Assoc f -> (
+        match List.assoc_opt key f with
+        | Some (`String s) -> s
+        | _ -> raise (Failure ("missing required cell field: " ^ key)))
+    | _ -> raise (Failure "cell record is not an object")
   in
-  let ports = match Json_util.member "ports" cell with Some v -> v | None -> `Assoc [] in
+  let required_object key =
+    match cell with
+    | `Assoc f -> (
+        match List.assoc_opt key f with
+        | Some (`Assoc o) -> o
+        | _ -> raise (Failure ("missing required cell field: " ^ key)))
+    | _ -> raise (Failure "cell record is not an object")
+  in
+  let mirror_integrity =
+    let mirror = required_object "mirror" in
+    match List.assoc_opt "integrity" mirror with
+    | Some (`String s) -> s
+    | _ -> raise (Failure "missing required cell field: mirror.integrity")
+  in
+  let ports =
+    match cell with
+    | `Assoc f -> (
+        match List.assoc_opt "ports" f with
+        | Some (`Assoc _ as v) -> v
+        | _ -> raise (Failure "missing required cell field: ports"))
+    | _ -> raise (Failure "cell record is not an object")
+  in
   let domain =
-    match Json_util.member "xmpp" cell with
-    | Some (`Assoc x) -> Json_util.string_default "domain" (`Assoc x) ""
-    | _ -> ""
+    let xmpp = required_object "xmpp" in
+    match List.assoc_opt "domain" xmpp with
+    | Some (`String s) -> s
+    | _ -> raise (Failure "missing required cell field: xmpp.domain")
   in
   `Assoc
     [
       ("cell_id", `String cell_id);
       ("state", `String (state_of_cell cell live_bool health));
       ("live", live);
-      ("tier", `String (Json_util.string_default "tier" cell "same-uid"));
+      ("tier", `String (required_string "tier"));
       ("mirror_integrity", `String mirror_integrity);
       ("isolation_caveat", match Json_util.member "isolation_caveat" cell with Some v -> v | None -> `Null);
       ("isolation", match Json_util.member "isolation" cell with Some v -> v | None -> `Null);
