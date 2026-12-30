@@ -1168,3 +1168,9 @@
  (name test_cell_bridge_sequence_service)
  (modules test_cell_bridge_sequence_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_gap_service)
+ (modules test_cell_bridge_gap_service)
+ (libraries agentctl_core yojson unix str))
