@@ -1728,3 +1728,85 @@ class CellApiTests(unittest.TestCase):
         out = json.loads(r.stdout.strip().splitlines()[0])
         self.assertEqual(out["id"], 7)
         self.assertTrue(out["out"]["ok"])
+
+
+class ProvisionCellTeardownTests(unittest.TestCase):
+    """Static checks for scripts/provision-cell.sh teardown/--check hardening.
+
+    These never execute the root paths: they only inspect the script text
+    and run `bash -n` so a broken shell edit is caught without needing root.
+    """
+
+    SCRIPT = ROOT / "scripts" / "provision-cell.sh"
+
+    def _src(self):
+        return self.SCRIPT.read_text()
+
+    def _function(self, name):
+        """Return the text of a bash function body (from `name() {` to `}`)."""
+        src = self._src()
+        start = src.index(f"{name}() {{")
+        # function bodies in this script contain no bare `}` at column 0
+        end = src.index("\n}\n", start) + 3
+        return src[start:end]
+
+    def test_script_parses(self):
+        r = subprocess.run(["bash", "-n", str(self.SCRIPT)],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_uninstall_removes_controller_from_group_before_userdel(self):
+        src = self._src()
+        # The uninstall branch (last case arm) must order: gpasswd -d before
+        # userdel before groupdel.
+        un = src[src.index("  uninstall)"):]
+        i_gpasswd = un.index('gpasswd -d "$controller" "$ACCOUNT"')
+        i_userdel = un.index('userdel "$ACCOUNT"')
+        i_groupdel = un.index('groupdel "$ACCOUNT"')
+        self.assertLess(i_gpasswd, i_userdel)
+        self.assertLess(i_userdel, i_groupdel)
+        # It must not blindly kill the cell account's processes.
+        self.assertNotIn("pkill -u", un)
+        self.assertNotIn("killall", un)
+        self.assertIn('pgrep -u "$ACCOUNT"', un)
+        self.assertIn("WARN     processes owned by", un)
+
+    def test_uninstall_arm_has_no_local(self):
+        # `local` is only valid inside a function; the case arm is top-level.
+        src = self._src()
+        un = src[src.index("  uninstall)"):]
+        for line in un.splitlines():
+            self.assertNotRegex(line.strip(), r"^local\b",
+                                f"local in top-level case arm: {line!r}")
+
+    def test_uninstall_guards_bridge_removal(self):
+        src = self._src()
+        un = src[src.index("  uninstall)"):]
+        self.assertIn('ip link show "$BRIDGE"', un)
+        self.assertIn("cell-c-[0-9a-f]{8}", un)
+        self.assertIn('ip link del "$BRIDGE"', un)
+        self.assertIn("KEEP     bridge", un)
+
+    def test_check_accepts_both_ownership_layouts(self):
+        chk = self._function("check_all")
+        self.assertIn('root:$ACCOUNT', chk)
+        self.assertIn('750', chk)
+        self.assertIn('$CONTROLLER_USER:$ACCOUNT', chk)
+        self.assertIn('770', chk)
+        # controller-owned cell.json (0660) and run/ (0770) are checked
+        self.assertIn('660', chk)
+        self.assertIn('run', chk)
+        # sudoers rule existence is checked when a controller user is set
+        self.assertIn('sudoers.d/agentctl-cell-', chk)
+        self.assertIn('MISSING  sudoers rule', chk)
+
+    def test_script_contains_no_sudo_exec(self):
+        # Only comments/echo messages may mention sudo; never invoke it.
+        for line in self._src().splitlines():
+            stripped = line.lstrip()
+            if stripped.startswith("#"):
+                continue
+            if stripped.startswith("echo"):
+                continue
+            self.assertNotRegex(stripped, r'(^|[;&|]\s*)sudo\s',
+                                f"unexpected sudo invocation: {line!r}")
