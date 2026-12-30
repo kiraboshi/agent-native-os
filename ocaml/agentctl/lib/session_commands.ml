@@ -8,6 +8,84 @@ let parse_cua_args args_json =
 
 let cua_exit ~exit_code ~refusal = if exit_code = 0 && not refusal then 0 else 1
 
+let browser_tools = [ "browser_prepare"; "get_browser_state"; "browser_cdp" ]
+
+let desktop_tools =
+  [ "list_windows"; "get_desktop_state"; "get_window_state"; "click";
+    "type_text"; "press_key"; "run_steps" ]
+
+let allowed_tools = browser_tools @ desktop_tools
+
+let is_allowed_tool tool = List.mem tool allowed_tools
+
+let tool_not_allowlisted ~tool =
+  `Assoc
+    [
+      ("refusal",
+        `Assoc
+          [
+            ("code", `String "tool_not_allowlisted");
+            ("message", `String (Printf.sprintf "tool '%s' is not in the controller allowlist" tool));
+          ]);
+      ("status", `String "refused");
+      ("refused", `Bool true);
+      ("_exit", `Int 1);
+    ]
+
+let cua_socket ~cua_mode ~tool ~socket ~cua_socket ~cua_browser_socket =
+  match socket with
+  | Some s when s <> "" -> s
+  | _ ->
+      if cua_mode = "bounded" && List.mem tool browser_tools then cua_browser_socket
+      else cua_socket
+
+let cua_command ~driver ~tool ~args_json ~socket ~screenshot_out =
+  let args =
+    [ driver; "call"; tool; args_json ]
+    @ (match screenshot_out with Some p -> [ "--screenshot-out-file"; p ] | None -> [])
+    @ [ "--socket"; socket ]
+  in
+  args
+
+let cua_refusal_from_stderr ~exit_code ~refusal ~stderr =
+  let has_sub s sub =
+    let n = String.length s and m = String.length sub in
+    let rec loop i =
+      if i + m > n then false
+      else if String.sub s i m = sub then true
+      else loop (i + 1)
+    in
+    loop 0
+  in
+  if exit_code <> 0 && not refusal
+     && (has_sub stderr "Permission denied"
+         || has_sub stderr "outside the capability manifest")
+  then
+    `Assoc
+      [
+        ("refusal", `Assoc [ ("message", `String (String.trim stderr)) ]);
+        ("refused", `Bool true);
+      ]
+  else `Assoc []
+
+let cua_response ~exit_code ~stdout_json =
+  let parsed =
+    match stdout_json with
+    | Some text when String.trim text <> "" -> (
+        match Yojson.Safe.from_string text with
+        | `Assoc _ as j -> j
+        | j -> `Assoc [ ("result", j) ]
+        | exception Yojson.Json_error _ -> `Assoc [ ("raw_stdout", `String (String.trim text)) ])
+    | _ -> `Assoc []
+  in
+  let parsed =
+    match parsed with
+    | `Assoc f ->
+        `Assoc (("_exit", `Int exit_code) :: List.remove_assoc "_exit" f)
+    | _ -> parsed
+  in
+  parsed
+
 let exec_requires_running ~session_id ~status =
   if status = "running" then Ok () else Error (Printf.sprintf "agentctl: session %s is %s, not running" session_id status)
 
