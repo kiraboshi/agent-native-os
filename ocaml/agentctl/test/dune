@@ -322,3 +322,8 @@
  (name test_cli_globals)
  (modules test_cli_globals)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_exec_command)
+ (modules test_exec_command)
+ (libraries agentctl_core yojson unix))
