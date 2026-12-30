@@ -28,29 +28,6 @@ let port_open ~port =
 let comms_ports ~cell =
   (port_of_cell cell "xmpp_c2s" 5222, port_of_cell cell "msgboard" 8080)
 
-let base_env ~root ~cell_id ~cell =
-  let cdir = State_store.cell_dir root cell_id in
-  let c2s, mport = comms_ports ~cell in
-  let dsh_web = port_of_cell cell "dsh_web" 3080 in
-  let domain = match Json_util.member "xmpp" cell with Some x -> Json_util.string_default "domain" x "" | None -> "" in
-  let muc = match Json_util.member "xmpp" cell with Some x -> Json_util.string_default "muc_domain" x "" | None -> "" in
-  let profile = match Json_util.member "dsh" cell with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
-  [
-    ("PATH", path_env ());
-    ("HOME", Filename.concat cdir "workspace");
-    ("DSH_HOME", Filename.concat cdir "dsh-home");
-    ("DSH_PROFILE", profile);
-    ("AGENT_XMPP_HOST", "127.0.0.1");
-    ("AGENT_XMPP_PORT", string_of_int c2s);
-    ("AGENT_XMPP_DOMAIN", domain);
-    ("AGENT_XMPP_MUC_DOMAIN", muc);
-    ("AGENT_XMPP_CONFIG_DIR", Filename.concat cdir "agent-xmpp");
-    ("AGENT_XMPP_NAME", "cell-lead");
-    ("CELL_ID", cell_id);
-    ("CELL_MSGBOARD_URL", "http://127.0.0.1:" ^ string_of_int mport);
-    ("CELL_DSH_WEB_URL", "http://127.0.0.1:" ^ string_of_int dsh_web);
-  ]
-
 let env_array env =
   Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) env)
 
@@ -95,6 +72,41 @@ let isolated_argv ~cell_id ~cell argv =
     else
       let root = Unix.geteuid () = 0 in
       Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root ~tier ~uid ~gid argv
+
+let base_env ~root ~cell_id ~cell =
+  let cdir = State_store.cell_dir root cell_id in
+  let iso = isolation_active ~cell in
+  let c2s = if iso then 5222 else port_of_cell cell "xmpp_c2s" 5222 in
+  let mport = if iso then 8080 else port_of_cell cell "msgboard" 8080 in
+  let dsh_web = if iso then 3080 + 3080 else port_of_cell cell "dsh_web" 3080 in
+  let domain = match Json_util.member "xmpp" cell with Some x -> Json_util.string_default "domain" x "" | None -> "" in
+  let muc = match Json_util.member "xmpp" cell with Some x -> Json_util.string_default "muc_domain" x "" | None -> "" in
+  let profile = match Json_util.member "dsh" cell with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
+  [
+    ("PATH", path_env ());
+    ("HOME", Filename.concat cdir "workspace");
+    ("DSH_HOME", Filename.concat cdir "dsh-home");
+    ("DSH_PROFILE", profile);
+    ("AGENT_XMPP_HOST", "127.0.0.1");
+    ("AGENT_XMPP_PORT", string_of_int c2s);
+    ("AGENT_XMPP_DOMAIN", domain);
+    ("AGENT_XMPP_MUC_DOMAIN", muc);
+    ("AGENT_XMPP_CONFIG_DIR", Filename.concat cdir "agent-xmpp");
+    ("AGENT_XMPP_NAME", "cell-lead");
+    ("CELL_ID", cell_id);
+    ("CELL_MSGBOARD_URL", "http://127.0.0.1:" ^ string_of_int mport);
+    ("CELL_DSH_WEB_URL", "http://127.0.0.1:" ^ string_of_int dsh_web);
+  ] @ (
+    let tok_file = Filename.concat (Filename.concat (Filename.concat cdir "comms") "msgboard") "agent-tokens.json" in
+    let acct_file = Filename.concat (Filename.concat cdir "agent-xmpp") "accounts.json" in
+    let qk = Filename.concat (Filename.concat cdir "dsh-home") "quota-key.txt" in
+    let tok = match State_store.read_json tok_file with Ok j -> (match Json_util.member "cell-lead" j with Some x -> Json_util.string_opt "token" x | None -> None) | Error _ -> None in
+    let pw = match State_store.read_json acct_file with Ok j -> (match Json_util.member "cell-lead" j with Some x -> Json_util.string_opt "password" x | None -> None) | Error _ -> None in
+    let q = match State_store.read_file qk with Some v when String.trim v <> "" -> Some (String.trim v) | _ -> None in
+    (match tok with Some t -> [ ("CELL_MSGBOARD_TOKEN", t) ] | None -> []) @
+    (match pw with Some p -> [ ("AGENT_XMPP_PASSWORD", p) ] | None -> []) @
+    (match q with Some k -> [ ("CELL_QUOTA_KEY", k) ] | None -> []))
+
 
 let dsh_binary () =
   match Sys.getenv_opt "AGENTCTL_DSH_BIN" with
