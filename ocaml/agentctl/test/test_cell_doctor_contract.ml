@@ -28,6 +28,7 @@ let test_gateway_checks () =
   check (not (ok c)) "gateway config bad";
   check (detail c = "bad (config file); invalid url (want http://host:port); state dir not set") "bad detail";
   check (ok (Cell_doctor_contract.gateway_health_check ~url:"http://h:1" ~code:204)) "health";
+  check (Cell_doctor_contract.gateway_health_detail ~url:"http://h:1" ~code:204 = "http://h:1/health HTTP 204") "health detail";
   check (not (ok (Cell_doctor_contract.gateway_health_check ~url:"http://h:1" ~code:500))) "health bad";
   check (not (ok (Cell_doctor_contract.gateway_unreachable_check ~url:"http://h:1" ~error:(String.make 200 'e')))) "unreachable";
   check (ok (Cell_doctor_contract.gateway_not_configured_check "gateway-bind" "not configured")) "not configured";
