@@ -1,3 +1,12 @@
+---
+type: spec
+title: "3. Ingestion pipeline"
+description: Design section of the knowledge system specification: 3. Ingestion pipeline.
+tags: [spec, knowledge, agentkb]
+status: draft
+last_verified: 2026-12-30
+---
+
 # 3. Ingestion pipeline
 
 Status: draft section, read-only research. Nothing here is implemented.

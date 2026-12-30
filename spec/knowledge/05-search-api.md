@@ -1,3 +1,12 @@
+---
+type: spec
+title: "05 — The search API"
+description: Design section of the knowledge system specification: 05 — The search API.
+tags: [spec, knowledge, agentkb]
+status: draft
+last_verified: 2026-12-30
+---
+
 # 05 — The search API
 
 > Section 5 of the knowledge-service design spec (standalone OCaml + PostgreSQL
@@ -11,7 +20,7 @@
 > `src/renderer/knowledge{ExplorerModel,Access}.ts`; `docs/evaluations/2026-10-02-kb-search-quality.md`;
 > `docs/plans/retrieval-postgres-backend.md`; `docs/prd-functional-requirements.md`
 > FR-KG4/7/12/15/16; agent-native-os `README.md`, `spec/SPEC.md`,
-> `ocaml/llmproxy`, `docs/llmproxy.md`, `dsh/plugins/*`; `~/.agents/knowledge/`
+> `ocaml/llmproxy`, `docs/reference/llmproxy.md`, `dsh/plugins/*`; `~/.agents/knowledge/`
 > README and `tools/kb.py`.
 >
 > Conventions: **[inference]** marks a design choice this section recommends
@@ -60,12 +69,12 @@ result shape is identical (one JSON object) whichever face produced it.
 **Auth.** Reuse llmproxy's convention: `Authorization: Bearer sk-kb-…`
 (issue-once secret, SHA-256 hash stored, `key issue|list|revoke`), with
 `GET /kb/health` unauthenticated like llmproxy's `/health`
-(`docs/llmproxy.md:56`, `ocaml/llmproxy/lib/proxy.ml:719-731`). **[inference]**
+(`docs/reference/llmproxy.md:56`, `ocaml/llmproxy/lib/proxy.ml:719-731`). **[inference]**
 Keys bind to a *principal* (`agent_id`, `dsh` profile, `cli:<user>`) and a
 capability set; the key's principal is the audit identity on every write.
 llmproxy keys are `sk-cell-…`; a separate prefix `sk-kb-` keeps the two
 credential families distinguishable. Localhost-only bind by default
-(`127.0.0.1`), matching llmproxy's default (`docs/llmproxy.md:109`).
+(`127.0.0.1`), matching llmproxy's default (`docs/reference/llmproxy.md:109`).
 
 **Capabilities.** Two capabilities mirror FR-KG15's plugin permissions
 (`knowledgeAccess.ts:4-9`):

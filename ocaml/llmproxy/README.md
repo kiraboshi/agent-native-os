@@ -1,7 +1,16 @@
+---
+type: guide
+title: llmproxy — build and usage
+description: Build and CLI details for the OCaml LLM gateway.
+tags: [llmproxy, ocaml, build]
+status: current
+last_verified: 2026-12-30
+---
+
 # llmproxy (OCaml)
 
 The in-house LLM gateway described in
-[`docs/llmproxy.md`](../../docs/llmproxy.md): a transparent proxy with a
+[`docs/llmproxy.md`](../../docs/reference/llmproxy.md): a transparent proxy with a
 provider registry, pricing table, proxy keys, a hash-chained usage ledger
 and the dashboard (`/ui`). State directory layout (providers.json,
 pricing.json, keys.json, ledger.jsonl) and the HTTP surface (`/health`,
@@ -25,7 +34,7 @@ dune exec test/test_proxy.exe   # local fake-provider test suite
 
 `scripts/ocaml-env.sh` exports `PATH` and `OCAMLPATH`; the env path is
 resolved from `result-ocaml-env` because every rebuild produces a new store
-path. See `docs/research/nix-ocaml-env-guidance.md` for the expression and
+path. See `docs/reference/research/nix-ocaml-env-guidance.md` for the expression and
 the symptom -> fix table. With any other OCaml ≥ 5.4 + dune toolchain, plain
 `dune build` works.
 

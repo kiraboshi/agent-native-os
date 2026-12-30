@@ -1,6 +1,11 @@
 ---
 name: knowledge
 description: "Project knowledge and session memory of the agentos knowledge service: curated docs (plans, decisions, evaluations, docs) and personal session turns. Use when a task needs prior research, a decision, a measured result, a term's meaning, or when the user asks what was said in past sessions."
+type: guide
+title: knowledge skill
+tags: [skill, knowledge]
+status: current
+last_verified: 2026-12-30
 ---
 
 # Knowledge

@@ -1,3 +1,12 @@
+---
+type: guide
+title: dsh-xmpp-wake
+description: DSH plugin: event-driven wakes from the local XMPP fleet.
+tags: [dsh, plugin, xmpp]
+status: current
+last_verified: 2026-12-30
+---
+
 # XMPP event wake for DSH
 
 `@local/dsh-xmpp-wake` turns an XMPP listener into a Schedule source instead of

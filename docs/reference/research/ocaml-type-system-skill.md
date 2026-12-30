@@ -4,8 +4,10 @@ title: "Research: an ocaml-typesystem agent skill for OCaml 5.x + Eio ecosystem"
 description: Design notes and evidence for a portable ocaml-typesystem skill.
 tags: [ocaml, typesystem, eio, skill, research]
 links:
-  env: [doc:research/nix-ocaml-env-guidance]
-  api: [doc:research/ocaml-api-archaeology-tools]
+  env: [doc:docs/reference/research/nix-ocaml-env-guidance]
+  api: [doc:docs/reference/research/ocaml-api-archaeology-tools]
+status: current
+last_verified: 2026-12-30
 ---
 
 # Research: an `ocaml-typesystem` agent skill for OCaml 5.x + Eio ecosystem

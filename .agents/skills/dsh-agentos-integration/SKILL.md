@@ -1,6 +1,11 @@
 ---
 name: dsh-agentos-integration
 description: "Extend DeepSeek Harness (DSH) so its capabilities fit agent-native-os — sandbox, shell, filesystem, execution hosts, tools, and skills — through profile bundles rather than harness source changes. Covers choosing the right seam, the bundle shape (disable the base row, insert the provider), peer-dependency resolution for harness packages, fail-closed error routing, the agentos broker contract, and the isolated worktree/scratch-home test loop. Use when adding or changing a DSH plugin or bundle in this repo, wiring agentos into DSH, or deciding which seam a new capability should replace."
+type: guide
+title: dsh-agentos-integration skill
+tags: [skill, dsh-agentos-integration]
+status: current
+last_verified: 2026-12-30
 ---
 
 # DSH ↔ agent-native-os integration

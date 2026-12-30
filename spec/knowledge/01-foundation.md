@@ -1,3 +1,12 @@
+---
+type: spec
+title: "1. Foundation: what carries over, what changes"
+description: Design section of the knowledge system specification: 1. Foundation: what carries over, what changes.
+tags: [spec, knowledge, agentkb]
+status: draft
+last_verified: 2026-12-30
+---
+
 # 1. Foundation: what carries over, what changes
 
 Status: draft section. It is read-only research: it describes Decodex and

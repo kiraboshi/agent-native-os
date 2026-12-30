@@ -1,3 +1,12 @@
+---
+type: spec
+title: "04 — Projects, domain model, and references"
+description: Design section of the knowledge system specification: 04 — Projects, domain model, and references.
+tags: [spec, knowledge, agentkb]
+status: draft
+last_verified: 2026-12-30
+---
+
 # 04 — Projects, domain model, and references
 
 Status: **draft** (one section of the knowledge-service design spec).
@@ -146,7 +155,7 @@ whether `docs/` exists. `project show <slug>` adds the generation and revision.
   `.git` (dir or file), and read its common dir. Compare that with
   `knowledge.project.git_common_dir`. The **longest-prefix** rule applies to
   path grants, not to repositories **[I]**. A session's cwd inside
-  `/home/u/code/decodex/.decodex/worktrees/x` maps to `decodex`. A nested
+  `<home>/code/decodex/.decodex/worktrees/x` maps to `decodex`. A nested
   repository maps to itself.
 - A session's cwd with no matching project: the knowledge tools still work
   by base name. Only handles without a project prefix, and `@revision`

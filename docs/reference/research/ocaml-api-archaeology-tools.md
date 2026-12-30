@@ -4,7 +4,9 @@ title: "OCaml API archaeology: tools that stop agents digging through compiled a
 description: Survey of OCaml API inspection tools and a layered strategy for agents on this host.
 tags: [ocaml, api, archaeology, tools, agents]
 links:
-  env: [doc:research/nix-ocaml-env-guidance]
+  env: [doc:docs/reference/research/nix-ocaml-env-guidance]
+status: current
+last_verified: 2026-12-30
 ---
 
 # OCaml API archaeology: tools that stop agents digging through compiled artifacts
@@ -182,7 +184,7 @@ unless installed.
 None of these is in the pinned nixpkgs `ocaml-packages.nix` (grep for `topup`, `ocaml-mcp`,
 `atchoum`: no hits), so installing any means building from opam/GitHub in a new derivation.
 
-### 1.9 Prototype helper: `docs/research/ocaml-api.sh`
+### 1.9 Prototype helper: `scripts/ocaml-api`
 
 Shipped next to this doc (copy to `scripts/ocaml-api` and a skill). It greps every `.mli`
 in site-lib + stdlib for declarations of TERM and prints `pkg/file.mli:line:text`:
@@ -270,7 +272,7 @@ path changes; update `ENV` in the skill/script (or set `OCAML_API_SITE_LIB`).
 ## 3. Open questions / remaining work
 
 - Not built: merlin/odoc/ocaml-lsp derivations (no `nix build` was run; only source grep).
-- The `ocaml-api.sh` prototype is in `docs/research/` (untracked, not committed); move it
+- The `ocaml-api.sh` prototype is in `docs/reference/research/` (untracked, not committed); move it
   to `scripts/ocaml-api` and add the skill file when the lead approves.
 - MCP servers need an opam/nix build step and merlin; evaluate atchoum after merlin is in
   the env. `ocaml-mcp-server` could reuse the existing eio/cohttp-eio/yojson packages.

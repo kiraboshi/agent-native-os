@@ -1,3 +1,11 @@
+---
+type: research
+title: unkernel sandbox spike — notes
+description: Spike notes on mounts, resources and network across unkernel and QEMU.
+tags: [research, unkernel, qemu, mounts]
+status: current
+last_verified: 2026-12-30
+---
 
 ## Workspace mounts (spike follow-up, 2026-12-29)
 

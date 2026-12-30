@@ -1,3 +1,12 @@
+---
+type: note
+title: Cell lead role
+description: Role text seeded into cells as the cell lead.
+tags: [dsh, cell, role]
+status: current
+last_verified: 2026-12-30
+---
+
 # Role: cell-lead
 
 You are the root agent of one cell — a fully isolated agent system

@@ -1,3 +1,12 @@
+---
+type: reference
+title: knowledge skill — extraction
+description: How knowledge is extracted and written back (plugin copy).
+tags: [dsh, knowledge, skill]
+status: current
+last_verified: 2026-12-30
+---
+
 # Extracting knowledge
 
 Lookup answers a question; extraction leaves something behind that a later

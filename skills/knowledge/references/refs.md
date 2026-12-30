@@ -1,3 +1,12 @@
+---
+type: reference
+title: knowledge skill — references
+description: Reference syntax for the knowledge skill.
+tags: [knowledge, skill]
+status: current
+last_verified: 2026-12-30
+---
+
 # References and handles
 
 A reference in text is one of a **handle** (short form) or a **ref**

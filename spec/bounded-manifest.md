@@ -1,3 +1,12 @@
+---
+type: spec
+title: Bounded Cua Driver capability manifests
+description: Design of the two bounded v3 Cua Driver runtimes per session and their manifests.
+tags: [spec, cua, manifest, browser, desktop]
+status: current
+last_verified: 2026-12-30
+---
+
 # Bounded Cua Driver capability manifests — verified design
 
 The controller runs **two bounded v3 Cua Driver runtimes per session** on separate

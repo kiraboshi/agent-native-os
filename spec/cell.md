@@ -1,3 +1,12 @@
+---
+type: spec
+title: Cells — Commissionable Isolated Agent Systems
+description: Target design for cells; implementation status in the status line and the gap analysis.
+tags: [spec, cell, isolation, comms, quota]
+status: proposed
+last_verified: 2026-12-30
+---
+
 # Cells — Commissionable Isolated Agent Systems
 
 Status: partially implemented — lifecycle skeleton, isolation boundary

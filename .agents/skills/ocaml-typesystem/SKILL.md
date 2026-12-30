@@ -1,6 +1,11 @@
 ---
 name: ocaml-typesystem
 description: "Write, port and debug OCaml 5.x code (dune 3.x, Eio, cohttp-eio, tls-eio, yojson, cmdliner, alcotest) with the compiler and .mli files as the primary oracle. Use when creating or changing OCaml in this repo, fixing type errors, Eio switch/resource lifetimes, warnings-as-errors, or library API mismatches."
+type: guide
+title: ocaml-typesystem skill
+tags: [skill, ocaml-typesystem]
+status: current
+last_verified: 2026-12-30
 ---
 
 # OCaml type-system-first workflow
@@ -24,7 +29,7 @@ dune exec test/test_proxy.exe
   `Library "yojson" not found` (the symlinkJoin has no findlib.conf).
 - The env path changes on every rebuild; resolve it via `result-ocaml-env`
   (the script does), never hard-code a hash.
-- See `docs/research/nix-ocaml-env-guidance.md` for the expression and the
+- See `docs/reference/research/nix-ocaml-env-guidance.md` for the expression and the
   symptom -> fix table (uring, sub-libraries, read-only Nix cache, ...).
 
 ## The loop
@@ -134,9 +139,9 @@ let body_to_string (b : Cohttp_eio__.Body.t) =
 
 ## References
 
-- Nix env: `docs/research/nix-ocaml-env-guidance.md`, `scripts/ocaml-env.sh`.
-- Type-system research + links: `docs/research/ocaml-type-system-skill.md`.
-- Project build/CLI: `ocaml/llmproxy/README.md`, `docs/llmproxy.md`.
+- Nix env: `docs/reference/research/nix-ocaml-env-guidance.md`, `scripts/ocaml-env.sh`.
+- Type-system research + links: `docs/reference/research/ocaml-type-system-skill.md`.
+- Project build/CLI: `ocaml/llmproxy/README.md`, `docs/reference/llmproxy.md`.
 - Upstream docs: cohttp-eio (`mirage.github.io/ocaml-cohttp`), Eio
   (`ocaml.github.io/odoc/eio`), yojson, cmdliner 2.x CHANGES. On ocaml.org the
   pattern is `https://ocaml.org/p/<pkg>/latest/doc/<Module>/index.html`

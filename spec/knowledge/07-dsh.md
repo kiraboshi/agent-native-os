@@ -1,3 +1,12 @@
+---
+type: spec
+title: "07 — Deep DSH integration"
+description: Design section of the knowledge system specification: 07 — Deep DSH integration.
+tags: [spec, knowledge, agentkb]
+status: draft
+last_verified: 2026-12-30
+---
+
 # 07 — Deep DSH integration
 
 Status: draft. Evidence is the installed DSH `@deepseek-ai/dsh@0.3.0-rc.5`
@@ -201,7 +210,7 @@ fact once").
 
 ```json
 {"type":"session","version":4,"id":"…","createdAt":1798502981764,
- "cwd":"/home/kirakira/…","parentSession":"session-…","isSeeded":false,
+ "cwd":"<home>/…","parentSession":"session-…","isSeeded":false,
  "origin":"subagent","delegationDepth":1,"agentPreset":"ultracode"}
 ```
 

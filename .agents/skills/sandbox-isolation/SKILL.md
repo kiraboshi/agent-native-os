@@ -1,6 +1,11 @@
 ---
 name: sandbox-isolation
 description: "Choose and use the workspace sandbox isolation tiers: unkernel (wasm Linux) for typical execution and test environments, QEMU for full VMs, the display tier for GUI/browser work, and host only when explicitly required. Covers the shared sandbox policy (resources, mounts, network/egress), the mount guard, and the rule that guest programs are fresh Nix-built installs, not host directories. Use when running untrusted commands or tests, configuring a sandbox, or deciding which isolation tier fits a task."
+type: guide
+title: sandbox-isolation skill
+tags: [skill, sandbox-isolation]
+status: current
+last_verified: 2026-12-30
 ---
 
 # Sandbox isolation
