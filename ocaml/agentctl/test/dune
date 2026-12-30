@@ -592,3 +592,8 @@
  (name test_bridge_contract)
  (modules test_bridge_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_bridge_commands_contract)
+ (modules test_bridge_commands_contract)
+ (libraries agentctl_core yojson unix))
