@@ -250,6 +250,23 @@ let comms_snapshot root cid =
 
 let comms_snapshot_t = Term.(const comms_snapshot $ root_arg_cell $ cell_id_arg)
 
+let comms_register root cid name =
+  match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_json (Comms_register_service.register ~root ~cell_id:cid ~cell ~name); 0
+
+let comms_audit root cid = print_json (Comms_register_service.audit ~root ~cell_id:cid); 0
+let comms_shared_vhost root cid mode =
+  match State_store.read_cell root cid with
+  | Error e -> fail "no_such_cell" e
+  | Ok cell ->
+      if mode = "render" then print_json (Json_util.with_ok true (`Assoc [ ("config", `String (Comms_shared_vhost_service.render ~root ~cell_id:cid ~cell)) ]))
+      else print_json (Comms_shared_vhost_service.status ~root ~cell_id:cid);
+      0
+let comms_name_arg = Arg.(value & opt string "" & info [ "name" ] ~docv:"NAME")
+let comms_shared_mode_arg = Arg.(value & opt string "status" & info [ "mode" ] ~docv:"MODE")
+let comms_register_t = Term.(const comms_register $ root_arg_cell $ cell_id_arg $ comms_name_arg)
+let comms_audit_t = Term.(const comms_audit $ root_arg_cell $ cell_id_arg)
+let comms_shared_vhost_t = Term.(const comms_shared_vhost $ root_arg_cell $ cell_id_arg $ comms_shared_mode_arg)
+
 let comms_msgboard_start root cid =
   match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_json (Msgboard_service.start ~root ~cell_id:cid ~cell); 0
 let comms_msgboard_stop root cid =
@@ -265,7 +282,10 @@ let cell_comms_cmd =
       Cmd.v (Cmd.info "status" ~doc:"Show cell comms status.") comms_status_t;
       Cmd.v (Cmd.info "snapshot" ~doc:"Capture a comms snapshot.") comms_snapshot_t;
       Cmd.v (Cmd.info "msgboard-start" ~doc:"Start the cell messageboard.") comms_msgboard_start_t;
-      Cmd.v (Cmd.info "msgboard-stop" ~doc:"Stop the cell messageboard.") comms_msgboard_stop_t ]
+      Cmd.v (Cmd.info "msgboard-stop" ~doc:"Stop the cell messageboard.") comms_msgboard_stop_t;
+      Cmd.v (Cmd.info "register" ~doc:"Register a cell XMPP account.") comms_register_t;
+      Cmd.v (Cmd.info "audit" ~doc:"Audit comms token leaks.") comms_audit_t;
+      Cmd.v (Cmd.info "shared-vhost" ~doc:"Inspect or render shared-vhost config.") comms_shared_vhost_t ]
 
 let cell_dsh_cmd =
   let info = Cmd.info "dsh" ~doc:"Run cell DSH operations." in
