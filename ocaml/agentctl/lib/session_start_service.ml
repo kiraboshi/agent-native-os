@@ -56,6 +56,7 @@ let run ~root ~sid =
          let oc = open_out xauth in output_string oc cookie; close_out oc; Unix.chmod xauth 0o600;
          let xauth_bin = Option.value ~default:"xauth" (find_binary "xauth") in
          ignore (Cell_provision_service.run_command [| xauth_bin; "-f"; xauth; "add"; Printf.sprintf ":%d" display; "."; cookie |]);
+         List.iter (fun p -> try if Sys.file_exists p then Unix.unlink p with _ -> ()) (Session_start_contract.stale_x_socket_paths ~display);
          let xvfb = Option.value ~default:"Xvfb" (find_binary "Xvfb") in
          let dbus_bin = Option.value ~default:"dbus-daemon" (find_binary "dbus-daemon") in
          let dbus_sock = Printf.sprintf "/tmp/agentctl-%s-dbus.sock" sid in
