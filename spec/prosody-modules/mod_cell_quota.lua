@@ -77,6 +77,42 @@ local function refresh_bytes()
 	return bytes_state.over;
 end
 
+-- Wrap the host auth provider's create_user so ALL in-daemon account creation
+-- (in-band registration AND admin-shell `user:create`, which go through
+-- `hosts[host].users.create_user` and do not fire `user-registering`) is
+-- subject to the account quota. The provider is (re)set on
+-- `item-added/auth-provider`, so wrap there too. (Note: `prosodyctl register`
+-- runs in a separate process that does not load host modules; that path is
+-- enforced controller-side in `cell comms register`.)
+local function wrap_provider(provider)
+	if type(provider) ~= "table" or provider._cell_quota_wrapped then return end
+	local orig = provider.create_user
+	if type(orig) ~= "function" then return end
+	provider.create_user = function(username, password, ...)
+		if accounts_max and accounts_max > 0 then
+			local n = count_accounts()
+			if n and n >= accounts_max then
+				module:log("warn", "cell quota: account quota exceeded on %s", host)
+				return nil, "cell-account-quota-exceeded"
+			end
+		end
+		return orig(username, password, ...)
+	end
+	provider._cell_quota_wrapped = true
+end
+
+local _prosody = _G.prosody
+local _hosts = _prosody and _prosody.hosts
+local function wrap_host_provider()
+	if _hosts and _hosts[host] then wrap_provider(_hosts[host].users) end
+end
+
+module:hook("item-added/auth-provider", function (event)
+	if event and event.item then wrap_provider(event.item) end
+	wrap_host_provider()
+end, 100)
+wrap_host_provider()
+
 local function over_bytes()
 	if not bytes_max or bytes_max <= 0 then return false end
 	return bytes_state.over;
