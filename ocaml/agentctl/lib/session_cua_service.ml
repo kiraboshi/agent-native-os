@@ -23,6 +23,10 @@ let run ~root ~sid =
       let env = Session_start_service.base_env runtime sid data in
       let pidfile = cua_pidfile runtime sid in
       let log = Filename.concat (Filename.concat (State_store.session_dir runtime sid) "logs") "cua.log" in
+      let chrome_pid = match Json_util.member "pids" data with Some (`Assoc xs) -> (match List.assoc_opt "chrome" xs with Some (`Int p) -> p | _ -> 0) | _ -> 0 in
+      let http_port = Json_util.int_default "http_port" data 18765 in
+      let window_id = 0 in
+      let _ = Session_cua_manifest.write_for_session ~session_dir:(State_store.session_dir runtime sid) ~origin:(Printf.sprintf "http://127.0.0.1:%d" http_port) ~pid:chrome_pid ~window_id in
       let pid = Host_executor.spawn_detached_env ~argv:[ cua; "serve"; "--socket"; socket; "--pid-file"; pidfile ] ~env ~log_path:log ~pidfile in
       let data = Session_start_service.update_pid runtime sid data "cua" pid in
       State_store.write_session runtime sid data;

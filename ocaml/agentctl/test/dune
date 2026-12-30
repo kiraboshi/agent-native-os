@@ -915,3 +915,9 @@
  (name test_session_destroy_service)
  (modules test_session_destroy_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_cua_manifest)
+ (modules test_session_cua_manifest)
+ (libraries agentctl_core yojson unix str))
