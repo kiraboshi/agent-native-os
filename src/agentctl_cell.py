@@ -1237,7 +1237,12 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
       is bound read-write at its own path.
     """
     cdir = str(_cell_dir(cell["id"]))
-    unprivileged = os.geteuid() != 0
+    # When the process will be entered through the scoped `sudo -n nsenter`
+    # rule (egress netns), it actually runs as root: do not add a user
+    # namespace (a userns root could not traverse the controller's home).
+    via_sudo = (os.geteuid() != 0 and _egress_netns_ready(cell)
+                and shutil.which("sudo") is not None)
+    unprivileged = os.geteuid() != 0 and not via_sudo
     # NOTE: no --die-with-parent: the supervisor must outlive the short-lived
     # agentctl invocation that started it (it is stopped explicitly via its
     # pidfile / `cell stop` / `cell destroy`).
@@ -1253,7 +1258,7 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
     if Path("/nix").exists():
         args += ["--ro-bind", "/nix", "/nix"]
     for d in CELL_MASK_DIRS:
-        args += ["--tmpfs", d] if False else ["--tmpfs", d]
+        args += ["--tmpfs", d]
     args += ["--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev"]
     # The cell's controller scripts (supervisor, tools) live in the checkout,
     # which may sit under a masked /home; expose it read-only.
@@ -1261,7 +1266,7 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
     cur = ""
     for part in [p for p in ck.split("/") if p][:-1]:
         cur += "/" + part
-        args += ["--dir", cur]
+        args += ["--perms", "0755", "--dir", cur]
     args += ["--ro-bind", ck, ck]
     # The DSH runtime (node + dsh + its node_modules) may live under the
     # masked home; expose the runtime tree read-only so the cell can launch
@@ -1272,7 +1277,7 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
         cur = ""
         for part in [p for p in rts.split("/") if p][:-1]:
             cur += "/" + part
-            args += ["--dir", cur]
+            args += ["--perms", "0755", "--dir", cur]
         args += ["--ro-bind", rts, rts]
     # The staged msgboard package may live under a masked path (e.g. a test
     # root under /tmp, or the controller's home); bind it read-only so the
@@ -1283,7 +1288,7 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
         cur = ""
         for part in [p for p in sts.split("/") if p][:-1]:
             cur += "/" + part
-            args += ["--dir", cur]
+            args += ["--perms", "0755", "--dir", cur]
         args += ["--ro-bind", sts, sts]
     # The cell root is bound rw at its own path. Its ancestors (cells/, the
     # checkout, the user's home) may be masked above, so recreate the chain
@@ -1292,7 +1297,7 @@ def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
     cur = ""
     for part in parts[:-1]:
         cur += "/" + part
-        args += ["--dir", cur]
+        args += ["--perms", "0755", "--dir", cur]
     args += ["--bind", cdir, cdir]
     return args
 
@@ -1309,6 +1314,54 @@ def _seccomp_supported() -> bool:
         return False
 
 
+def _cell_chown(cell: dict[str, Any], paths: list[Path]) -> None:
+    """Give the cell UID ownership of controller-created paths (tier-2).
+
+    The unprivileged controller cannot chown to the cell UID; the scoped
+    `sudo -n nsenter` rule for the cell netns runs a root command, so use it
+    for the chown. No-op for tier-1 or when we are already root.
+    """
+    if cell.get("tier") != "service-account" or os.geteuid() == 0:
+        return
+    if not _egress_netns_ready(cell) or shutil.which("sudo") is None:
+        return
+    try:
+        uid, gid = int(cell["uid"]), int(cell["gid"])
+        ctl = os.geteuid()
+        argv = ["chown", "-R", f"{ctl}:{gid}", *[str(p) for p in paths]]
+        r = subprocess.run(
+            ["sudo", "-n", shutil.which("nsenter") or "/usr/bin/nsenter",
+             f"--net={_cell_netns_path(cell)}", "--", *argv],
+            capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            argv2 = ["chmod", "-R", "u=rwX,g=rwX,o=", *[str(p) for p in paths]]
+            subprocess.run(
+                ["sudo", "-n", shutil.which("nsenter") or "/usr/bin/nsenter",
+                 f"--net={_cell_netns_path(cell)}", "--", *argv2],
+                capture_output=True, text=True, timeout=30)
+    except Exception:
+        pass
+
+
+def _ensure_cell_run_dir(cell: dict[str, Any]) -> Path:
+    """Create the cell's run/ dir, group-writable for a tier-2 cell.
+
+    The supervisor runs as the cell account and creates run/control; the
+    controller (owner of run/) is not in the cell group, so it cannot chgrp
+    it: rely on the provisioning step having made the dir group-writable, or
+    open it up for the cell account when we own it.
+    """
+    run = _cell_dir(cell["id"]) / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    if cell.get("tier") == "service-account":
+        try:
+            os.chmod(run, 0o770)
+            os.chown(run, -1, int(cell.get("gid") or 0))
+        except Exception:
+            pass
+    return run
+
+
 def _seccomp_fd(cell: dict[str, Any]) -> int | None:
     """Write the cell seccomp BPF and return an open fd for bwrap --seccomp."""
     try:
@@ -1317,8 +1370,7 @@ def _seccomp_fd(cell: dict[str, Any]) -> int | None:
     except Exception:
         return None
     cdir = _cell_dir(cell["id"])
-    run = cdir / "run"
-    run.mkdir(parents=True, exist_ok=True)
+    run = _ensure_cell_run_dir(cell)
     bpf = run / "seccomp.bpf"
     try:
         cell_seccomp.write_program(str(bpf))
@@ -1349,9 +1401,29 @@ def _wrap_cell_argv(cell: dict[str, Any], argv: list[str],
                  'mount -o remount,hidepid=2 /proc 2>/dev/null || true; '
                  'exec "$@"', "cell-pre", *sp, *inner]
     args = _bwrap_isolation_args(cell)
+    via_sudo = (os.geteuid() != 0 and _egress_netns_ready(cell)
+                and shutil.which("sudo") is not None)
+    seccomp_path = None
     if seccomp_fd is not None:
-        args += ["--seccomp", str(seccomp_fd)]
+        if via_sudo:
+            # sudo closes inherited fds; reopen the BPF file inside and
+            # hand it to bwrap as fd 3.
+            try:
+                seccomp_path = os.readlink(f"/proc/self/fd/{seccomp_fd}")
+            except Exception:
+                seccomp_path = None
+            if seccomp_path is not None:
+                args += ["--seccomp", "3"]
+        else:
+            args += ["--seccomp", str(seccomp_fd)]
     wrapped = [bwrap, *args, "--", *inner]
+    if via_sudo and seccomp_path is not None:
+        nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+        import shlex
+        return ["sudo", "-n", nsenter, f"--net={_cell_netns_path(cell)}", "--",
+                "/bin/sh", "-c",
+                f'exec "$@" 3<{shlex.quote(seccomp_path)}', "cell-seccomp",
+                *wrapped]
     if _egress_netns_ready(cell):
         return _netns_enter_argv(cell, wrapped)
     return wrapped
@@ -1565,13 +1637,21 @@ def _spawn_supervisor(cell: dict[str, Any],
     if cell.get("tier") == "service-account":
         # the supervisor runs as the cell UID (setpriv): its run/control/probe
         # dirs must be owned by the cell so it can create them and read ctl.
+        # A non-root controller cannot chown to the cell UID: only create the
+        # dirs when we are root; otherwise leave them to the supervisor,
+        # which can create them in the group-writable run/ dir.
         try:
             uid, gid = int(cell["uid"]), int(cell["gid"])
-            for d in (run, run / "control", run / "control" / "add",
-                      run / "control" / "stop", run / "control" / "done",
-                      run / "probes"):
+            dirs = (run, run / "control", run / "control" / "add",
+                    run / "control" / "stop", run / "control" / "done",
+                    run / "probes")
+            for d in dirs:
                 d.mkdir(parents=True, exist_ok=True)
-                os.chown(d, uid, gid)
+            if os.geteuid() == 0:
+                for d in dirs:
+                    os.chown(d, uid, gid)
+            else:
+                _cell_chown(cell, [run, run / "probes"])
         except Exception:
             pass
     lf = open(run / "supervisor.out.log", "ab")
@@ -1723,7 +1803,12 @@ def _cell_service_probe(cell: dict[str, Any], script: str,
             os.chown(req, int(cell["uid"]), int(cell["gid"]))
             os.chmod(req, 0o700)
         except Exception:
-            pass
+            # non-root controller: let the cell UID write out/rc into the
+            # probe dir (the probe runs in the supervisor's process).
+            try:
+                os.chmod(req, 0o777)
+            except OSError:
+                pass
     out = req / "out"
     rc = req / "rc"
     deadline = time.time() + timeout
@@ -1979,6 +2064,13 @@ def comms_start(args) -> int:
     # --- Prosody ---
     shared_vhost = (cell.get("xmpp") or {}).get("mode") == "shared-vhost"
     cfg = _render_prosody_cfg(cell, isolated=iso)
+    # A stale pidfile from a previous sandbox refers to a pid inside the old
+    # pid namespace; in the new namespace that pid may be alive, making
+    # prosody refuse to start ("Another Prosody instance ... quitting").
+    try:
+        (cdir / "comms" / "prosody" / "prosody.pid").unlink(missing_ok=True)
+    except OSError:
+        pass
     if not shared_vhost:
         if not iso and _port_open(c2s):
             return _err(f"port {c2s} already in use; refusing (stale process?)",
@@ -2015,6 +2107,8 @@ def comms_start(args) -> int:
             if r.returncode != 0:
                 return _err(f"msgboard init failed: {r.stderr.strip()}",
                             "comms_failed")
+        if cell.get("tier") == "service-account":
+            _cell_chown(cell, [data])
         services.append(("msgboard", [*mb_argv, "serve",
                                       "--data-dir", str(data),
                                       "--host", "127.0.0.1",
@@ -2357,6 +2451,12 @@ def dsh_init(args) -> int:
 
     cell["dsh"]["profile_digest"] = digest
     _write_cell(cid, cell)
+    # The cell's DSH runs as the cell UID: make the rendered profile tree
+    # group-writable for the cell account (controller keeps ownership).
+    try:
+        _cell_chown(cell, [cdir / "dsh-home"])
+    except Exception:
+        pass
     # Re-apply the quota rewrite after rendering: the template carries the
     # direct provider baseURL/apiKeyEnv, and the proxy/gateway rewrite must
     # win (a re-render from `dsh init` would otherwise clobber it).

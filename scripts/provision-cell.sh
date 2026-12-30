@@ -119,6 +119,11 @@ apply_ownership() {
     chmod -R "u=rwX,g=rwX,o=" "$CELL_DIR/$sub" 2>/dev/null || true
   done
   chmod 0750 "$CELL_DIR/evidence" 2>/dev/null || true
+  # run/ is written by both the controller and the cell supervisor (pid
+  # files, control channel): group-writable for the cell account.
+  mkdir -p "$CELL_DIR/run"
+  chown -R "$owner:$grp" "$CELL_DIR/run" 2>/dev/null || true
+  chmod -R "u=rwX,g=rwX,o=" "$CELL_DIR/run" 2>/dev/null || true
   chown "$owner:$grp" "$CELL_JSON" 2>/dev/null || true
   chmod "$filemode" "$CELL_JSON" 2>/dev/null || true
   if [ -n "$CONTROLLER_USER" ] && id "$CONTROLLER_USER" >/dev/null 2>&1; then
