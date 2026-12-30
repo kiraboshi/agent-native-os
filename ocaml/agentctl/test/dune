@@ -412,3 +412,8 @@
  (name test_session_paths)
  (modules test_session_paths)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_session_persistence)
+ (modules test_session_persistence)
+ (libraries agentctl_core yojson unix))
