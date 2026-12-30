@@ -467,3 +467,8 @@
  (name test_dsh_log_contract)
  (modules test_dsh_log_contract)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_cell_evidence_report)
+ (modules test_cell_evidence_report)
+ (libraries agentctl_core yojson unix))
