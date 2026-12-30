@@ -1,5 +1,13 @@
 (** P2 unified cell quota show/reset/proxy CLI service. *)
 
+let http_health_netns ~cell ~port =
+  if port <= 0 then None
+  else
+    let script = Printf.sprintf "python3 -c 'import urllib.request,json; print(urllib.request.urlopen(\"http://127.0.0.1:%d/health\", timeout=3).read().decode())'" port in
+    let argv = Session_isolation_service.wrap ~data:cell ~cmd:[ "/bin/sh"; "-c"; script ] in
+    let rc, out, _ = Cell_provision_service.run_command (Array.of_list argv) in
+    if rc <> 0 then None else (try Some (Yojson.Safe.from_string (String.trim out)) with _ -> None)
+
 let http_health ~port =
   if port <= 0 then None
   else
@@ -19,7 +27,9 @@ let http_health ~port =
 let show ~root ~cell_id ~cell =
   let state = Quota_proxy_service.show ~root ~cell_id ~cell in
   let port = Quota_proxy_service.quota_port ~cell in
-  match http_health ~port with
+  let isolated = match Json_util.member "network_mode" cell with Some (`String "isolated") -> true | _ -> false in
+  let h = if isolated then http_health_netns ~cell ~port else http_health ~port in
+  match h with
   | None -> state
   | Some h -> match state with `Assoc f -> `Assoc (("proxy_health", h) :: f) | _ -> state
 
