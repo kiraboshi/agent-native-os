@@ -252,3 +252,8 @@
  (name test_dsh_session)
  (modules test_dsh_session)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_doctor_checks_more)
+ (modules test_doctor_checks_more)
+ (libraries agentctl_core yojson unix))
