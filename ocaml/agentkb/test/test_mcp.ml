@@ -75,6 +75,10 @@ let fake_api () : Http.Api.t =
     jobs = (fun ~ctx:_ ~limit ~status -> ignore (limit, status); echo "agentkb_jobs" []);
     content_resolve = (fun ~ctx:_ ~kb ~path ~revision -> ignore revision; echo "agentkb_content_resolve" [ ("kbName", kb); ("path", path) ]);
     memory_sync = (fun ~ctx:_ () -> Ok (`Assoc [ ("kind", `String "memory-sync") ]));
+    memory_wake =
+      (fun ~ctx:_ ~project ~cwd ~max_lines ~max_bytes ->
+        ignore (project, cwd, max_lines, max_bytes);
+        Ok (`Assoc [ ("kind", `String "memory-wake") ]));
   } : Http.Api.t)
 
 let version = Version.service_version

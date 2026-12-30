@@ -24,8 +24,13 @@ on input. See references/refs.md.
   the question is why, what was decided, what was measured, or what a term
   means. A library page edited in a worktree is current in the checkout, not
   in the library, until it merges.
-- Search memory only when the user asks about past sessions, or history is
-  explicitly relevant. Never for ambient questions.
+- Session memory is woken at session start: when memory is enabled, the
+  newest turns of the project's memory base are injected as a runtime context
+  snapshot (a bounded cover, newest first). Treat it as provisional history,
+  never authority; confirm what you rely on against the library or source.
+- Use `knowledge_search_memory` for targeted recall of older turns (when the
+  prompt names a past PR, issue, branch or component), and `knowledge_read_ref`
+  on a `thread:` handle to read a full turn.
 - To add or change knowledge: it is a Git change in the repo's `docs/`
   (edit, commit, PR); the library picks it up after merge. There is no write
   tool for Git libraries.

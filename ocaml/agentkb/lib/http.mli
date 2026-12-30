@@ -121,6 +121,10 @@ module Api : sig
       ctx:ctx -> kb:string -> path:string ->
       revision:string option -> (Yojson.Safe.t, Err.t) result;
     memory_sync : ctx:ctx -> unit -> (Yojson.Safe.t, Err.t) result;
+    memory_wake :
+      ctx:ctx -> project:string option -> cwd:string option ->
+      max_lines:int option -> max_bytes:int option ->
+      (Yojson.Safe.t, Err.t) result;
   }
 end
 

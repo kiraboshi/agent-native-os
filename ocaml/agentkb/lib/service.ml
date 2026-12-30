@@ -2345,6 +2345,200 @@ module Make (S : Store_sig.S) = struct
            ("bases", `Int (Hashtbl.length touched));
          ])
 
+  (* ---- memory wake (session-start recall) ----
+
+     A bounded, deterministic cover of one project's session memory: the most
+     recent turns verbatim, older turns reduced to their title.  The reading
+     budget is a parameter of the view (lines / bytes), never a property of the
+     stored turns, so changing it recomputes nothing.  The output is provisional
+     history, not authority, and every turn is addressable by its pinned
+     contentRef. *)
+
+  let wake_line_budget = 40
+  let wake_byte_budget = 12000
+  let wake_min_bytes = 512
+  let wake_max_bytes = 65536
+  let wake_min_lines = 1
+  let wake_max_lines = 200
+
+  let wake_opt_string (k : string) (j : Yojson.Safe.t) : string option =
+    Json.string_opt k j
+
+  let wake_excerpt (s : string) (max_bytes : int) : string =
+    let s = String.trim s in
+    if String.length s <= max_bytes then s
+    else utf8_prefix s max_bytes ^ "…"
+
+  let wake_request_text (content : string) : string =
+    let prefix = "## Request\n\n" in
+    let marker = "\n\n## Response\n\n" in
+    let start = if String.starts_with ~prefix content then String.length prefix else 0 in
+    let body = String.sub content start (String.length content - start) in
+    let rec find i =
+      if i + String.length marker > String.length body then None
+      else if String.sub body i (String.length marker) = marker then Some i
+      else find (i + 1)
+    in
+    match find 0 with
+    | Some i -> String.sub body 0 i
+    | None -> body
+
+  let memory_wake (t : t) ~(token : Store_sig.token) ~(project : string option)
+      ~(cwd : string option) ~(max_lines : int option)
+      ~(max_bytes : int option) : (Yojson.Safe.t, Err.t) result =
+    let* () =
+      if has_cap token Store_sig.Memory then Ok ()
+      else
+        Error
+          (Err.make Err.Memory_not_permitted
+             "memory wake needs the memory capability")
+    in
+    let* projects = S.list_projects t.store in
+    let projects =
+      List.filter (fun (p : Store_sig.project) -> p.removed_at = None) projects
+    in
+    let by_cwd (p : Store_sig.project) =
+      match cwd with
+      | Some c -> Memory_source.project_for_cwd [ p ] c <> None || Memory_source.project_for_worktree [ p ] c <> None
+      | None -> false
+    in
+    let selected =
+      match project with
+      | Some name ->
+          let name = String.trim name in
+          List.find_opt
+            (fun (p : Store_sig.project) ->
+              p.slug = name || Ids.memory_base_name p.slug = name)
+            projects
+          |> fun found ->
+          (match found with
+          | Some _ -> found
+          | None -> List.find_opt by_cwd projects)
+      | None -> (
+          match cwd with
+          | Some c -> Memory_source.project_for_cwd projects c |> fun p ->
+              (match p with
+              | Some p -> Some p
+              | None -> Memory_source.project_for_worktree projects c)
+          | None -> None)
+    in
+    let* selected =
+      match selected with
+      | Some p -> Ok p
+      | None ->
+          Error
+            (Err.make Err.Unknown_project
+               (match project with
+               | Some name -> "no registered project named " ^ name
+               | None -> "no registered project matches this session"))
+    in
+    let* b = get_base_checked t ~token ~kb:(Ids.memory_base_name selected.slug) in
+    let* () = memory_base_allowed t ~token b in
+    let gen = Option.value b.active_generation ~default:0 in
+    let* docs =
+      S.list_docs_under t.store ~base_id:b.id ~generation:gen ~area:"turns"
+        ~prefix:""
+    in
+    let docs =
+      List.filter
+        (fun (d : Store_sig.search_doc) ->
+          match memory_turn_handle d.path with Some _ -> true | None -> false)
+        docs
+    in
+    let sorted =
+      List.sort
+        (fun (a : Store_sig.search_doc) (c : Store_sig.search_doc) ->
+          let key (d : Store_sig.search_doc) =
+            let s =
+              match wake_opt_string "completedAt" d.metadata with
+              | Some _ as s -> s
+              | None -> wake_opt_string "startedAt" d.metadata
+            in
+            match s with
+            | Some x -> (x, d.path)
+            | None -> ("", d.path)
+          in
+          compare (key c) (key a))
+        docs
+    in
+    let line_budget =
+      opt_int max_lines ~default:wake_line_budget ~min:wake_min_lines
+        ~max:wake_max_lines
+    in
+    let byte_budget =
+      opt_int max_bytes ~default:wake_byte_budget ~min:wake_min_bytes
+        ~max:wake_max_bytes
+    in
+    let rec take_lines n acc = function
+      | _ when n <= 0 -> List.rev acc
+      | [] -> List.rev acc
+      | x :: rest -> take_lines (n - 1) (x :: acc) rest
+    in
+    let selected_docs = take_lines line_budget [] sorted in
+    let total = List.length sorted in
+    let make_entry (d : Store_sig.search_doc) =
+      let ref_ = memory_turn_ref b.name d.path in
+      let address = address_of_hash d.content_hash in
+      let handle = Option.value (memory_turn_handle d.path) ~default:"" in
+      let excerpt = wake_excerpt (wake_request_text d.content) 220 in
+      let thread_id =
+        match String.split_on_char '/' d.path with
+        | [ "threads"; tid; _ ] -> tid
+        | _ -> ""
+      in
+      let ts =
+        match wake_opt_string "completedAt" d.metadata with
+        | Some _ as s -> s
+        | None -> wake_opt_string "startedAt" d.metadata
+      in
+      ( `Assoc
+          [
+            ("class", `String "memory");
+            ("base", `String b.name);
+            ("generation", `Int gen);
+            ("path", `String d.path);
+            ("ref", `String ref_);
+            ("handle", `String handle);
+            ("contentRef", `String (with_content_address ref_ address));
+            ("contentAddress", opt_string address);
+            ("title", `String d.title);
+            ("excerpt", `String excerpt);
+            ("threadId", `String thread_id);
+            ("timestamp", opt_string ts);
+            ("provisional", `Bool true);
+          ],
+        String.length excerpt )
+    in
+    let entries =
+      List.map make_entry selected_docs
+    in
+    let entries_json, _ =
+      List.fold_left
+        (fun (acc, size) (j, _) ->
+          let n = String.length (Json.to_string j) in
+          if size + n > byte_budget && acc <> [] then (acc, size)
+          else (acc @ [ j ], size + n))
+        ([], 0) entries
+    in
+    let kept = List.length entries_json in
+    Ok
+      (`Assoc
+         [
+           ("class", `String "memory");
+           ("kind", `String "memory-wake");
+           ("project", `Assoc [ ("id", `String selected.id); ("slug", `String selected.slug); ("root", `String selected.root_path) ]);
+           ("base", `String b.name);
+           ("generation", `Int gen);
+           ("totalTurns", `Int total);
+           ("returned", `Int kept);
+           ("truncated", `Bool (kept < total));
+           ("maxLines", `Int line_budget);
+           ("maxBytes", `Int byte_budget);
+           ("authority", `String "provisional");
+           ("note", `String "Session memory is provisional history, never authority. Confirm what you rely on against the library or the source.");
+           ("entries", `List entries_json);
+         ])
+
   let grant_memory (t : t) ~(token : Store_sig.token) ~(principal_id : string)
       ~(project_id : string) : (Yojson.Safe.t, Err.t) result =
     if not (has_cap token Store_sig.Admin_memory) then
@@ -3119,5 +3313,8 @@ module To_api (S : Store_sig.S) = struct
       (fun ~ctx ~kb ~path ~revision ->
         content_resolve svc ~token:(tok ctx) ~kb ~path ~revision);
     memory_sync = (fun ~ctx () -> enqueue_memory_sync_job svc ~token:(tok ctx));
+    memory_wake =
+      (fun ~ctx ~project ~cwd ~max_lines ~max_bytes ->
+        memory_wake svc ~token:(tok ctx) ~project ~cwd ~max_lines ~max_bytes);
   }
 end

@@ -121,6 +121,10 @@ let fake_api () : Http.Api.t =
     jobs = (fun ~ctx:_ ~limit ~status -> ignore (limit, status); Ok (`Assoc [ ("jobs", `List []) ]));
     content_resolve = (fun ~ctx:_ ~kb ~path ~revision -> ignore (kb, revision); Ok (`Assoc [ ("path", `String path) ]));
     memory_sync = (fun ~ctx:_ () -> Ok (`Assoc [ ("kind", `String "memory-sync") ]));
+    memory_wake =
+      (fun ~ctx:_ ~project ~cwd ~max_lines ~max_bytes ->
+        ignore (project, cwd, max_lines, max_bytes);
+        Ok (`Assoc [ ("kind", `String "memory-wake") ]));
   }
 
 let meta () : Http.meta =
@@ -394,6 +398,19 @@ let test_socket_roundtrip () =
       Alcotest.(check int) "empty POST without content-length 400" 400 (status_int st);
       Alcotest.(check (option string)) "wrong_type" (Some "wrong_type") (error_code_of_body body))
 
+let test_memory_wake_ok () =
+  let r =
+    Http.handle (meta ())
+      (req ~auth:bearer ~query:"project=demo&maxLines=5" "/kb/v1/memory/wake")
+  in
+  Alcotest.(check int) "status" 200 r.Http.status;
+  Alcotest.(check (option string)) "kind" (Some "memory-wake") (Json.string_opt "kind" r.body);
+  let bad =
+    Http.handle (meta ())
+      (req ~auth:bearer ~query:"project=demo&maxLines=0" "/kb/v1/memory/wake")
+  in
+  Alcotest.(check int) "out of range" 400 bad.Http.status
+
 let () =
   Alcotest.run "agentkb http"
     [
@@ -418,6 +435,7 @@ let () =
           Alcotest.test_case "unknown endpoint 404" `Quick test_unknown_endpoint_404;
           Alcotest.test_case "val query types" `Quick test_val_query_types;
           Alcotest.test_case "val json" `Quick test_val_json;
+          Alcotest.test_case "memory wake ok" `Quick test_memory_wake_ok;
         ] );
       ("socket", [ Alcotest.test_case "roundtrip" `Quick test_socket_roundtrip ]);
     ]

@@ -10,11 +10,13 @@ import {
   TOOL_NAMES,
   apply,
   buildRequest,
+  buildWakeRequest,
   isAdminCall,
   isMemoryCall,
   isMemoryBase,
   normalizeConfig,
   parseSkill,
+  renderWake,
   truncateText,
 } from '../index.js'
 
@@ -59,6 +61,7 @@ function fakeCtx() {
   const tools = new Map()
   const guards = []
   const sections = []
+  const contexts = []
   const skills = []
   const listeners = []
   const injected = []
@@ -69,7 +72,9 @@ function fakeCtx() {
     },
     systemPrompt: {
       getSectionOrder(name) { return { MCP_SERVERS: 3100 }[name] ?? 0 },
+      getContextOrder(name) { return { HARNESS_SOURCE: 200 }[name] ?? 0 },
       section(s) { sections.push(s); return () => {} },
+      context(c) { contexts.push(c); return () => {} },
     },
     skills: {
       register(s) { skills.push(s); return () => {} },
@@ -84,7 +89,7 @@ function fakeCtx() {
     },
     get() { return undefined },
   }
-  return { ctx, tools, guards, sections, skills, listeners, injected }
+  return { ctx, tools, guards, sections, contexts, skills, listeners, injected }
 }
 
 function mount(config, env = {}) {
@@ -129,6 +134,9 @@ test('config defaults and validation', () => {
   assert.equal(c.memory.enabled, false)
   assert.equal(c.memory.tokenEnv, 'DSH_KNOWLEDGE_MEMORY_TOKEN')
   assert.equal(c.ingest.pushOnTurnEnd, true)
+  assert.deepEqual(c.wake, { enabled: true, maxLines: 24, maxBytes: 8000 })
+  assert.throws(() => normalizeConfig({ wake: { enabled: 'yes' } }), /wake\.enabled/)
+  assert.throws(() => normalizeConfig({ wake: { maxLines: 0 } }), /wake\.maxLines/)
   assert.equal(c.maxResultBytes, 32768)
   assert.throws(() => normalizeConfig({ serviceUrl: 'ftp://x' }), /serviceUrl/)
   assert.throws(() => normalizeConfig({ tokenEnv: 'bad name' }), /tokenEnv/)
@@ -408,4 +416,107 @@ test('turn/end nudges the project sync when a project matches the cwd', async ()
 test('pushOnTurnEnd: false registers no listener', () => {
   const f = mount({ ingest: { pushOnTurnEnd: false } })
   assert.equal(f.listeners.length, 0)
+})
+
+
+test('buildWakeRequest encodes project, cwd and budgets', () => {
+  assert.equal(
+    buildWakeRequest({ project: 'demo', cwd: '/x/y', maxLines: 10, maxBytes: 2048 }),
+    '/kb/v1/memory/wake?project=demo&cwd=%2Fx%2Fy&maxLines=10&maxBytes=2048',
+  )
+  assert.equal(buildWakeRequest({}), '/kb/v1/memory/wake')
+})
+
+test('renderWake prints handles, titles, excerpts and the provisional rule', () => {
+  assert.equal(renderWake(null), '')
+  assert.equal(renderWake({ entries: [] }), '')
+  const text = renderWake({
+    project: { slug: 'demo' }, base: 'demo-sessions', returned: 1, totalTurns: 3,
+    entries: [{ handle: 'thread:t1#turn-3', title: 'Decision', excerpt: 'we chose X' }],
+  })
+  assert.match(text, /demo-sessions/)
+  assert.match(text, /1 of 3 turns/)
+  assert.match(text, /Provisional history, never authority/)
+  assert.match(text, /thread:t1#turn-3 Decision — we chose X/)
+})
+
+test('memory wake is registered only with memory enabled and is fetched on agent/created', async () => {
+  const svc = await fakeService((req) => {
+    if (req.url.startsWith('/kb/v1/memory/wake')) {
+      return { status: 200, body: { project: { slug: 'proj' }, base: 'proj-sessions', returned: 1, totalTurns: 1, entries: [{ handle: 'thread:t1#turn-1', title: 'T', excerpt: 'E' }] } }
+    }
+    return { status: 200, body: { ok: true } }
+  })
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-wake-'))
+  const reg = path.join(tmp, 'knowledge-projects.json')
+  fs.writeFileSync(reg, JSON.stringify({ projects: [{ slug: 'proj', root: '/home/u/code/proj' }] }))
+  const f = mount(
+    { serviceUrl: svc.url, memory: { enabled: true } },
+    { DSH_KNOWLEDGE_MEMORY_TOKEN: 'sk-kb-mem', DSH_KNOWLEDGE_PROJECTS: reg },
+  )
+  try {
+    assert.equal(f.contexts.length, 1)
+    const ctxDef = f.contexts[0]
+    assert.equal(ctxDef.name, 'knowledge:memory-wake')
+    assert.equal(ctxDef.interpolate, false)
+    assert.ok(ctxDef.order > 200)
+    const session = { id: 's1', header: { cwd: '/home/u/code/proj/sub' } }
+    assert.equal(ctxDef.text({ agent: { session } }), '')
+    const created = f.listeners.find((l) => l.event === 'agent/created')
+    assert.ok(created)
+    created.fn({ agent: { session } })
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(svc.requests.length, 1)
+    assert.equal(svc.requests[0].method, 'GET')
+    assert.match(svc.requests[0].url, /^\/kb\/v1\/memory\/wake\?project=proj/)
+    assert.equal(svc.requests[0].headers.authorization, 'Bearer sk-kb-mem')
+    assert.match(ctxDef.text({ agent: { session } }), /Session memory wake/)
+  } finally {
+    f.restore()
+    await svc.close()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('no wake context without memory.enabled', () => {
+  const f = mount({})
+  assert.equal(f.contexts.length, 0)
+  assert.deepEqual(f.listeners.map((l) => l.event), ['session/event'])
+})
+
+
+test('wake refreshes on turn/end and compaction/end for a changed memory cover', async () => {
+  let n = 0
+  const svc = await fakeService((req) => {
+    if (req.url.startsWith('/kb/v1/memory/wake')) {
+      n += 1
+      return { status: 200, body: { project: { slug: 'proj' }, base: 'proj-sessions', returned: 1, totalTurns: n, entries: [{ handle: 'thread:t1#turn-1', title: `T${n}`, excerpt: 'E' }] } }
+    }
+    return { status: 200, body: { ok: true } }
+  })
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-wake2-'))
+  const reg = path.join(tmp, 'knowledge-projects.json')
+  fs.writeFileSync(reg, JSON.stringify({ projects: [{ slug: 'proj', root: '/home/u/code/proj' }] }))
+  const f = mount(
+    { serviceUrl: svc.url, memory: { enabled: true }, ingest: { pushOnTurnEnd: false } },
+    { DSH_KNOWLEDGE_MEMORY_TOKEN: 'sk-kb-mem', DSH_KNOWLEDGE_PROJECTS: reg },
+  )
+  try {
+    const ctxDef = f.contexts[0]
+    const session = { id: 's1', header: { cwd: '/home/u/code/proj' } }
+    const created = f.listeners.find((l) => l.event === 'agent/created')
+    await created.fn({ agent: { session } })
+    assert.match(ctxDef.text({ agent: { session } }), /T1/)
+    const onEvent = f.listeners.find((l) => l.event === 'session/event')
+    onEvent.fn(session, { type: 'turn/end' })
+    await new Promise((r) => setTimeout(r, 100))
+    assert.match(ctxDef.text({ agent: { session } }), /T2/)
+    onEvent.fn(session, { type: 'compaction/end' })
+    await new Promise((r) => setTimeout(r, 100))
+    assert.match(ctxDef.text({ agent: { session } }), /T3/)
+  } finally {
+    f.restore()
+    await svc.close()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 })

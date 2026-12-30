@@ -262,6 +262,41 @@ let () =
               let owner_tok = { (reader_token ~caps:[ Store_sig.Read; Store_sig.Memory ] ()) with principal_id = "human:alice"; memory_owner = Some "human:alice" } in
               let j2 = ok_json (Service.Fake.search_all svc ~token:owner_tok ~query:"alpha" ~limit:10 ~per_kb_limit:5 ~boundary_type:(Some "personal") ~source_mode:None) in
               check int "memory group when asked" 1 (List.length (jlist "groups" j2)) );
+          (
+            "memory wake returns a bounded deterministic cover", `Quick, fun () ->
+              let root = git_root () in
+              add_doc root "docs/a.md" "# Alpha\n\nlibrary body.\n";
+              let _rev = commit root "init" in
+              let store, svc = setup_store () in
+              let reg = register_demo root svc in
+              let mem_name = jstr "memoryBase" reg in
+              let mem = ok_json (Store_fake.get_base store mem_name) in
+              let add_turn i =
+                let content = Printf.sprintf "## Request\n\nquestion %d\n\n## Response\n\nanswer %d\n" i i in
+                ignore
+                  (Store_fake.upsert_turn store ~base_id:mem.id ~generation:1
+                     {
+                       path = Printf.sprintf "threads/t1/turn-%d" i;
+                       title = Printf.sprintf "turn %d" i;
+                       content;
+                       content_hash = Content_address.digest_bytes content;
+                       metadata = `Assoc [ ("startedAt", `String (Printf.sprintf "2026-12-0%dT00:00:00Z" i)) ];
+                     })
+              in
+              for i = 1 to 6 do add_turn i done;
+              let tok = { (reader_token ~caps:[ Store_sig.Read; Store_sig.Memory ] ()) with principal_id = "human:alice"; memory_owner = Some "human:alice" } in
+              let wake = ok_json (Service.Fake.memory_wake svc ~token:tok ~project:(Some "demo") ~cwd:None ~max_lines:(Some 3) ~max_bytes:None) in
+              check int "three turns returned" 3 (jint "returned" wake);
+              check int "total turns" 6 (jint "totalTurns" wake);
+              check bool "truncated" true (jbool "truncated" wake);
+              let entries = jlist "entries" wake in
+              check string "newest first" "threads/t1/turn-6" (jstr "path" (List.hd entries));
+              check string "pinned content ref" "thread:t1#turn-6" (jstr "handle" (List.hd entries));
+              check string "excerpt from request" "question 6" (jstr "excerpt" (List.hd entries));
+              expect_err (Err.code_name Err.Memory_not_permitted)
+                (Service.Fake.memory_wake svc ~token:(reader_token ()) ~project:(Some "demo") ~cwd:None ~max_lines:None ~max_bytes:None);
+              expect_err (Err.code_name Err.Unknown_project)
+                (Service.Fake.memory_wake svc ~token:tok ~project:(Some "nope") ~cwd:None ~max_lines:None ~max_bytes:None) );
         ] );
       ( "generations",
         [

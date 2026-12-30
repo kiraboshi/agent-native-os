@@ -30,6 +30,29 @@ text block with the JSON, truncated at `maxResultBytes` with an explicit
 `"truncated": true` marker). Each tool carries one `guidance` line; the
 guidance renders only while the tool is visible to the agent.
 
+## Memory wake
+
+When `memory.enabled` is true and `wake.enabled` is true (default), the plugin
+registers a runtime-context provider (`systemPrompt.context`, name
+`knowledge:memory-wake`) that injects a bounded cover of the project's
+session memory at session start — for **new sessions too**, and again after
+context compaction:
+
+- `agent/created` (startup, resume, clear, compact) prefetches
+  `GET /kb/v1/memory/wake?project=<slug>&cwd=<cwd>&maxLines=&maxBytes=` with
+  the memory token into a per-session cache, so the first prompt of a new
+  session already carries the wake (no tool call needed).
+- `turn/end` and `compaction/end` refresh it; the DSH runtime-context
+  projection re-emits a snapshot only when its text changed, and after a
+  compaction the new snapshot replaces earlier versions (including those
+  retained in compaction summaries).
+- The wake lists newest turns first with their `thread:<id>#turn-<n>` handle,
+  title and a short request excerpt; it is provisional history, never
+  authority. `knowledge_search_memory` remains the targeted-recall tool for
+  older turns.
+- A missing token, unreachable service or error yields no wake and never
+  throws into the harness.
+
 ## Memory gating
 
 Memory calls — a base named `<project>-sessions`, a `thread:` / memory URI
@@ -62,6 +85,9 @@ enabled.
 | `tokenEnv` | `DSH_KNOWLEDGE_TOKEN` | Environment variable (or `ctx.credentials` reference) holding the bearer token, read at call time. |
 | `memory.enabled` | `false` | Enable memory tools. |
 | `memory.tokenEnv` | `DSH_KNOWLEDGE_MEMORY_TOKEN` | Environment variable holding the memory-capable token. |
+| `wake.enabled` | `true` | Inject the memory wake at session start (needs `memory.enabled`). |
+| `wake.maxLines` | `24` | Turns covered by the wake. |
+| `wake.maxBytes` | `8000` | Approximate wake text budget in bytes. |
 | `projectId` | — | Sent as `X-AgentOS-Project` for unprefixed handles. |
 | `tools.include` | all | Allow-list of tool names. |
 | `ingest.pushOnTurnEnd` | `true` | On `turn/end`, POST `/kb/v1/bases/{kb}/sync` for the project's library base (best effort, needs an admin token). |
@@ -74,3 +100,25 @@ Tokens are never written to configuration. See `docs/DETAIL.md` for limits.
 ```sh
 node --test   # fake ctx + fake HTTP server, no DSH needed
 ```
+
+## Eval: wake vs query-only
+
+`test/eval-wake.mjs` runs the same task in two fresh DSH headless sessions
+against a mock LLM and a stand-in agentkb service (or a live service with
+`EVAL_SERVICE=live`): one arm gets the session-start memory wake, the other
+has only `knowledge_search_memory`. It reports, per arm, whether the prior
+fact reached the model, whether a memory tool call was needed, the model
+request count and the wake bytes in the prompt. See the file header for the
+environment it needs; the result is deterministic on the mock service.
+
+Last run (mock service, 3/3 identical):
+
+| Arm | Requests | Fact in prompt | Memory tool calls | Wake bytes |
+|---|---|---|---|---|
+| wake | 2 | yes | 0 | 350 |
+| query-only | 3 | yes | 1 | 0 |
+
+Caveat: the mock LLM only proves the mechanism (fact delivered without a
+tool call, fewer inference passes); it does not measure answer quality. A
+real-model eval needs a judge on answers, and should watch for wake bloat
+(a long wake taxes every step) — keep `wake.maxLines`/`maxBytes` bounded.

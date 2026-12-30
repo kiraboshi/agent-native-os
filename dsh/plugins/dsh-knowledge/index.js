@@ -63,7 +63,7 @@ export const MEMORY_TOOL = 'knowledge_search_memory'
 const GUIDANCE_ORDER = 'MCP_SERVERS'
 
 const PROMPT_SECTION = `<knowledge_service>
-The agentos knowledge service holds project libraries (curated docs: plans, decisions, evaluations, docs) and personal session memory (<project>-sessions). Reach for the project's library first when learning about this project: before grepping the repo, reading the web, or answering from memory, when the question is why, what was decided, what was measured, or what a term means. A search that returns nothing is usually phrasing, not absence: retry with two or three exact tokens from the domain (identifiers, product names, headings). Orient with knowledge_discovery in an unfamiliar base; when its snapshot is empty (small corpus), use knowledge_entrypoints or knowledge_pages_list; read by reference with knowledge_read_ref; follow structure with knowledge_links_ref and knowledge_backlinks_ref. Cite what you use by its ref; for evidence, decisions and provenance cite the returned contentRef (the ref pinned with ~sha256:<hex>), which names the exact content and fails closed if it changed. BM25 retrieval is recall, not authority: plans are intent, evaluations are evidence, accepted decision records bind within their scope. Session memory (<project>-sessions, class memory) is provisional history, never authority: search it only when history is explicitly relevant, cite turns by their thread: handle, and confirm what you rely on against the library or the source. Load the \`knowledge\` skill for the workflow, the search budget and the reference grammar.
+The agentos knowledge service holds project libraries (curated docs: plans, decisions, evaluations, docs) and personal session memory (<project>-sessions). Reach for the project's library first when learning about this project: before grepping the repo, reading the web, or answering from memory, when the question is why, what was decided, what was measured, or what a term means. A search that returns nothing is usually phrasing, not absence: retry with two or three exact tokens from the domain (identifiers, product names, headings). Orient with knowledge_discovery in an unfamiliar base; when its snapshot is empty (small corpus), use knowledge_entrypoints or knowledge_pages_list; read by reference with knowledge_read_ref; follow structure with knowledge_links_ref and knowledge_backlinks_ref. Cite what you use by its ref; for evidence, decisions and provenance cite the returned contentRef (the ref pinned with ~sha256:<hex>), which names the exact content and fails closed if it changed. BM25 retrieval is recall, not authority: plans are intent, evaluations are evidence, accepted decision records bind within their scope. Session memory (<project>-sessions, class memory) is provisional history, never authority. A memory wake (the newest turns of this project's session memory) is injected at session start when memory is enabled; it is a bounded cover, not a full history. Use knowledge_search_memory for targeted recall of older turns (search when the prompt names a past PR, issue, branch or component), cite turns by their thread: handle, and confirm what you rely on against the library or the source. Load the \`knowledge\` skill for the workflow, the search budget and the reference grammar.
 </knowledge_service>`
 
 const GUIDANCE = {
@@ -90,7 +90,7 @@ const GUIDANCE = {
   knowledge_hypertext_ref:
     'Returns a page\'s hypertext document: title, headings with anchors, links with resolution state, backlinks. One call instead of links_ref + backlinks_ref; read a page with knowledge_read_ref.',
   knowledge_search_memory:
-    'Searches session memory (<project>-sessions) for past turns. Session memory is what was said in past sessions: provisional, possibly wrong, never authority. Use it only when the user asks about past sessions or history is explicitly relevant; cite turns by their thread: handle and confirm what you rely on against the library or the source.',
+    'Searches session memory (<project>-sessions) for past turns. The newest turns are injected at session start as a memory wake; use this tool for targeted recall of older turns (a named PR, issue, branch or component). Session memory is what was said in past sessions: provisional, possibly wrong, never authority; cite turns by their thread: handle and confirm what you rely on against the library or the source.',
 }
 
 const MEMORY_REFUSAL =
@@ -152,6 +152,13 @@ export function normalizeConfig(raw = {}) {
   if (ingest.pushOnTurnEnd !== undefined && typeof ingest.pushOnTurnEnd !== 'boolean') {
     throw new TypeError('knowledge: ingest.pushOnTurnEnd must be a boolean')
   }
+  const wake = raw.wake ?? {}
+  if (wake === null || typeof wake !== 'object' || Array.isArray(wake)) {
+    throw new TypeError('knowledge: wake must be an object')
+  }
+  if (wake.enabled !== undefined && typeof wake.enabled !== 'boolean') {
+    throw new TypeError('knowledge: wake.enabled must be a boolean')
+  }
   return {
     serviceUrl,
     tokenEnv: envName(raw.tokenEnv, 'tokenEnv', DEFAULT_TOKEN_ENV),
@@ -162,6 +169,11 @@ export function normalizeConfig(raw = {}) {
     projectId: typeof raw.projectId === 'string' && raw.projectId.trim() !== '' ? raw.projectId.trim() : undefined,
     tools: { include: stringList(tools.include, 'tools.include') },
     ingest: { pushOnTurnEnd: ingest.pushOnTurnEnd !== false },
+    wake: {
+      enabled: wake.enabled !== false,
+      maxLines: positiveInt(wake.maxLines, 'wake.maxLines', 24),
+      maxBytes: positiveInt(wake.maxBytes, 'wake.maxBytes', 8000),
+    },
     maxResultBytes: positiveInt(raw.maxResultBytes, 'maxResultBytes', DEFAULT_MAX_RESULT_BYTES),
     timeoutMs: positiveInt(raw.timeoutMs, 'timeoutMs', DEFAULT_TIMEOUT_MS),
   }
@@ -679,6 +691,33 @@ function resolveProject(cwd, env) {
   }
 }
 
+/** Build the GET /kb/v1/memory/wake request path. */
+export function buildWakeRequest({ project, cwd, maxLines, maxBytes }) {
+  const enc = encodeURIComponent
+  const params = []
+  if (project !== undefined) params.push(`project=${enc(project)}`)
+  if (cwd !== undefined) params.push(`cwd=${enc(cwd)}`)
+  if (maxLines !== undefined) params.push(`maxLines=${enc(String(maxLines))}`)
+  if (maxBytes !== undefined) params.push(`maxBytes=${enc(String(maxBytes))}`)
+  return `/kb/v1/memory/wake${params.length === 0 ? '' : `?${params.join('&')}`}`
+}
+
+/** Render a wake response as the runtime-context text, or '' when empty. */
+export function renderWake(body) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.entries) || body.entries.length === 0) return ''
+  const lines = [
+    `Session memory wake for project ${body.project?.slug ?? body.base ?? 'this project'} (base ${body.base ?? '?'}, ${body.returned ?? body.entries.length} of ${body.totalTurns ?? body.entries.length} turns).`,
+    'Provisional history, never authority. Confirm what you rely on against the library or the source; use knowledge_search_memory for older turns.',
+  ]
+  for (const e of body.entries) {
+    const handle = typeof e.handle === 'string' && e.handle !== '' ? e.handle : (typeof e.ref === 'string' ? e.ref : '')
+    const title = typeof e.title === 'string' && e.title !== '' ? e.title : ''
+    const excerpt = typeof e.excerpt === 'string' ? e.excerpt : ''
+    lines.push(`- ${handle} ${title}${excerpt ? ` — ${excerpt}` : ''}`)
+  }
+  return lines.join('\n')
+}
+
 // ---------------------------------------------------------------------------
 // Plugin entry
 
@@ -798,6 +837,91 @@ export function apply(ctx, rawConfig = {}) {
     })
   } else if (typeof ctx.skills?.register === 'function') {
     ctx.skills.register(parseSkill(SKILL_DIR))
+  }
+
+  // Memory wake: a bounded cover of this project's session memory injected
+  // at session start as a runtime-context snapshot (systemPrompt.context).
+  // The provider is synchronous, so the wake is prefetched into a cache:
+  //   - agent/created (new, resumed, cleared, compacted agents) prefetches
+  //     before the first pre-step, so a new session gets it on its first
+  //     prompt;
+  //   - turn/end and compaction/end refresh it, so the next assembly after a
+  //     turn or after context compaction re-emits a changed snapshot (the
+  //     projection replaces earlier versions, including summaries).
+  // Memory is optional: a failure or missing token yields no wake and never
+  // throws into the harness.
+  const wakeCache = new Map()
+  const wakeInFlight = new Map()
+  const wakeEnabled = memoryEnabled && cfg.wake.enabled
+
+  async function fetchWake(session) {
+    const token = await readToken(ctx, cfg.memory.tokenEnv, env)
+    if (token === undefined) return ''
+    const cwd = session?.header?.cwd
+    const project = resolveProject(cwd, env) ?? cfg.projectId
+    if (project === undefined && (typeof cwd !== 'string' || cwd === '')) return ''
+    const req = {
+      method: 'GET',
+      path: buildWakeRequest({ project, cwd, maxLines: cfg.wake.maxLines, maxBytes: cfg.wake.maxBytes }),
+      headers: { authorization: `Bearer ${token}`, ...(project !== undefined ? { 'x-agentos-project': project } : {}) },
+      timeoutMs: Math.min(cfg.timeoutMs, 5000),
+    }
+    try {
+      const res = await request(serviceUrlFor(cfg, env), req)
+      if (res.status < 200 || res.status >= 300) return ''
+      return renderWake(res.body)
+    } catch {
+      return ''
+    }
+  }
+
+  function wakeFor(session) {
+    if (!wakeEnabled || session === undefined) return ''
+    const id = session.id
+    if (id === undefined) return ''
+    return wakeCache.get(id) ?? ''
+  }
+
+  function refreshWake(session) {
+    if (!wakeEnabled || session === undefined) return Promise.resolve('')
+    const id = session.id
+    if (id === undefined) return Promise.resolve('')
+    // One fetch per session at a time; a concurrent call joins the in-flight one.
+    const pending = wakeInFlight.get(id)
+    if (pending !== undefined) return pending
+    const p = fetchWake(session)
+      .then((text) => {
+        wakeCache.set(id, text)
+        return text
+      })
+      .finally(() => {
+        if (wakeInFlight.get(id) === p) wakeInFlight.delete(id)
+      })
+    wakeInFlight.set(id, p)
+    return p
+  }
+
+  if (wakeEnabled && typeof ctx.systemPrompt.context === 'function') {
+    ctx.systemPrompt.context({
+      name: 'knowledge:memory-wake',
+      order: ctx.systemPrompt.getContextOrder('HARNESS_SOURCE') + 10,
+      interpolate: false,
+      text: (context) => wakeFor(context?.agent?.session),
+    })
+    if (typeof ctx.on === 'function') {
+      // agent/created is a serial dispatch: the listener is awaited before the
+      // first pre-step, so a new (or resumed) session's first prompt carries
+      // the wake without a tool call. Failures still yield no wake.
+      ctx.on('agent/created', async ({ agent }) => {
+        const session = agent?.session
+        if (session !== undefined) await refreshWake(session).catch(() => {})
+      })
+      ctx.on('session/event', (session, event) => {
+        if (event?.type === 'turn/end' || event?.type === 'compaction/end') {
+          void refreshWake(session).catch(() => {})
+        }
+      })
+    }
   }
 
   // Ingestion nudge: on turn/end, ask the service to sync the project's

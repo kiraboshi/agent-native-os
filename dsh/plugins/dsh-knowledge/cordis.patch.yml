@@ -15,5 +15,9 @@
         memory:
           enabled: false
           tokenEnv: DSH_KNOWLEDGE_MEMORY_TOKEN
+        wake:
+          enabled: true
+          maxLines: 24
+          maxBytes: 8000
         ingest:
           pushOnTurnEnd: true
