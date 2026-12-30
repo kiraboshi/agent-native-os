@@ -164,6 +164,13 @@ def check(root: Path):
                     if not library_target(root, kind, ident).exists():
                         problems.append(f"{rel}: unresolved library reference '{kind}:{ident}' (paths are repo-root-relative)")
 
+        # library references in front matter (the knowledge service reads them there)
+        for m in LIBREF_RE.finditer(text[:len(text) - len(body)]):
+            kind, ident = m.group(1), m.group(2).rstrip(".,;)")
+            if kind in LIBRARY_KINDS and (root / "docs").exists():
+                if not library_target(root, kind, ident).exists():
+                    problems.append(f"{rel}: unresolved library reference '{kind}:{ident}' in front matter (paths are repo-root-relative)")
+
     # ADR index and numbering
     adr_dir = root / "docs" / "adr"
     index = adr_dir / "README.md"
