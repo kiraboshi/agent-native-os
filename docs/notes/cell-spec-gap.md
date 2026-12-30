@@ -360,12 +360,24 @@ Closed in this cycle:
   registration with `policy-violation`, the byte timer fired, and
   `cell comms start` refused with `budget_exceeded` when over budget.
 
+Closed in this cycle:
+
+- **Shared-vhost account provisioning honours the budget** — `cell comms
+  register` now uses the shared daemon config when the cell is
+  `xmpp.mode = shared-vhost` and refuses with `budget_exceeded` (audited)
+  when the vhost is at/over `shared_accounts_max` (registering adds one, so
+  the check is `>=`); verified on the host: u1 ok, u2 refused.
+- **Cell dependency preflight** — `cell doctor` reports prosody/prosodyctl,
+  msgboard source, bubblewrap, nftables, seccomp support and the
+  shared-vhost quota module, exiting non-zero when a required dependency is
+  missing (makes the operator-provisioned requirement checkable).
+
 Still open (tracked here):
 
-- The shared daemon's vhost includes do not enable in-band registration
-  (`register`/`allow_registration`), by design: accounts are provisioned by
-  the controller (`prosodyctl register`), so the account quota is exercised
-  in-daemon only when registration is enabled (verified with a temporary
-  include on the VM).
-- The VM base snapshot has no Prosody; the operator installs it. The unit
-  test runs a throwaway Prosody on the host when `prosody` is installed.
+- The in-daemon account quota applies to in-band registration
+  (`user-registering`); `prosodyctl register` (the controller provisioning
+  path) writes storage directly and bypasses the hook, so it is guarded by
+  the controller-side budget check instead.
+- The VM base snapshot has no Prosody (operator installs it); `cell doctor`
+  now surfaces that. The unit tests run a throwaway Prosody on the host when
+  `prosody` is installed.
