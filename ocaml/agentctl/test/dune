@@ -2,3 +2,8 @@
  (name test_core)
  (modules test_core)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_api)
+ (modules test_api)
+ (libraries agentctl_core yojson unix))

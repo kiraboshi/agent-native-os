@@ -52,6 +52,26 @@ let test_dispatch () =
   let j = Cli_dispatch.error_envelope "unknown_action" "unknown cell action: nope" in
   check (match j with `Assoc f -> List.assoc_opt "ok" f = Some (`Bool false) | _ -> false) "error envelope"
 
+
+let test_list_and_status () =
+  let root = Filename.temp_file "agentctl-root-" "" in
+  Sys.remove root;
+  Unix.mkdir root 0o700;
+  let cdir = Filename.concat root "cells" in
+  Unix.mkdir cdir 0o700;
+  let one = Filename.concat cdir "c-00000001" in
+  Unix.mkdir one 0o700;
+  let cell = `Assoc [ ("id", `String "c-00000001"); ("tier", `String "same-uid"); ("status", `String "created"); ("port_base", `Int 19300); ("display_base", `Int 120); ("ports", `Assoc []); ("xmpp", `Assoc [ ("domain", `String "c-00000001.cells.local") ]); ("mirror", `Assoc [ ("integrity", `String "best-effort") ]) ] in
+  let p = Filename.concat one "cell.json" in
+  Yojson.Safe.to_file p cell;
+  let listed = Cell_state.list_from_root root in
+  check (match listed with `Assoc f -> (match List.assoc_opt "cells" f with Some (`List [ _ ]) -> true | _ -> false) | _ -> false) "list";
+  let live = `Assoc [ ("dsh_pid", `Null); ("prosody_pid", `Null); ("msgboard_pid", `Null) ] in
+  let v = Cell_state.status_view ~cell_id:"c-00000001" ~cell ~live ~health:Cell_state.empty_health in
+  check (match v with `Assoc f -> List.assoc_opt "state" f = Some (`String "created") | _ -> false) "status";
+  let rc = Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote root)) in
+  check (rc = 0) "cleanup"
+
 let () =
   List.iter (fun (name, f) -> try f (); print_endline ("ok - " ^ name) with e -> Printf.eprintf "FAIL - %s: %s\n" name (Printexc.to_string e); exit 1)
-    [ ("paths", test_paths); ("allocation", test_alloc); ("spec", test_spec); ("audit", test_audit); ("cell state", test_state); ("dispatch", test_dispatch) ]
+    [ ("paths", test_paths); ("allocation", test_alloc); ("spec", test_spec); ("audit", test_audit); ("cell state", test_state); ("list and status", test_list_and_status); ("dispatch", test_dispatch) ]

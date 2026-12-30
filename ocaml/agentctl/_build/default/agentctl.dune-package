@@ -1,4 +1,0 @@
-(lang dune 3.21)
-(name agentctl)
-(sections (lib .))
-(files (lib (META dune-package opam)))

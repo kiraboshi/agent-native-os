@@ -1,5 +1,0 @@
-lib: [
-  "_build/install/default/lib/agentctl/META"
-  "_build/install/default/lib/agentctl/dune-package"
-  "_build/install/default/lib/agentctl/opam"
-]

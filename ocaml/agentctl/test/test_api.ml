@@ -1,0 +1,35 @@
+let fail fmt = Printf.ksprintf failwith fmt
+let check b msg = if not b then fail "%s" msg
+
+let req action params =
+  Api.request_of_json (`Assoc [ ("action", `String action); ("params", params) ])
+
+let test_validation () =
+  let r = req "status" (`Assoc []) in
+  check (match Api.validation_error r with Error (`Assoc f) -> List.assoc_opt "error" f <> None | _ -> false) "missing id";
+  let r = req "destroy" (`Assoc [ ("cell_id", `String "c-00000001") ]) in
+  check (match Api.validation_error r with Error _ -> true | _ -> false) "confirm";
+  let r = req "exec" (`Assoc [ ("cell_id", `String "c-00000001") ]) in
+  check (match Api.validation_error r with Error _ -> true | _ -> false) "exec";
+  let r = req "prompt" (`Assoc [ ("cell_id", `String "c-00000001") ]) in
+  check (match Api.validation_error r with Error _ -> true | _ -> false) "prompt";
+  let r = req "list" (`Assoc []) in
+  check (Api.validation_error r = Ok ()) "list ok"
+
+let test_actions () =
+  check (Api.dispatch_action (req "quota_show" (`Assoc [])) = Cli_dispatch.Quota) "quota";
+  check (Api.dispatch_action (req "dsh_session" (`Assoc [])) = Cli_dispatch.Dsh (Some "session")) "dsh session";
+  check (Api.dispatch_action (req "prompt" (`Assoc [])) = Cli_dispatch.Dsh (Some "prompt")) "prompt"
+
+let test_envelopes () =
+  let j = Api.normalize_result ~rc:0 ~out:"{\"id\":\"c-1\",\"status\":\"created\"}" ~err:"" in
+  check (match j with `Assoc f -> List.assoc_opt "ok" f = Some (`Bool true) | _ -> false) "ok added";
+  let j = Api.normalize_result ~rc:1 ~out:"{\"id\":\"c-1\"}" ~err:"" in
+  check (match j with `Assoc f -> List.assoc_opt "ok" f = Some (`Bool false) | _ -> false) "error rc";
+  let j = Api.response (Some (`Int 7)) j in
+  check (match j with `Assoc f -> List.assoc_opt "id" f = Some (`Int 7) | _ -> false) "response id";
+  check (Api.line_of_response None j |> String.length > 0) "line"
+
+let () =
+  List.iter (fun (name, f) -> try f (); print_endline ("ok - " ^ name) with e -> Printf.eprintf "FAIL - %s: %s\n" name (Printexc.to_string e); exit 1)
+    [ ("api validation", test_validation); ("api actions", test_actions); ("api envelopes", test_envelopes) ]
