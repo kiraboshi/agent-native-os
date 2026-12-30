@@ -697,5 +697,62 @@ class RemainingGapTests(CliLifecycleTests):
         run_cli(self.root, "cell", "comms", "stop", cid)
 
 
+class StillOpenGapTests(CliLifecycleTests):
+    def test_bridge_spool_and_heartbeat_envelope(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellbh-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            (tmp / "cells" / "c-0000000d").mkdir(parents=True)
+            key = c._bridge_key("c-0000000d")
+            import sys as _sys
+            _sys.path.insert(0, str(ROOT / "src"))
+            import cell_bridge as b
+            hb = b._heartbeat("c-0000000d", key)
+            self.assertEqual(hb["kind"], "bridge.heartbeat")
+            self.assertTrue(c.bridge_envelope_verify(hb, key))
+            env = b._envelope("c-0000000d", {"seq": 3, "hash": "h",
+                                             "action": "x", "detail": {},
+                                             "ts": "t"}, key)
+            self.assertTrue(c.bridge_envelope_verify(env, key))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_shared_vhost_host_config_generator(self):
+        cid = self._create()
+        cellp = self.root / "cells" / cid / "cell.json"
+        cell = json.loads(cellp.read_text())
+        cell.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        cellp.write_text(json.dumps(cell))
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "render", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self._json(r)
+        self.assertIn(cid, out["cells"])
+        cfg = (self.root / "runtime" / "xmpp-shared" / "prosody.cfg.lua")
+        cfg2 = self.root / "runtime" / "xmpp-shared" / "prosody.cfg.lua"
+        self.assertTrue(cfg2.exists())
+        text = cfg2.read_text()
+        self.assertIn("dofile", text)
+        self.assertIn(f"{cid}.cfg.lua", text)
+
+    def test_audit_rotates_operator_token_via_cli(self):
+        # operator token must stay fbt_-shaped after rotation (not random text)
+        cid = self._create()
+        bdata = self.root / "cells" / cid / "comms" / "msgboard" / "board-data"
+        bdata.mkdir(parents=True, exist_ok=True)
+        (bdata / "operator.token").write_text("fbt_0123456789abcdef." + "A" * 40)
+        (bdata / "leak.txt").write_text("fbt_0123456789abcdef." + "B" * 40)
+        r = run_cli(self.root, "cell", "comms", "audit", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # no msgboard running here, so rotation cannot happen; the audit must
+        # still record the leak and not write a bogus operator token
+        self.assertIn("comms.token_leak",
+                      (self.root / "cells" / cid / "comms" / "audit" /
+                       "comms.jsonl").read_text())
+        self.assertEqual((bdata / "operator.token").read_text(),
+                         "fbt_0123456789abcdef." + "A" * 40)
+
+
 if __name__ == "__main__":
     unittest.main()

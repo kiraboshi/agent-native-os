@@ -3475,6 +3475,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="bootstrap: do not wait for the cell.online post")
     p.add_argument("--xmpp", default=None,
                    help="cell comms start: xmpp mode (per-cell|shared-vhost)")
+    p.add_argument("--gap-timeout", type=float, default=None,
+                   help="cell bridge listen: flag a cell after N s without "
+                        "a heartbeat")
     p.add_argument("--mirror-socket", default=None,
                    help="cell mirror listen: Unix stream socket path")
     p.add_argument("--bridge-socket", default=None,

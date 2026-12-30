@@ -846,6 +846,96 @@ def _render_shared_vhost_cfg(cell: dict[str, Any]) -> Path:
     return inc
 
 
+def _shared_vhost_cells() -> list[dict[str, Any]]:
+    """All cells currently configured for the shared-vhost Prosody."""
+    out: list[dict[str, Any]] = []
+    d = _cells_dir()
+    if d.is_dir():
+        for p in sorted(d.glob("*/cell.json")):
+            try:
+                c = json.loads(p.read_text())
+            except Exception:
+                continue
+            if (c.get("xmpp") or {}).get("mode") == "shared-vhost":
+                out.append(c)
+    return out
+
+
+def render_shared_prosody_cfg() -> Path:
+    """Generate the host-level shared Prosody config (spec §4 degrade).
+
+    One daemon, one VirtualHost per shared-vhost cell, each cell's identity
+    in its own data dir. The controller owns the config; a cell's own
+    Prosody is not started in shared-vhost mode.
+    """
+    shared = _shared_xmpp_dir()
+    cells = _shared_vhost_cells()
+    lines = [
+        "-- Shared-vhost Prosody config (agentctl cell comms shared-vhost).",
+        "-- One daemon; one VirtualHost per cell. Generated, never hand-edited.",
+        "daemonize = false",
+        f'pidfile = "{shared / "prosody.pid"}"',
+        f'data_path = "{shared / "data"}"',
+        'interfaces = { "127.0.0.1" }',
+        "c2s_ports = { 5222 }",
+        "s2s_ports = {}",
+        'allow_unencrypted_plain_auth = true',
+        "c2s_require_encryption = false",
+        'modules_enabled = { "roster", "saslauth", "mam", "offline" }',
+        'modules_disabled = { "s2s" }',
+        f'log = {{ info = "{shared / "prosody.log"}" }}',
+        "",
+    ]
+    for c in cells:
+        inc = _render_shared_vhost_cfg(c)
+        lines.append(f'dofile "{inc}"')
+    cfg = shared / "prosody.cfg.lua"
+    cfg.write_text("\n".join(lines) + "\n")
+    return cfg
+
+
+def comms_shared_vhost(args) -> int:
+    """`cell comms shared-vhost [status|render|start|stop]` — the host-level
+    shared Prosody daemon used by cells in `xmpp.mode = shared-vhost`."""
+    sub = getattr(args, "cell_sub2", None) or "status"
+    shared = _shared_xmpp_dir()
+    cells = _shared_vhost_cells()
+    cfg = render_shared_prosody_cfg()
+    if sub in ("status", "render"):
+        print(json.dumps({"config": str(cfg),
+                          "cells": [c["id"] for c in cells],
+                          "count": len(cells)}, indent=2))
+        return 0
+    if sub == "start":
+        pidf = shared / "prosody.pid"
+        if pidf.exists():
+            try:
+                os.kill(int(pidf.read_text().strip()), 0)
+                print(json.dumps({"ok": True, "already_running": True}))
+                return 0
+            except Exception:
+                pass
+        p = subprocess.Popen([_prosody_bin(), "--config", str(cfg), "-F"],
+                             stdout=open(shared / "prosody.out.log", "ab"),
+                             stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL,
+                             start_new_session=True)
+        pidf.write_text(f"{p.pid}\n")
+        print(json.dumps({"ok": True, "pid": p.pid, "config": str(cfg)}))
+        return 0
+    if sub == "stop":
+        pidf = shared / "prosody.pid"
+        if pidf.exists():
+            try:
+                os.kill(int(pidf.read_text().strip()), 15)
+            except Exception:
+                pass
+            pidf.unlink(missing_ok=True)
+        print(json.dumps({"ok": True, "stopped": True}))
+        return 0
+    raise SystemExit("agentctl cell comms shared-vhost: status|render|start|stop")
+
+
 def _render_prosody_cfg(cell: dict[str, Any], isolated: bool | None = None) -> Path:
     cdir = _cell_dir(cell["id"])
     if isolated is None:
@@ -1448,6 +1538,24 @@ def _cell_http_post(cell: dict[str, Any], port: int, path: str,
     script = (f"import json,urllib.request,sys\n"
               f"req=urllib.request.Request('http://127.0.0.1:{port}{path}',"
               f"data=json.dumps({body!r}).encode(),headers={hdr!r})\n"
+              f"with urllib.request.urlopen(req,timeout={timeout}) as r: "
+              f"sys.stdout.write(r.read().decode())")
+    r = _cell_service_probe(cell, script, timeout=timeout + 5)
+    if r.returncode != 0:
+        raise RuntimeError((r.stdout or "").strip()[-300:])
+    return json.loads(r.stdout)
+
+
+def _cell_http_delete(cell: dict[str, Any], port: int, path: str,
+                      timeout: float = 3.0,
+                      token: str | None = None) -> Any:
+    """DELETE an endpoint inside the cell's netns."""
+    hdr = {}
+    if token:
+        hdr["Authorization"] = f"Bearer {token}"
+    script = (f"import urllib.request,sys\n"
+              f"req=urllib.request.Request('http://127.0.0.1:{port}{path}',"
+              f"headers={hdr!r},method='DELETE')\n"
               f"with urllib.request.urlopen(req,timeout={timeout}) as r: "
               f"sys.stdout.write(r.read().decode())")
     r = _cell_service_probe(cell, script, timeout=timeout + 5)
@@ -2662,14 +2770,26 @@ def bridge_listen(args) -> int:
     sock.bind(str(path))
     sock.settimeout(1.0)
     last_seq: dict[str, int] = {}
+    last_hb: dict[str, float] = {}
+    gap_flagged: set[str] = set()
+    gap_timeout = float(getattr(args, "gap_timeout", 0) or 0)
     count = 0
     once = bool(getattr(args, "once", False))
     timeout = float(getattr(args, "timeout", 0) or 0)
     deadline = time.time() + timeout if timeout else None
     try:
         while True:
-            if deadline and time.time() > deadline:
+            now = time.time()
+            if deadline and now > deadline:
                 break
+            # heartbeat-gap detection: a cell that reported before and then
+            # stops sending heartbeats is flagged once (`cell.report_gap`).
+            if gap_timeout:
+                for cid, t in list(last_hb.items()):
+                    if cid not in gap_flagged and now - t > gap_timeout:
+                        gap_flagged.add(cid)
+                        _audit(cid, "cell.report_gap",
+                               {"since": t, "gap_timeout": gap_timeout})
             try:
                 data, _ = sock.recvfrom(1 << 20)
             except socket.timeout:
@@ -2682,6 +2802,10 @@ def bridge_listen(args) -> int:
                 key = _bridge_key(cid)
                 if not bridge_envelope_verify(env, key):
                     _audit(cid, "cell.report_bad_sig", {"seq": env.get("seq")})
+                    continue
+                if env.get("kind") == "bridge.heartbeat":
+                    last_hb[cid] = now
+                    gap_flagged.discard(cid)
                     continue
                 seq = int(env.get("seq", 0))
                 if seq <= last_seq.get(cid, 0):
@@ -3390,15 +3514,66 @@ def comms_token_audit(cell: dict[str, Any]) -> dict[str, Any]:
     if hits:
         _comms_audit(cid, "comms.token_leak", {"count": len(hits),
                                                "targets": hits[:20]})
-        # revoke/reissue: rotate the operator token (controller-side only)
-        tok_file = bdata / "operator.token"
-        if tok_file.exists():
+        # Collect leaked credential ids (token shape fbt_<cred_id>.<secret>)
+        leaked_creds: set[str] = set()
+        raw_texts = [str(m.get("text") or m.get("body") or "")
+                     for ch in ("general", "tasks", "alerts")
+                     for m in _msgboard_messages(cell, ch, limit=200)]
+        if bdata.is_dir():
+            for p2 in bdata.rglob("*"):
+                if p2.is_file() and p2.stat().st_size < 8 * 1024 * 1024:
+                    try:
+                        raw_texts.append(p2.read_bytes().decode("utf-8",
+                                                               "ignore"))
+                    except OSError:
+                        continue
+        for t in raw_texts:
+            for m2 in _TOKEN_SHAPE.finditer(t):
+                leaked_creds.add(m2.group(0)[4:].split(".", 1)[0])
+        # Revoke leaked per-agent tokens FIRST, with the current (still
+        # valid) operator token; then reissue them.
+        atokens_file = cdir / "comms" / "msgboard" / "agent-tokens.json"
+        op_tok = _msgboard_operator_token(cdir)
+        if leaked_creds and atokens_file.exists() and op_tok:
             try:
-                tok_file.write_text(secrets.token_urlsafe(32))
-                os.chmod(tok_file, 0o600)
-                _comms_audit(cid, "comms.token_reissue",
-                             {"kind": "operator_token"})
-            except OSError:
+                atoks = json.loads(atokens_file.read_text())
+            except Exception:
+                atoks = {}
+            _, mport = _comms_ports(cell)
+            revoked: list[str] = []
+            for agent_name, rec in list(atoks.items()):
+                tok = (rec or {}).get("token") or ""
+                cred = tok[4:].split(".", 1)[0] if tok.startswith("fbt_") else ""
+                if cred and cred in leaked_creds:
+                    try:
+                        _cell_http_delete(cell, mport,
+                                          f"/v1/tokens/{cred}", token=op_tok)
+                        atoks.pop(agent_name, None)
+                        revoked.append(agent_name)
+                        _comms_audit(cid, "comms.token_revoke",
+                                     {"agent": agent_name, "cred_id": cred})
+                    except Exception as e:
+                        _comms_audit(cid, "comms.token_revoke_failed",
+                                     {"agent": agent_name,
+                                      "error": str(e)[-200:]})
+            atokens_file.write_text(json.dumps(atoks, indent=2))
+            os.chmod(atokens_file, 0o600)
+            for agent_name in revoked:
+                _msgboard_issue_agent_token(cell, agent_name)
+        # Rotate the operator token via the msgboard CLI (writing random text
+        # to operator.token would break auth: the server only accepts
+        # fbt_-shaped credentials it issued).
+        mb_argv = _msgboard_argv(cell)
+        if mb_argv and bdata.is_dir():
+            try:
+                r = subprocess.run([*mb_argv, "rotate-operator-token",
+                                    "--data-dir", str(bdata)],
+                                   capture_output=True, text=True,
+                                   timeout=60)
+                if r.returncode == 0:
+                    _comms_audit(cid, "comms.token_reissue",
+                                 {"kind": "operator_token"})
+            except Exception:
                 pass
     return out
 
@@ -3479,8 +3654,10 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
             return comms_snapshot(args)
         if sub == "audit":
             return cell_comms_token_audit(args)
+        if sub == "shared-vhost":
+            return comms_shared_vhost(args)
         raise SystemExit("agentctl cell comms: start|stop|status|register|"
-                         "snapshot|audit")
+                         "snapshot|audit|shared-vhost")
     if action == "dsh":
         sub = _sub(args)
         if sub == "init":
