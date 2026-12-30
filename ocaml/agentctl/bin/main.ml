@@ -359,6 +359,7 @@ let cell_reprovision_t = Term.(const cell_reprovision $ root_arg_cell $ cell_id_
 let cell_bridge root action socket timeout once gap_timeout cell key =
   match action with
   | "status" -> print_json (Cell_bridge_service.status ~root); 0
+  | "start" -> (match cell with Some cid -> (match Cell_bridge_start_service.run ~root ~cell_id:cid with Ok j -> print_json j; 0 | Error e -> fail "bridge_error" e) | None -> fail "bridge_error" "cell id required")
   | "listen" -> print_json (Cell_bridge_listener_service.run ~root ~socket ~timeout ~once ~gap_timeout ?cell ?key ()); 0
   | "drain" -> print_json (Cell_bridge_listener_service.run ~root ~socket ~timeout ~once:false ~drain:true ~gap_timeout ?cell ?key ()); 0
   | _ -> fail "bridge_error" ("unknown bridge action: " ^ action)
