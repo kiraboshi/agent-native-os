@@ -20,6 +20,9 @@ let canonical_without_hash rec_ =
 
 let append path (record : Yojson.Safe.t) =
   State_store.rec_mkdir (Filename.dirname path);
+  let lock_path = path ^ ".lock" in
+  let lock_fd = Unix.openfile lock_path [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 in
+  Unix.lockf lock_fd Unix.F_LOCK 0;
   let last = List.rev (read_lines path |> List.filter (fun l -> String.trim l <> "")) |> function h :: _ -> Some h | [] -> None in
   let seq, prev =
     match last with
@@ -30,10 +33,13 @@ let append path (record : Yojson.Safe.t) =
   let rec_ = `Assoc (fields @ [ ("seq", `Int seq); ("prev_hash", `String prev) ]) in
   let hash = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json rec_))) in
   let rec_ = match rec_ with `Assoc f -> `Assoc (f @ [ ("hash", `String hash) ]) | _ -> rec_ in
-  let oc = open_out_gen [ Open_creat; Open_append; Open_text ] 0o600 path in
-  output_string oc (Yojson.Safe.to_string rec_ ^ "\n");
-  close_out oc;
+  let fd = Unix.openfile path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600 in
+  let payload = Bytes.of_string (Yojson.Safe.to_string rec_ ^ "\n") in
+  ignore (Unix.write fd payload 0 (Bytes.length payload));
+  Unix.fsync fd;
+  Unix.close fd;
   Unix.chmod path 0o600;
+  Unix.close lock_fd;
   rec_
 
 let append_cell root cell_id ~action ~detail =
@@ -49,5 +55,6 @@ let append_cell root cell_id ~action ~detail =
   in
   let appended = append (State_store.cell_audit_path root cell_id) rec_ in
   let runtime = Filename.concat root "runtime" in
-  ignore (Mirror_store.append_mirror_record ~runtime ~cid:cell_id ~cell_rec:appended);
+  (try ignore (Mirror_store.append_mirror_record ~runtime ~cid:cell_id ~cell_rec:appended)
+   with _ -> ());
   appended
