@@ -77,3 +77,8 @@
  (name test_session_status)
  (modules test_session_status)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_host_commands)
+ (modules test_host_commands)
+ (libraries agentctl_core yojson unix))
