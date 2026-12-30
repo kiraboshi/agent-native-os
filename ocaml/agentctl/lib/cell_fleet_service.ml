@@ -13,6 +13,10 @@ let tcp_probe ~host ~port =
       Unix.close fd; true
     with _ -> false
 
+let bridge_interface_present () =
+  let rc, _, _ = Cell_provision_service.run_command [| "/usr/bin/env"; "sh"; "-c"; "ip link show agentctl-cells0 >/dev/null 2>&1" |] in
+  rc = 0
+
 let status ~root =
   let dir = cells_root root in
   let cells = if Sys.file_exists dir && Sys.is_directory dir then Sys.readdir dir |> Array.to_list |> List.filter (fun id -> Sys.file_exists (Filename.concat dir id) && Sys.is_directory (Filename.concat dir id)) |> List.sort String.compare else [] in
@@ -25,7 +29,7 @@ let status ~root =
           let bridge = Cell_bridge_health_service.status ~path:(Cell_bridge_service.health_path root) in
           let gh = Json_util.string_default "gateway_host" cell "" in
           let gp = Json_util.int_default "gateway_port" cell 0 in
-          let checks = `Assoc [ ("gateway", `Assoc [ ("host", `String gh); ("port", `Int gp); ("reachable", `Bool (tcp_probe ~host:gh ~port:gp)) ]); ("bridge", bridge) ] in
+          let checks = `Assoc [ ("gateway", `Assoc [ ("host", `String gh); ("port", `Int gp); ("reachable", `Bool (tcp_probe ~host:gh ~port:gp)) ]); ("cells_bridge", `Bool (bridge_interface_present ())); ("bridge", bridge) ] in
           Some (`Assoc [ ("id", `String id); ("status", `String (Json_util.string_default "status" cell "unknown")); ("live", live); ("checks", checks) ] : Yojson.Safe.t)
   ) cells in
   `Assoc [ ("ok", `Bool true); ("cells", `List entries); ("count", `Int (List.length entries)) ]
