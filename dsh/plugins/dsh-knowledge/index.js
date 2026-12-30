@@ -1,0 +1,742 @@
+/**
+ * DSH integration for the agentos knowledge service (agentkb).
+ *
+ * Registers the knowledge tools as native DSH tools calling the service's
+ * HTTP API (/kb/v1) over its local Unix socket (or a loopback URL), a short
+ * system-prompt paragraph, and the `knowledge` skill from this bundle.
+ *
+ * Tool names follow the Decodex contract (`knowledge_*`). The eight tools the
+ * skill teaches are registered here; `knowledge_search_memory` is an
+ * additional, memory-only tool (registered but refused and without guidance
+ * unless memory is enabled with a memory token).
+ *
+ * Tokens are read at call time from the environment (or `ctx.credentials`
+ * when present), never from configuration. A memory call — a
+ * `<project>-sessions` base, a `thread:` or memory-URI ref,
+ * `boundaryType: "personal"`, `sourceMode: "session"`, or the memory tool —
+ * is denied by `ctx.tools.guard` unless `memory.enabled` is true and the
+ * memory token env var holds a token; discovery refresh/reindex and turn-end
+ * ingest nudges are admin writes. The service enforces the capability
+ * server-side from the token scope; this gate is the UX layer.
+ */
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const name = 'knowledge'
+
+/**
+ * `tools` and `systemPrompt` are required; `skills` is optional (wrapped in
+ * ctx.inject so a profile without the skill registry still gets the tools).
+ */
+export const inject = ['tools', 'systemPrompt']
+
+const PACKAGE_DIR = path.dirname(fileURLToPath(import.meta.url))
+const SKILL_DIR = path.join(PACKAGE_DIR, 'skills', 'knowledge')
+const DEFAULT_SERVICE_URL = 'unix:/run/agent-native-os/knowledge/knowledge.sock'
+const DEFAULT_TOKEN_ENV = 'DSH_KNOWLEDGE_TOKEN'
+const DEFAULT_MEMORY_TOKEN_ENV = 'DSH_KNOWLEDGE_MEMORY_TOKEN'
+const DEFAULT_MAX_RESULT_BYTES = 32768
+const DEFAULT_TIMEOUT_MS = 20000
+
+/** The tool names this bundle registers. */
+export const TOOL_NAMES = [
+  'knowledge_list',
+  'knowledge_search',
+  'knowledge_search_all',
+  'knowledge_read_ref',
+  'knowledge_links_ref',
+  'knowledge_backlinks_ref',
+  'knowledge_pages_list',
+  'knowledge_discovery',
+  'knowledge_search_memory',
+]
+
+/** The memory-only tool; denied unless memory is enabled with a token. */
+export const MEMORY_TOOL = 'knowledge_search_memory'
+
+/** Guidance placement for the knowledge tools (each gets its own `tool:<name>` section). */
+const GUIDANCE_ORDER = 'MCP_SERVERS'
+
+const PROMPT_SECTION = `<knowledge_service>
+The agentos knowledge service holds project libraries (curated docs: plans, decisions, evaluations, docs) and personal session memory (<project>-sessions). Search the project's library before grepping the repo or the web when the answer may be a curated doc. Cite what you use by its ref; for evidence, decisions and provenance cite the returned contentRef (the ref pinned with ~sha256:<hex>), which names the exact content and fails closed if it changed. Session memory is provisional history, never authority: search it only when history is explicitly relevant. Load the \`knowledge\` skill for the workflow, the search budget and the reference grammar.
+</knowledge_service>`
+
+const GUIDANCE = {
+  knowledge_list:
+    'Lists the knowledge bases (libraries; memory bases only when memory is enabled).',
+  knowledge_search:
+    'Searches one base. Cite the contentRef of a hit for evidence, decisions and provenance (pinned to the exact bytes; a bare ref is navigation only).',
+  knowledge_search_all:
+    'Searches every base; memory is searched only when asked (boundaryType "personal" or sourceMode "session"). Cite contentRef for evidence.',
+  knowledge_read_ref:
+    'Reads a page, section (#anchor) or memory turn by reference and returns its contentRef. Cite that contentRef for evidence, decisions and provenance; a pinned read fails closed (superseded names the current address).',
+  knowledge_links_ref:
+    'Lists a page\'s outbound links; use knowledge_read_ref to read a target.',
+  knowledge_backlinks_ref:
+    'Lists pages that reference this one; memoryBacklinks (when memory is enabled) are a separate group, never mixed in.',
+  knowledge_pages_list:
+    'Lists one directory level of a base, directories first.',
+  knowledge_discovery:
+    'Orients in an unfamiliar base: concept catalog, clusters, entrypoints. Discovery orients; it does not answer.',
+  knowledge_search_memory:
+    'Searches session memory (<project>-sessions) for past turns. Session memory is what was said in past sessions: provisional, possibly wrong, never authority. Use it only when the user asks about past sessions or history is explicitly relevant; cite turns by their thread: handle and confirm what you rely on against the library or the source.',
+}
+
+const MEMORY_REFUSAL =
+  'memory is not permitted: this session has no memory capability (memory tools need memory.enabled and a memory token in the configured environment variable). Answer from the library instead.'
+
+// ---------------------------------------------------------------------------
+// Configuration
+
+function positiveInt(value, field, fallback) {
+  if (value === undefined || value === null) return fallback
+  if (!Number.isSafeInteger(value) || value <= 0) throw new TypeError(`knowledge: ${field} must be a positive integer`)
+  return value
+}
+
+function envName(value, field, fallback) {
+  if (value === undefined || value === null || value === '') return fallback
+  if (typeof value !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) {
+    throw new TypeError(`knowledge: ${field} must be an environment variable name`)
+  }
+  return value
+}
+
+function stringList(value, field) {
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value) || value.some((v) => typeof v !== 'string')) {
+    throw new TypeError(`knowledge: ${field} must be an array of strings`)
+  }
+  return [...new Set(value)]
+}
+
+export function normalizeConfig(raw = {}) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new TypeError('knowledge config must be an object')
+  }
+  const serviceUrl = typeof raw.serviceUrl === 'string' && raw.serviceUrl.trim() !== ''
+    ? raw.serviceUrl.trim()
+    : DEFAULT_SERVICE_URL
+  if (!/^(unix:\/|https?:\/\/)/.test(serviceUrl)) {
+    throw new TypeError('knowledge: serviceUrl must be unix:<path> or http(s)://<host>:<port>')
+  }
+  const memory = raw.memory ?? {}
+  if (memory === null || typeof memory !== 'object' || Array.isArray(memory)) {
+    throw new TypeError('knowledge: memory must be an object')
+  }
+  const tools = raw.tools ?? {}
+  if (tools === null || typeof tools !== 'object' || Array.isArray(tools)) {
+    throw new TypeError('knowledge: tools must be an object')
+  }
+  const ingest = raw.ingest ?? {}
+  if (ingest === null || typeof ingest !== 'object' || Array.isArray(ingest)) {
+    throw new TypeError('knowledge: ingest must be an object')
+  }
+  if (memory.enabled !== undefined && typeof memory.enabled !== 'boolean') {
+    throw new TypeError('knowledge: memory.enabled must be a boolean')
+  }
+  if (ingest.pushOnTurnEnd !== undefined && typeof ingest.pushOnTurnEnd !== 'boolean') {
+    throw new TypeError('knowledge: ingest.pushOnTurnEnd must be a boolean')
+  }
+  return {
+    serviceUrl,
+    tokenEnv: envName(raw.tokenEnv, 'tokenEnv', DEFAULT_TOKEN_ENV),
+    memory: {
+      enabled: memory.enabled === true,
+      tokenEnv: envName(memory.tokenEnv, 'memory.tokenEnv', DEFAULT_MEMORY_TOKEN_ENV),
+    },
+    projectId: typeof raw.projectId === 'string' && raw.projectId.trim() !== '' ? raw.projectId.trim() : undefined,
+    tools: { include: stringList(tools.include, 'tools.include') },
+    ingest: { pushOnTurnEnd: ingest.pushOnTurnEnd !== false },
+    maxResultBytes: positiveInt(raw.maxResultBytes, 'maxResultBytes', DEFAULT_MAX_RESULT_BYTES),
+    timeoutMs: positiveInt(raw.timeoutMs, 'timeoutMs', DEFAULT_TIMEOUT_MS),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Transport: HTTP over a Unix socket or a loopback URL
+
+export function parseServiceUrl(serviceUrl) {
+  if (serviceUrl.startsWith('unix:')) {
+    return { kind: 'unix', socketPath: serviceUrl.slice('unix:'.length) }
+  }
+  const url = new URL(serviceUrl)
+  if (url.protocol !== 'http:') {
+    throw new TypeError('knowledge: only http:// service URLs are supported (loopback only)')
+  }
+  return { kind: 'http', host: url.hostname, port: Number(url.port || 80) }
+}
+
+/**
+ * One HTTP request. Returns { status, body, text } where body is the parsed
+ * JSON (or raw text when not JSON). Rejects on transport errors or timeout.
+ */
+export function request(serviceUrl, { method = 'GET', path: reqPath, headers = {}, body, signal, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  const target = parseServiceUrl(serviceUrl)
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
+      return
+    }
+    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body), 'utf8')
+    const reqHeaders = { accept: 'application/json', ...headers }
+    if (payload !== undefined) {
+      reqHeaders['content-type'] = 'application/json'
+      reqHeaders['content-length'] = String(payload.length)
+    }
+    const options = target.kind === 'unix'
+      ? { socketPath: target.socketPath, path: reqPath, method, headers: reqHeaders }
+      : { host: target.host, port: target.port, path: reqPath, method, headers: reqHeaders }
+    let settled = false
+    const finish = (fn, value) => {
+      if (settled) return
+      settled = true
+      fn(value)
+    }
+    const req = http.request(options, (res) => {
+      const chunks = []
+      let size = 0
+      const cap = 4 * 1024 * 1024
+      res.on('data', (chunk) => {
+        size += chunk.length
+        if (size > cap) {
+          req.destroy(new Error('knowledge service response too large'))
+          return
+        }
+        chunks.push(chunk)
+      })
+      res.on('end', () => {
+        cleanup()
+        const text = Buffer.concat(chunks).toString('utf8')
+        let parsed = text
+        try {
+          parsed = text === '' ? null : JSON.parse(text)
+        } catch {
+          // keep the raw text
+        }
+        finish(resolve, { status: res.statusCode ?? 0, body: parsed, text })
+      })
+    })
+    const timer = setTimeout(() => req.destroy(new Error(`knowledge service request timed out after ${timeoutMs} ms`)), timeoutMs)
+    const onAbort = () => req.destroy(new Error('aborted'))
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    req.on('error', (error) => {
+      cleanup()
+      finish(reject, error)
+    })
+    if (payload !== undefined) req.write(payload)
+    req.end()
+  })
+}
+
+function errorEnvelope(body) {
+  const e = body && typeof body === 'object' && body.error && typeof body.error === 'object' ? body.error : undefined
+  if (e === undefined) return undefined
+  return {
+    message: typeof e.message === 'string' ? e.message : 'knowledge service error',
+    type: typeof e.type === 'string' ? e.type : 'kb_error',
+    code: typeof e.code === 'string' ? e.code : 'internal',
+  }
+}
+
+/** Turn a non-2xx response into an Error naming the service's error code. */
+export function serviceError(status, body, text) {
+  const env = errorEnvelope(body)
+  if (env !== undefined) {
+    const err = new Error(`${env.code}: ${env.message}`)
+    err.code = env.code
+    err.status = status
+    err.kbError = env
+    return err
+  }
+  const err = new Error(`knowledge service returned HTTP ${status}${text ? `: ${String(text).slice(0, 200)}` : ''}`)
+  err.code = 'unreachable'
+  err.status = status
+  return err
+}
+
+// ---------------------------------------------------------------------------
+// Memory detection (Decodex knowledgeAccess model)
+
+/** A base name that names a memory base (`<project>-sessions`). */
+export function isMemoryBase(base) {
+  return typeof base === 'string' && base.endsWith('-sessions')
+}
+
+/**
+ * Whether a call is a memory call: the memory tool, a kbName/knowledgeBase
+ * naming a memory base, a `thread:`/memory-URI ref, or boundaryType personal /
+ * sourceMode session. Discovery refresh/reindex are admin writes (not memory
+ * calls); they need an admin token and are checked separately.
+ */
+export function isMemoryCall(toolName, args) {
+  if (toolName === MEMORY_TOOL) return true
+  if (args === null || typeof args !== 'object') return false
+  if (typeof args.kbName === 'string' && isMemoryBase(args.kbName)) return true
+  if (typeof args.knowledgeBase === 'string' && isMemoryBase(args.knowledgeBase)) return true
+  if (typeof args.ref === 'string') {
+    const ref = args.ref.trim()
+    if (ref.startsWith('thread:')) return true
+    if (/^(agentos|decodex):\/\/memory\//.test(ref)) return true
+  }
+  if (args.boundaryType === 'personal') return true
+  if (args.sourceMode === 'session') return true
+  return false
+}
+
+/** Discovery refresh/reindex are admin writes. */
+export function isAdminCall(toolName, args) {
+  return toolName === 'knowledge_discovery' && args !== null && typeof args === 'object'
+    && (args.refresh === true || args.reindex === true)
+}
+
+/** Map tool arguments to the HTTP request (method, path, body, extra headers). */
+export function buildRequest(toolName, args, { projectId } = {}) {
+  const enc = encodeURIComponent
+  const query = (params) => {
+    const parts = []
+    for (const [k, v] of Object.entries(params)) {
+      if (v === undefined || v === null) continue
+      parts.push(`${enc(k)}=${enc(String(v))}`)
+    }
+    return parts.length === 0 ? '' : `?${parts.join('&')}`
+  }
+  const headers = projectId ? { 'x-agentos-project': projectId } : {}
+  switch (toolName) {
+    case 'knowledge_list':
+      return { method: 'GET', path: '/kb/v1/bases', headers }
+    case 'knowledge_search':
+      return {
+        method: 'GET',
+        path: `/kb/v1/bases/${enc(args.kbName)}/search${query({ q: args.query, limit: args.limit })}`,
+        headers,
+      }
+    case 'knowledge_search_all':
+      return {
+        method: 'GET',
+        path: `/kb/v1/search${query({ q: args.query, limit: args.limit, perKbLimit: args.perKbLimit, boundaryType: args.boundaryType, sourceMode: args.sourceMode })}`,
+        headers,
+      }
+    case MEMORY_TOOL:
+      // The memory path of search_all: session bases only, personal boundary.
+      return {
+        method: 'GET',
+        path: `/kb/v1/search${query({ q: args.query, limit: args.limit, perKbLimit: args.perKbLimit, boundaryType: 'personal' })}`,
+        headers,
+      }
+    case 'knowledge_read_ref': {
+      const body = { ref: args.ref }
+      if (args.maxBytes !== undefined) body.maxBytes = args.maxBytes
+      return { method: 'POST', path: '/kb/v1/refs/resolve', body, headers }
+    }
+    case 'knowledge_links_ref': {
+      const body = { ref: args.ref }
+      if (args.resolve !== undefined) body.resolve = args.resolve
+      return { method: 'POST', path: '/kb/v1/refs/links', body, headers }
+    }
+    case 'knowledge_backlinks_ref': {
+      const body = { ref: args.ref }
+      if (args.limit !== undefined) body.limit = args.limit
+      return { method: 'POST', path: '/kb/v1/refs/backlinks', body, headers }
+    }
+    case 'knowledge_pages_list':
+      return {
+        method: 'GET',
+        path: `/kb/v1/bases/${enc(args.kbName)}/pages${query({ path: args.path, limit: args.limit, offset: args.offset })}`,
+        headers,
+      }
+    case 'knowledge_discovery':
+      return {
+        method: 'GET',
+        path: `/kb/v1/bases/${enc(args.kbName)}/discovery${query({ refresh: args.refresh === true ? 'true' : undefined, reindex: args.reindex === true ? 'true' : undefined })}`,
+        headers,
+      }
+    default:
+      throw new Error(`knowledge: unknown tool ${toolName}`)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tool definitions (plain JSON Schema parameters; the DSH tool registry
+// validates and executes them as registered, and the bundle runs without
+// importing @deepseek-ai/dsh-tools).
+
+const REF_DESCRIPTION =
+  'Reference: agentos://knowledge/<kb>/pages/<path>[~sha256:<hex>][#anchor], <kb>:<path>[#anchor], a kind handle (plan:<slug>), thread:<id>#turn-<n> or agentos://memory/<base>/threads/<id>/turn-<n>. decodex:// is accepted as an alias.'
+
+/** Cut a result to maxBytes on a UTF-8 boundary and mark the truncation. */
+export function truncateText(text, maxBytes) {
+  const buf = Buffer.from(text, 'utf8')
+  if (buf.length <= maxBytes) return text
+  let cut = buf.subarray(0, maxBytes).toString('utf8').replace(/\uFFFD+$/, '')
+  const marker = JSON.stringify({
+    truncated: true,
+    byteLength: buf.length,
+    note: 'result cut at maxResultBytes; narrow the query or read a section',
+  })
+  return `${cut}\n${marker}`
+}
+
+function toolDefs(isMemoryPermitted) {
+  // One guidance section per tool (`tool:<name>`, the dsh-tools default), so a
+  // restricted tool loses its prompt text with its schema and the texts never
+  // overwrite each other.
+  const g = (tool) => ({
+    order: GUIDANCE_ORDER,
+    text: GUIDANCE[tool],
+    retirement: 'The knowledge tools are no longer available. Their guidance no longer applies.',
+  })
+  const base = [
+    {
+      name: 'knowledge_list',
+      description: 'List the knowledge bases (libraries; memory bases only when memory is enabled). Returns each base manifest (name, class, revision, generation, stats).',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      guidance: g('knowledge_list'),
+    },
+    {
+      name: 'knowledge_search',
+      description: 'Search one knowledge base with BM25. Query with two or three exact corpus tokens (identifiers, product names, headings), not prose. Hits carry path, title, score (lower is better), matching lines and contentRef; cite contentRef for evidence. limit default 10, max 100.',
+      parameters: {
+        type: 'object',
+        properties: {
+          kbName: { type: 'string', description: 'Knowledge base name (the project library slug, or <project>-sessions for memory).' },
+          query: { type: 'string', description: 'Search query: exact corpus tokens.' },
+          limit: { type: 'integer', description: 'Maximum hits, 1..100. Default 10.' },
+        },
+        required: ['kbName', 'query'],
+        additionalProperties: false,
+      },
+      guidance: g('knowledge_search'),
+    },
+    {
+      name: 'knowledge_search_all',
+      description: 'Search every base when the base is unknown or the question spans projects. Results are grouped per base and interleaved by per-base rank; partialFailures names bases that failed. Memory bases are searched only with boundaryType "personal" or sourceMode "session". limit default 50, perKbLimit default 5.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Search query: exact corpus tokens.' },
+          limit: { type: 'integer', description: 'Merged hit limit, 1..100.' },
+          perKbLimit: { type: 'integer', description: 'Hits per base, 1..50.' },
+          boundaryType: { type: 'string', enum: ['shared', 'personal'], description: '"personal" includes session memory (needs the memory capability).' },
+          sourceMode: { type: 'string', enum: ['git', 'session'], description: '"session" includes session memory (needs the memory capability).' },
+        },
+        required: ['query'],
+        additionalProperties: false,
+      },
+      guidance: g('knowledge_search_all'),
+    },
+    {
+      name: 'knowledge_read_ref',
+      description: 'Read a page, a section (#anchor) or a memory turn by reference. Returns the canonical ref, headings/anchors, contentAddress, sectionAddress (with an anchor) and contentRef. A pinned ref (~sha256:<hex>) returns exactly the cited content or fails closed (superseded names the current address).',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string', description: REF_DESCRIPTION },
+          maxBytes: { type: 'integer', description: 'Content cap, 1024..524288. Default 49152.' },
+        },
+        required: ['ref'],
+        additionalProperties: false,
+      },
+      guidance: g('knowledge_read_ref'),
+    },
+    {
+      name: 'knowledge_links_ref',
+      description: 'List a page\'s outbound links (target, targetRef, anchor, line); resolve: true adds resolvedTarget for internal page links.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string', description: REF_DESCRIPTION },
+          resolve: { type: 'boolean', description: 'Resolve internal targets.' },
+        },
+        required: ['ref'],
+        additionalProperties: false,
+      },
+      guidance: g('knowledge_links_ref'),
+    },
+    {
+      name: 'knowledge_backlinks_ref',
+      description: 'List pages that reference this page. memoryBacklinks (when memory is enabled) is a separate group of session turns that mention the page.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string', description: REF_DESCRIPTION },
+          limit: { type: 'integer', description: 'Maximum backlinks, 1..100.' },
+        },
+        required: ['ref'],
+        additionalProperties: false,
+      },
+      guidance: g('knowledge_backlinks_ref'),
+    },
+    {
+      name: 'knowledge_pages_list',
+      description: 'List one directory level of a base (directories first). Returns name, type and path for each entry.',
+      parameters: {
+        type: 'object',
+        properties: {
+          kbName: { type: 'string', description: 'Knowledge base name.' },
+          path: { type: 'string', description: 'Directory path inside the base; omit for the root.' },
+          limit: { type: 'integer', description: 'Maximum entries, 1..300.' },
+          offset: { type: 'integer', description: 'Entry offset.' },
+        },
+        required: ['kbName'],
+        additionalProperties: false,
+      },
+      guidance: g('knowledge_pages_list'),
+    },
+    {
+      name: 'knowledge_discovery',
+      description: 'Orient in an unfamiliar base: the discovery snapshot (concept catalog, top concepts, clusters, entrypoints). refresh/reindex are admin writes; use them only when asked.',
+      parameters: {
+        type: 'object',
+        properties: {
+          kbName: { type: 'string', description: 'Knowledge base name.' },
+          refresh: { type: 'boolean', description: 'Rebuild the discovery snapshot (admin).' },
+          reindex: { type: 'boolean', description: 'Sync the source and rebuild discovery (admin).' },
+        },
+        required: ['kbName'],
+        additionalProperties: false,
+      },
+      guidance: g('knowledge_discovery'),
+    },
+  ]
+  const memory = {
+    name: MEMORY_TOOL,
+    description: 'Search session memory (<project>-sessions) for past turns. Memory is provisional history, never authority; use it only when the user asks about past sessions or history is explicitly relevant. Returns hits grouped per memory base with contentRef pinned to each turn.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query: exact tokens from the past conversation.' },
+        limit: { type: 'integer', description: 'Merged hit limit, 1..100.' },
+        perKbLimit: { type: 'integer', description: 'Hits per memory base, 1..50.' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    guidance: g(MEMORY_TOOL),
+  }
+  // Guidance: the memory tool's guidance is registered only when memory is
+  // enabled (a hidden tool gets no prompt text). For the shared section, the
+  // latest registration decides the section text, so the memory line is
+  // appended only in the enabled variant.
+  if (isMemoryPermitted) {
+    for (const d of base) {
+      d.guidance = { ...d.guidance, text: `${GUIDANCE[d.name]} ${GUIDANCE[MEMORY_TOOL]}` }
+    }
+    return [...base, memory]
+  }
+  return base
+}
+
+// ---------------------------------------------------------------------------
+// Skill loading (from this bundle's skills/knowledge)
+
+export function parseSkill(skillDir = SKILL_DIR) {
+  const md = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8')
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(md)
+  if (!m) throw new Error(`knowledge: ${path.join(skillDir, 'SKILL.md')} has no frontmatter`)
+  const meta = {}
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
+    if (!kv) continue
+    let v = kv[2].trim()
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+      v = v.slice(1, -1).replace(/\\"/g, '"')
+    }
+    meta[kv[1]] = v
+  }
+  if (typeof meta.name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(meta.name)) {
+    throw new Error('knowledge: SKILL.md needs a kebab-case name')
+  }
+  if (typeof meta.description !== 'string' || meta.description.length === 0) {
+    throw new Error('knowledge: SKILL.md needs a non-empty description')
+  }
+  return {
+    name: meta.name,
+    description: meta.description,
+    source: 'runtime',
+    provider: 'dsh-knowledge',
+    content: `${m[2].trim()}\n`,
+    resourceBase: { kind: 'directory', path: skillDir },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Token resolution (read at call time; never stored)
+
+async function readToken(ctx, envNameValue, env) {
+  const credentials = typeof ctx.get === 'function' ? ctx.get('credentials') : undefined
+  if (credentials !== undefined && typeof credentials.resolve === 'function') {
+    try {
+      const hit = await credentials.resolve(envNameValue)
+      if (hit?.value) return hit.value
+    } catch {
+      // fall through to the environment
+    }
+  }
+  const v = env?.[envNameValue]
+  return typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined
+}
+
+function serviceUrlFor(cfg, env) {
+  const override = env.DSH_KNOWLEDGE_URL
+  return typeof override === 'string' && override.trim() !== '' ? override.trim() : cfg.serviceUrl
+}
+
+// ---------------------------------------------------------------------------
+// Project registry (cwd -> project slug) for the ingest nudge
+
+function resolveProject(cwd, env) {
+  if (typeof cwd !== 'string' || cwd === '') return undefined
+  const reg = env.DSH_KNOWLEDGE_PROJECTS
+    ?? path.join(env.DSH_HOME ?? path.join(env.HOME ?? '', '.dsh'), 'knowledge-projects.json')
+  try {
+    const doc = JSON.parse(fs.readFileSync(reg, 'utf8'))
+    const list = Array.isArray(doc?.projects) ? doc.projects : Array.isArray(doc) ? doc : []
+    let best
+    for (const p of list) {
+      if (typeof p?.slug !== 'string' || typeof p?.root !== 'string') continue
+      const root = p.root.endsWith('/') ? p.root : `${p.root}/`
+      if (cwd === p.root || cwd.startsWith(root)) {
+        if (best === undefined || p.root.length > best.root.length) best = p
+      }
+    }
+    return best?.slug
+  } catch {
+    return undefined
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Plugin entry
+
+export function apply(ctx, rawConfig = {}) {
+  const cfg = normalizeConfig(rawConfig)
+  const env = process.env
+  const memoryEnabled = cfg.memory.enabled
+
+  const include = cfg.tools.include
+  const enabled = (tool) => include === undefined || include.includes(tool)
+
+  // Guard: deny memory calls synchronously unless memory is enabled. The tool
+  // body repeats the check and also requires the memory token, read at call
+  // time. The service enforces the capability from the token scope.
+  if (typeof ctx.tools.guard === 'function') {
+    ctx.tools.guard((exec) => {
+      if (!TOOL_NAMES.includes(exec.name)) return undefined
+      if (isMemoryCall(exec.name, exec.arguments) && !memoryEnabled) {
+        return {
+          reason: MEMORY_REFUSAL,
+          info: { name: 'KnowledgeMemoryDenied', code: 'capability_required' },
+        }
+      }
+      return undefined
+    })
+  }
+
+  async function callService(toolName, args, exec) {
+    const memory = isMemoryCall(toolName, args)
+    let token
+    if (memory) {
+      if (!memoryEnabled) throw new Error(MEMORY_REFUSAL)
+      token = await readToken(ctx, cfg.memory.tokenEnv, env)
+      if (token === undefined) {
+        throw new Error(`memory is not permitted: no memory token in $${cfg.memory.tokenEnv}; set memory.enabled only with a memory-capable token`)
+      }
+    } else {
+      token = await readToken(ctx, cfg.tokenEnv, env)
+      if (token === undefined) {
+        throw new Error(`knowledge service token is not configured: set $${cfg.tokenEnv} (the launcher mints one per session)`)
+      }
+    }
+    const req = buildRequest(toolName, args, { projectId: cfg.projectId })
+    let res
+    try {
+      res = await request(serviceUrlFor(cfg, env), {
+        ...req,
+        headers: { ...req.headers, authorization: `Bearer ${token}` },
+        signal: exec?.signal,
+        timeoutMs: cfg.timeoutMs,
+      })
+    } catch (error) {
+      const e = new Error(`knowledge service is unreachable: ${error?.message ?? error}`)
+      e.code = 'unreachable'
+      throw e
+    }
+    if (res.status < 200 || res.status >= 300) throw serviceError(res.status, res.body, res.text)
+    return res.text === '' ? '{}' : res.text
+  }
+
+  const defs = toolDefs(memoryEnabled)
+  for (const d of defs) {
+    if (!enabled(d.name)) continue
+    // The memory tool is registered only when memory is enabled, so a session
+    // without the capability never sees its schema or its guidance.
+    if (d.name === MEMORY_TOOL && !memoryEnabled) continue
+    ctx.tools.register({
+      name: d.name,
+      description: d.description,
+      parameters: d.parameters,
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: String(value) }],
+      },
+      guidance: d.guidance,
+      async execute(args, exec) {
+        const raw = await callService(d.name, args, exec)
+        return truncateText(raw, cfg.maxResultBytes)
+      },
+    })
+  }
+
+  // System prompt paragraph (service name, citation rule, skill pointer).
+  ctx.systemPrompt.section({
+    name: 'knowledge',
+    order: ctx.systemPrompt.getSectionOrder('MCP_SERVERS') + 5,
+    text: PROMPT_SECTION,
+    interpolate: false,
+    retirement: 'The agentos knowledge service guidance no longer applies.',
+  })
+
+  // The knowledge skill, registered at runtime from the bundle. Inside the
+  // inject callback, use the callback's own context: the outer `ctx` does not
+  // declare `skills` in its inject set, so reading `ctx.skills` there throws
+  // ("cannot get property without inject") and cordis drops the callback.
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['skills'], (skillsCtx) => {
+      if (typeof skillsCtx.skills?.register === 'function') {
+        skillsCtx.skills.register(parseSkill(SKILL_DIR))
+      }
+    })
+  } else if (typeof ctx.skills?.register === 'function') {
+    ctx.skills.register(parseSkill(SKILL_DIR))
+  }
+
+  // Ingestion nudge: on turn/end, ask the service to sync the project's
+  // library base (the service reads the session log; this is only a nudge,
+  // best effort, needs an admin token, never throws into the harness).
+  async function nudgeIngest(session) {
+    const token = await readToken(ctx, cfg.tokenEnv, env)
+    if (token === undefined) return
+    const project = resolveProject(session?.header?.cwd, env)
+    if (project === undefined) return
+    await request(serviceUrlFor(cfg, env), {
+      method: 'POST',
+      path: `/kb/v1/bases/${encodeURIComponent(project)}/sync`,
+      headers: { authorization: `Bearer ${token}`, 'x-agentos-project': project },
+      body: {},
+      timeoutMs: Math.min(cfg.timeoutMs, 5000),
+    })
+  }
+  if (cfg.ingest.pushOnTurnEnd && typeof ctx.on === 'function') {
+    ctx.on('session/event', (session, event) => {
+      if (event?.type !== 'turn/end') return
+      void nudgeIngest(session).catch(() => {})
+    })
+  }
+}

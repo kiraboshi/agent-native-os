@@ -1,0 +1,78 @@
+---
+name: knowledge
+description: "Project knowledge and session memory of the agentos knowledge service: curated docs (plans, decisions, evaluations, docs) and personal session turns. Use when a task needs prior research, a decision, a measured result, a term's meaning, or when the user asks what was said in past sessions."
+---
+
+# Knowledge
+
+The agentos knowledge service holds two kinds of base:
+
+- **Library** (`<project>`): curated docs of a Git repository — plans,
+  decisions, evaluations, docs. Shared, authoritative within its scope.
+- **Memory** (`<project>-sessions`): what was said in past sessions of the
+  project. Personal, provisional, never authority.
+
+References: `agentos://knowledge/<kb>/pages/<path>[~sha256:<hex>][#anchor]`,
+`agentos://memory/<base>/threads/<id>/turn-<n>[~sha256:<hex>]`, short handles
+`<kb>:<path>[#anchor]` and `thread:<id>[#turn-<n>]`. `decodex://` is accepted
+on input. See references/refs.md.
+
+## When to use it
+
+- Search the project's library before grepping the repo or the web when the
+  answer may be a curated doc: why, what was decided, what was measured, what
+  a term means.
+- Search memory only when the user asks about past sessions, or history is
+  explicitly relevant. Never for ambient questions.
+- To add or change knowledge: it is a Git change in the repo's `docs/`
+  (edit, commit, PR); the library picks it up after merge. There is no write
+  tool for Git libraries.
+
+## Tools
+
+The knowledge tools are named `knowledge_*`. Not every harness offers all of
+them; if the knowledge tools are not available, the service is not connected
+or the profile does not include the bundle.
+
+| Tool | Use it for |
+|---|---|
+| `knowledge_list` | Find the base (library or memory). |
+| `knowledge_search` | Search one known base; returns hits with path, title, score, matching lines and `contentRef`. |
+| `knowledge_search_all` | Search every base when the base is unknown or the question spans projects. Memory only when asked (`boundaryType: "personal"` or `sourceMode: "session"`). |
+| `knowledge_read_ref` | Read a page, a section (`#anchor`) or a turn by reference; returns anchors and `contentRef`. |
+| `knowledge_links_ref` | Follow a page's outbound links. |
+| `knowledge_backlinks_ref` | Find pages that reference this one (memory backlinks are a separate group). |
+| `knowledge_pages_list` | Browse a directory in a base. |
+| `knowledge_discovery` | Orient in an unfamiliar base: concept catalog, clusters, entrypoints. |
+
+## Workflow
+
+1. `knowledge_list` — find the base (library or memory). Unknown project?
+   `knowledge_search_all` searches every base; memory only when asked
+   (`boundaryType: "personal"` or `sourceMode: "session"`).
+2. Unfamiliar base: `knowledge_discovery` (concepts, clusters, entrypoints)
+   or `knowledge_pages_list`, then `knowledge_search`.
+3. `knowledge_search` with two or three exact corpus tokens (identifiers,
+   product names, file names, headings) — not prose. No hits is usually
+   phrasing: retry with different tokens.
+4. `knowledge_read_ref` the hit (add `#anchor` for a section). Follow
+   structure with `knowledge_links_ref` and `knowledge_backlinks_ref`.
+5. Cite. For evidence, decisions and provenance cite the result's
+   `contentRef` (pinned to the exact bytes); a bare ref is navigation only.
+
+## What the documents are
+
+Plans are intent, evaluations are evidence, accepted decision records bind
+within their scope; the PRD, terminology and architecture specification
+govern. A library indexes the default branch: a page you just edited in a
+worktree is current in the checkout, not in the library, until it merges.
+
+## Budget (stop rules)
+
+- At most 6 searches and 10 reads per turn; `search_all` at most 2.
+- Default `limit` 10, `maxBytes` 16 KiB per read unless a section is needed.
+- Two consecutive searches with no new relevant hit: stop and answer, or say
+  what is missing.
+- Never re-run the identical query; refine it.
+- Never `grep -r` or `find` over `.decodex`, the repo root or `~` to find
+  knowledge or board state — board state is not in a file.

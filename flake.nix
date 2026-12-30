@@ -145,6 +145,45 @@
         '';
       };
 
+      # The OCaml agentkb knowledge service (spec/knowledge §2.5.1). Built from
+      # ocaml/agentkb with the pinned package set scripts/ocaml-env.sh uses
+      # (lib/dune's libraries, plus the test-only alcotest/qcheck-alcotest that
+      # `dune build -p` also builds). The bytesrw.zstd C stubs archive is found
+      # at build time through OCAMLPATH and passed to dune via ZSTD_STUBS
+      # (ocaml/agentkb/bin/dune reads %{env:ZSTD_STUBS=}).
+      agentkb = pkgs.stdenv.mkDerivation {
+        pname = "agentkb";
+        version = "0.1.0";
+        src = ./ocaml/agentkb;
+        nativeBuildInputs = with pkgs.ocamlPackages_latest; [ dune_3 findlib ocaml ];
+        buildInputs = with pkgs.ocamlPackages_latest; [
+          eio eio_main cohttp-eio yojson digestif cmdliner
+          caqti caqti-eio caqti-driver-postgresql
+          cmarkit ptime pgx pgx_eio bytesrw
+          alcotest qcheck-alcotest
+        ] ++ [ pkgs.zstd ];
+        dontConfigure = true;
+        buildPhase = ''
+          export ZSTD_STUBS=""
+          for d in $(echo "$OCAMLPATH" | tr ':' ' '); do
+            if [ -f "$d/bytesrw/zstd/libbytesrw_zstd_stubs.a" ]; then
+              export ZSTD_STUBS="$d/bytesrw/zstd/libbytesrw_zstd_stubs.a"
+              break
+            fi
+          done
+          dune build -p agentkb
+        '';
+        installPhase = ''
+          mkdir -p $out/bin
+          install -m755 _build/default/bin/main.exe $out/bin/agentkb
+        '';
+      };
+
+      # The knowledge service's PostgreSQL 17 cluster with pg_textsearch (BM25),
+      # its own package so the cluster and the OCaml service pin the same
+      # nixpkgs source (spec/knowledge §2.5.1).
+      agentkb-postgres = pkgs.postgresql_17.withPackages (ps: [ ps.pg_textsearch ]);
+
       unkernel-distro = pkgs.fetchurl {
         url = "https://github.com/pithings/unkernel/releases/download/v0.3.0-261211-8c60aa6/alpine.erofs";
         hash = "sha256-e74O3NmWgkbgRaEbg0VN91SFETDhB5BBuC3CDks8AFA=";
@@ -170,6 +209,8 @@
       packages.${system} = {
         agent-toolchain = toolchain;
         llmproxy = llmproxy;
+        agentkb = agentkb;
+        agentkb-postgres = agentkb-postgres;
         sandbox-config = sandboxConfig;
         unkernel-js = unkernel-js;
         unkernel-alpine = unkernel-distro;

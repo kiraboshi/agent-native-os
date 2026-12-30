@@ -807,8 +807,10 @@ def dsh_init(args) -> int:
     prof_dir.mkdir(parents=True, exist_ok=True)
 
     wake_link = repo / "dsh" / "plugins" / "dsh-xmpp-wake"
-    pkg = (prof_tpl / "package.json").read_text().replace(
-        "{{XMPP_WAKE_LINK}}", str(wake_link))
+    knowledge_link = repo / "dsh" / "plugins" / "dsh-knowledge"
+    pkg = ((prof_tpl / "package.json").read_text()
+           .replace("{{XMPP_WAKE_LINK}}", str(wake_link))
+           .replace("{{KNOWLEDGE_LINK}}", str(knowledge_link)))
     (prof_dir / "package.json").write_text(pkg)
 
     patch = ((prof_tpl / "cordis.patch.yml").read_text()
@@ -849,6 +851,9 @@ def dsh_init(args) -> int:
     link = nm / "dsh-xmpp-wake"
     if not link.exists():
         os.symlink(wake_link, link)
+    klink = nm / "dsh-knowledge"
+    if not klink.exists():
+        os.symlink(knowledge_link, klink)
 
     cell["dsh"]["profile_digest"] = digest
     _write_cell(args.id, cell)

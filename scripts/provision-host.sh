@@ -162,6 +162,18 @@ apply_units() {
   install_unit "$HOME_DIR/systemd/agentosd.service" /etc/systemd/system/agentosd.service
   install_unit "$HOME_DIR/systemd/agentos-task@.service" /etc/systemd/system/agentos-task@.service
   install_unit "$HOME_DIR/systemd/llmproxy.service" /etc/systemd/system/llmproxy.service
+  # knowledge service (spec/knowledge §2.5): agentpg + agentkb units. The
+  # database, accounts and environment file are created by
+  # scripts/provision-knowledge.sh --apply (idempotent), which is invoked
+  # before these units are started.
+  for u in agentpg.service agentkb.service agentkb-backup.service agentkb-backup.timer; do
+    if [ -f "$HOME_DIR/systemd/$u" ]; then
+      install_unit "$HOME_DIR/systemd/$u" "/etc/systemd/system/$u"
+    fi
+  done
+  if [ -f "$HOME_DIR/scripts/provision-knowledge.sh" ] && [ "$(id -u)" -eq 0 ]; then
+    "$HOME_DIR/scripts/provision-knowledge.sh" --apply >/dev/null || say "knowledge provisioning reported a problem (see its output)"
+  fi
   systemctl daemon-reload
   systemctl enable agentosd.service
   systemctl restart agentosd.service
@@ -223,6 +235,11 @@ check_all() {
     check_one "agentos-task@.service installed" test -f /etc/systemd/system/agentos-task@.service
     check_one "llmproxy.service installed" test -f /etc/systemd/system/llmproxy.service
     check_one "llmproxy.service active" systemctl is-active --quiet llmproxy.service
+    if [ -f /etc/systemd/system/agentkb.service ]; then
+      check_one "agentkb.service installed" test -f /etc/systemd/system/agentkb.service
+      check_one "agentkb.service active" systemctl is-active --quiet agentkb.service
+      check_one "agentpg.service active" systemctl is-active --quiet agentpg.service
+    fi
   fi
   check_one "broker health" "$HOME_DIR/bin/agentos" health
   if [ "$(id -u)" -eq 0 ]; then

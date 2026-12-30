@@ -1,0 +1,37 @@
+[Unit]
+Description=agent-native-os knowledge PostgreSQL cluster (PostgreSQL 17 + pg_textsearch)
+After=network.target
+Before=agentkb.service
+
+[Service]
+Type=simple
+User=agentpg
+Group=agentpg
+# Socket directory /run/agent-native-os/pg, created by this unit and removed on
+# stop (RuntimeDirectoryPreserve=no). The provisioning script adds an ACL
+# entry for the agentkb service user on this directory (ACL also applies to
+# the socket postgres creates inside it), so agentkb can connect over the
+# socket while the directory stays 0750 agentpg:agentpg.
+RuntimeDirectory=agent-native-os/pg
+RuntimeDirectoryMode=0750
+# Data directory /var/lib/agent-native-os/pg/data (0700 agentpg) is created by
+# scripts/provision-knowledge.sh (initdb --auth=peer --username=agentpg).
+# pg_textsearch is preloaded for the BM25 index; the service refuses to start
+# without it (bm25-preload). Loopback TCP is enabled for the admin CLI; peer
+# auth over the socket is the default path.
+ExecStart=/var/lib/agentctl-service/agentpg/bin/postgres -D /var/lib/agent-native-os/pg/data -c shared_preload_libraries=pg_textsearch -c unix_socket_directories=/run/agent-native-os/pg -c listen_addresses=127.0.0.1 -c port=5432 -c ssl=off -c log_destination=stderr
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/agent-native-os/pg
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

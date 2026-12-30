@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Knowledge service",
+    "description": "Connects DSH to the agentos knowledge service (agentkb): native knowledge_list, knowledge_search, knowledge_search_all, knowledge_read_ref, knowledge_links_ref, knowledge_backlinks_ref, knowledge_pages_list and knowledge_discovery tools over the service's local HTTP API, a short system-prompt paragraph and the knowledge skill. Memory tools (searching or reading <project>-sessions bases, thread: refs, boundaryType personal or sourceMode session) are refused and their guidance is hidden unless memory.enabled is true and a memory token is set in the configured environment variable. Tokens are read from the environment at call time and never stored in configuration. When the service is not reachable the tools return a named error; the plugin still activates. Turn-end ingestion nudges are best-effort and need an admin token. Disabling the bundle removes the tools, the prompt paragraph and the skill.",
+    "detail": "docs/DETAIL.md"
+  }
+}

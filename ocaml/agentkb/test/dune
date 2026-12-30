@@ -1,0 +1,101 @@
+(test
+ (name test_http)
+ (modules test_http)
+ (libraries agentkb alcotest eio_main cohttp-eio yojson unix)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_mcp)
+ (modules test_mcp)
+ (libraries agentkb alcotest eio_main cohttp-eio yojson unix)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_ingest_git)
+ (modules test_ingest_git)
+ (libraries agentkb alcotest yojson unix)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_ingest_reducer)
+ (modules test_ingest_reducer)
+ (libraries agentkb alcotest yojson unix)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_ingest_harness)
+ (modules test_ingest_harness)
+ (libraries agentkb alcotest yojson unix bytesrw bytesrw.zstd)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(library
+ (name contract)
+ (modules contract)
+ (libraries agentkb alcotest digestif yojson unix))
+
+(test
+ (name test_contract)
+ (modules test_contract)
+ (libraries agentkb contract alcotest eio_main unix)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+
+(test
+ (name test_live_pg)
+ (modules test_live_pg)
+ (libraries agentkb contract alcotest eio_main eio pgx pgx_eio yojson unix)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_core_ref)
+ (modules test_core_ref)
+ (libraries agentkb alcotest qcheck-alcotest qcheck-core)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_core_content)
+ (modules test_core_content)
+ (libraries agentkb alcotest qcheck-alcotest qcheck-core)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_core_markdown)
+ (modules test_core_markdown)
+ (libraries agentkb alcotest qcheck-alcotest qcheck-core)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_core_discovery)
+ (modules test_core_discovery)
+ (libraries agentkb alcotest qcheck-alcotest qcheck-core)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_core_query)
+ (modules test_core_query)
+ (libraries agentkb alcotest qcheck-alcotest qcheck-core)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_core_redact)
+ (modules test_core_redact)
+ (libraries agentkb alcotest qcheck-alcotest qcheck-core)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_service)
+ (modules test_service)
+ (libraries agentkb alcotest yojson unix)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_service_search)
+ (modules test_service_search)
+ (libraries agentkb alcotest yojson unix)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_indexer)
+ (modules test_indexer)
+ (libraries agentkb alcotest yojson unix)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))

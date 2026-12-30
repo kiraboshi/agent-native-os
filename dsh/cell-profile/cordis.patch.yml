@@ -1,6 +1,7 @@
 # Cell profile patch layer (spec/cell.md §6). Rendered by
 # `agentctl cell dsh init` — variables: {{CELL_ID}} {{DOMAIN}}
 # {{MUC_DOMAIN}} {{XMPP_PORT}} {{MSGBOARD_PORT}} {{ROOT_ROLE}}
+# {{KNOWLEDGE_LINK}} (package.json only)
 
 # Default model: trymorse (unmetered inference; key injected via
 # TRYMORSE_API_KEY in the cell DSH process env, never written here).
@@ -39,3 +40,22 @@
     createTask: true
     fallbackMinutes: 15
     pollTool: true
+
+# Agentos knowledge service (agentkb): native knowledge_* tools over the
+# service's local Unix socket, a prompt paragraph and the knowledge skill.
+# Memory tools are OFF by default in cells: they need memory.enabled: true AND
+# a memory-capable token in DSH_KNOWLEDGE_MEMORY_TOKEN, injected by the cell
+# runtime, never written here. The read token comes from DSH_KNOWLEDGE_TOKEN
+# (the cell controller mints one per session, spec/knowledge §4.5); without it
+# the tools return a named "token is not configured" error and the rest of the
+# profile still boots. Ingest nudges are skipped when no project maps the cwd.
+- id: knowledge
+  name: "@local/dsh-knowledge"
+  config:
+    serviceUrl: unix:/run/agent-native-os/knowledge/knowledge.sock
+    tokenEnv: DSH_KNOWLEDGE_TOKEN
+    memory:
+      enabled: false
+      tokenEnv: DSH_KNOWLEDGE_MEMORY_TOKEN
+    ingest:
+      pushOnTurnEnd: true

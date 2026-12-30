@@ -223,6 +223,20 @@ apply_flake() {
       echo "provision-service-account: nix build failed for $flake#llmproxy" >&2
       return 1
     fi
+    # The knowledge service binary and its pg_textsearch PostgreSQL 17, staged
+    # for scripts/provision-knowledge.sh (spec/knowledge §2.5).
+    local kp
+    for kp in agentkb agentkb-postgres; do
+      local dest
+      dest=$STAGE_DIR/$(if [ "$kp" = agentkb-postgres ]; then echo agentpg; else echo agentkb; fi)
+      if "$nix_bin" --extra-experimental-features 'nix-command flakes' \
+           build "$flake#$kp" --out-link "$dest"; then
+        echo "APPLIED $kp $(readlink -f "$dest")"
+      else
+        echo "provision-service-account: nix build failed for $flake#$kp" >&2
+        return 1
+      fi
+    done
   else
     echo "provision-service-account: nix build failed for $flake#agent-toolchain" >&2
     if [ -n "$cua_tmp" ]; then rm -rf "$cua_tmp"; fi

@@ -1,0 +1,6 @@
+(library
+ (name agentkb)
+ (libraries eio eio_main cohttp-eio yojson digestif unix str ptime
+            caqti caqti-eio caqti-driver-postgresql cmarkit pgx pgx_eio
+            bytesrw bytesrw.zstd)
+ (c_library_flags (%{env:ZSTD_STUBS=} -L/nix/store/7ki4l9mgqs1bfr9s33vl6wy1jg6a7sqr-zstd-1.6.0/lib -lzstd)))

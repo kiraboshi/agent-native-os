@@ -1,0 +1,10 @@
+opam-version: "2.0"
+synopsis: "agent-native-os knowledge service"
+maintainer: "kira"
+depends: [
+  "ocaml" {>= "5.4"}
+  "dune" {>= "3.16"}
+  "eio" "eio_main" "cohttp-eio" "yojson" "digestif" "cmdliner" "ptime"
+  "caqti" "caqti-eio" "caqti-driver-postgresql" "cmarkit" "alcotest" "qcheck-alcotest"
+]
+build: [ ["dune" "build" "-p" name "-j" jobs] ]
