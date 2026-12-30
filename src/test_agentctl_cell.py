@@ -632,5 +632,70 @@ class Tier2RootCodeTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class RemainingGapTests(CliLifecycleTests):
+    def test_hidepid_pre_exec_for_tier2(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellhp-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            cell = {"id": "c-0000000b", "tier": "service-account",
+                    "network": {"policy": "loopback-only"},
+                    "uid": 20000, "gid": 20000}
+            argv = c._wrap_cell_argv(cell, ["prosody"])
+            self.assertTrue(any("hidepid=2" in x for x in argv))
+            self.assertIn("setpriv", argv)
+            rec = c._isolation_record(cell)
+            self.assertEqual(rec["hidepid"], "2")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_clone_rotates_msgboard_and_bridge_credentials(self):
+        cid = self._create()
+        cdir = self.root / "cells" / cid
+        (cdir / "comms" / "msgboard" / "board-data").mkdir(parents=True, exist_ok=True)
+        (cdir / "comms" / "msgboard" / "board-data" / "operator.token").write_text("old")
+        (cdir / "comms" / "msgboard" / "agent-tokens.json").write_text("{}")
+        (cdir / "comms" / "bridge.key").write_text("oldkey")
+        r = run_cli(self.root, "cell", "clone", cid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        new = self._json(r)["cell"]
+        ndir = self.root / "cells" / new
+        self.assertFalse((ndir / "comms" / "msgboard" / "board-data").exists())
+        self.assertFalse((ndir / "comms" / "msgboard" / "agent-tokens.json").exists())
+        self.assertFalse((ndir / "comms" / "bridge.key").exists())
+
+    def test_bridge_envelope_verify(self):
+        ac = load_agentctl(); c = load_cell()
+        tmp = Path(tempfile.mkdtemp(prefix="cellbr-"))
+        try:
+            ac.configure_host(root_arg=str(tmp), host_id=None)
+            c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+            (tmp / "cells" / "c-0000000c").mkdir(parents=True)
+            key = c._bridge_key("c-0000000c")
+            import json as _j, hashlib as _h, hmac as _hm
+            body = {"cell_id": "c-0000000c", "seq": 1, "hash": "h",
+                    "kind": "k", "payload": {}, "ts": "t"}
+            blob = _j.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+            env = {**body, "sig": _hm.new(key, blob, _h.sha256).hexdigest()}
+            self.assertTrue(c.bridge_envelope_verify(env, key))
+            env["payload"] = {"tampered": True}
+            self.assertFalse(c.bridge_envelope_verify(env, key))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_shared_vhost_mode_renders_include(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "comms", "start", "--xmpp",
+                    "shared-vhost", cid)
+        # may fail at msgboard/accounts in this env, but the mode must be set
+        cell = self._json(run_cli(self.root, "cell", "show", cid))
+        self.assertEqual(cell["xmpp"]["mode"], "shared-vhost")
+        inc = (self.root / "runtime" / "xmpp-shared" / "vhosts" /
+               f"{cid}.cfg.lua")
+        self.assertTrue(inc.exists())
+        run_cli(self.root, "cell", "comms", "stop", cid)
+
+
 if __name__ == "__main__":
     unittest.main()

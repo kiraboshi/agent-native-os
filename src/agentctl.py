@@ -3442,7 +3442,7 @@ def main(argv: list[str] | None = None) -> int:
                             "gc", "init-spec", "comms", "dsh", "bootstrap",
                             "provision", "audit", "mirror", "quota",
                             "evidence", "start", "stop", "snapshot", "clone",
-                            "reprovision", "fleet"])
+                            "reprovision", "fleet", "bridge"])
     p.add_argument("cell_sub", nargs="?",
                    help="sub-action for comms (start|stop|status|register|"
                         "snapshot), dsh (init|start|stop), audit (verify), "
@@ -3473,6 +3473,16 @@ def main(argv: list[str] | None = None) -> int:
                         "(default 60)")
     p.add_argument("--skip-online-wait", action="store_true",
                    help="bootstrap: do not wait for the cell.online post")
+    p.add_argument("--xmpp", default=None,
+                   help="cell comms start: xmpp mode (per-cell|shared-vhost)")
+    p.add_argument("--mirror-socket", default=None,
+                   help="cell mirror listen: Unix stream socket path")
+    p.add_argument("--bridge-socket", default=None,
+                   help="cell bridge: Unix datagram socket path")
+    p.add_argument("--once", action="store_true",
+                   help="cell bridge listen: return after one envelope")
+    p.add_argument("--timeout", type=float, default=None,
+                   help="cell bridge listen: stop after N seconds")
     p.add_argument("--watch", action="store_true",
                    help="status/fleet: poll and re-emit status")
     p.add_argument("--interval", type=float, default=2.0,

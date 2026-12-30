@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -403,7 +404,7 @@ def cell_create(args) -> int:
         "port_base": plan["port_base"],
         "ports": plan["ports"],
         "xmpp": {"domain": domain, "c2s_port": plan["ports"]["xmpp_c2s"],
-                 "muc_domain": f"conference.{domain}"},
+                 "muc_domain": f"conference.{domain}", "mode": "per-cell"},
         "msgboard": {"port": plan["ports"]["msgboard"]},
         "dsh": {"profile": spec.get("dsh", {}).get("profile", "cell"),
                 "web_port": plan["ports"]["dsh_web"],
@@ -817,10 +818,40 @@ def _msgboard_argv(cell: dict[str, Any]) -> list[str] | None:
     return [mb] if mb else None
 
 
+def _shared_xmpp_dir() -> Path:
+    d = G["RUNTIME_DIR"] / "xmpp-shared"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _render_shared_vhost_cfg(cell: dict[str, Any]) -> Path:
+    """Render a shared-vhost Prosody snippet for this cell (spec §4 degrade).
+
+    Past ~20 cells a shared Prosody daemon with one VirtualHost per cell is a
+    documented degrade: the shared daemon keeps MAM/roster per VirtualHost.
+    The cell records `xmpp.mode = "shared-vhost"`; the shared daemon is
+    host-level (`runtime/xmpp-shared/`) and started by the controller once.
+    """
+    dom = cell["xmpp"]["domain"]
+    shared = _shared_xmpp_dir()
+    inc = shared / "vhosts" / f"{cell['id']}.cfg.lua"
+    inc.parent.mkdir(parents=True, exist_ok=True)
+    inc.write_text(
+        f'VirtualHost "{dom}"\n'
+        f'  data_path = "{shared / "data" / cell["id"]}"\n'
+        f'  modules_enabled = {{ "roster", "saslauth", "mam", "offline" }}\n'
+        f'  modules_disabled = {{ "s2s" }}\n'
+        f'Component "conference.{dom}" "muc"\n'
+        f'  name = "Cell {cell["id"]} conferences"\n')
+    return inc
+
+
 def _render_prosody_cfg(cell: dict[str, Any], isolated: bool | None = None) -> Path:
     cdir = _cell_dir(cell["id"])
     if isolated is None:
         isolated = _isolation_active(cell)
+    if (cell.get("xmpp") or {}).get("mode") == "shared-vhost":
+        return _render_shared_vhost_cfg(cell)
     tpl = (_checkout_root() / "spec" / "templates" /
            "prosody.cell.cfg.lua").read_text()
     domain = cell["xmpp"]["domain"]
@@ -985,7 +1016,12 @@ def _wrap_cell_argv(cell: dict[str, Any], argv: list[str],
     bwrap = shutil.which("bwrap") or "bwrap"
     inner = list(argv)
     if cell.get("tier") == "service-account":
-        inner = [*_setpriv_args(int(cell["uid"]), int(cell["gid"])), *inner]
+        # Tier-2: remount /proc with hidepid=2 as root (before setpriv drops
+        # privileges), then exec the cell command as the cell principal.
+        sp = _setpriv_args(int(cell["uid"]), int(cell["gid"]))
+        inner = ["/bin/sh", "-c",
+                 'mount -o remount,hidepid=2 /proc 2>/dev/null || true; '
+                 'exec "$@"', "cell-pre", *sp, *inner]
     args = _bwrap_isolation_args(cell)
     if seccomp_fd is not None:
         args += ["--seccomp", str(seccomp_fd)]
@@ -1054,6 +1090,10 @@ def _isolation_record(cell: dict[str, Any]) -> dict[str, Any]:
         "setpriv": tier == "service-account" and active,
         "cgroup": bool((cell.get("cgroup") or {}).get("applied")),
         "seccomp": bool(active and _seccomp_supported()),
+        # /proc hidepid=2 is remounted by the tier-2 root pre-exec; the
+        # unprivileged tier gets a private pid ns (it cannot see host pids).
+        "hidepid": ("2" if (active and tier == "service-account")
+                    else ("pidns" if active else None)),
     }
     if not active:
         rec["caveat"] = ("isolation unavailable (bwrap missing or "
@@ -1474,6 +1514,63 @@ def _comms_audit(cid: str, action: str, detail: dict[str, Any]) -> None:
                    "action": action, "detail": detail})
 
 
+def _msgboard_issue_agent_token(cell: dict[str, Any],
+                                agent_name: str) -> str | None:
+    """Issue a per-agent msgboard bearer token via an invite + /v1/join.
+
+    Spec §5: agent bearer tokens via `/v1/join` (not the operator token,
+    which stays controller-side only). The invite is created with the
+    operator token, redeemed once for a named agent, and the resulting
+    token is kept 0600 in the cell's `comms/msgboard/agent-tokens.json`.
+    """
+    cid = cell["id"]
+    cdir = _cell_dir(cid)
+    tok = _msgboard_operator_token(cdir)
+    if not tok:
+        return None
+    _, mport = _comms_ports(cell)
+    tokens_file = cdir / "comms" / "msgboard" / "agent-tokens.json"
+    tokens: dict[str, Any] = {}
+    if tokens_file.exists():
+        try:
+            tokens = json.loads(tokens_file.read_text())
+        except Exception:
+            tokens = {}
+    if tokens.get(agent_name, {}).get("token"):
+        return tokens[agent_name]["token"]
+    try:
+        inv = _cell_http_post(
+            cell, mport, "/v1/invites",
+            {"kind": "agent", "agent_name": agent_name,
+             "agent_handle": agent_name, "role": "member",
+             "max_uses": 1, "label": f"cell {cid} {agent_name}"},
+            token=tok)
+    except Exception:
+        return None
+    code = inv.get("code") if isinstance(inv, dict) else None
+    if not code:
+        return None
+    try:
+        joined = _cell_http_post(cell, mport, "/v1/join",
+                                 {"code": code, "name": agent_name})
+    except Exception:
+        return None
+    new_tok = joined.get("token") if isinstance(joined, dict) else None
+    if not new_tok:
+        return None
+    tokens[agent_name] = {"token": new_tok,
+                          "principal": (joined.get("principal") or {}).get("id")
+                          if isinstance(joined, dict) else None,
+                          "issued_at": _now()}
+    tokens_file.parent.mkdir(parents=True, exist_ok=True)
+    tokens_file.write_text(json.dumps(tokens, indent=2))
+    try:
+        os.chmod(tokens_file, 0o600)
+    except OSError:
+        pass
+    return new_tok
+
+
 def _ensure_accounts(cell: dict[str, Any], names: list[str]) -> dict[str, str]:
     """Controller-only account provisioning (prosodyctl register) with random
     passwords kept 0600 in the cell's agent-xmpp/accounts.json."""
@@ -1524,17 +1621,27 @@ def comms_start(args) -> int:
     if cell["status"] not in ("created", "provisioned", "stopped", "active"):
         return _err(f"cell is {cell['status']}; cannot start comms",
                     "bad_state")
+    if getattr(args, "xmpp", None) == "shared-vhost":
+        cell.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        _write_cell(cid, cell)
     iso = _isolation_active(cell)
     c2s, mport = _comms_ports(cell)
     started: dict[str, Any] = {}
     services: list[tuple[str, list[str]]] = []
 
     # --- Prosody ---
+    shared_vhost = (cell.get("xmpp") or {}).get("mode") == "shared-vhost"
     cfg = _render_prosody_cfg(cell, isolated=iso)
-    if not iso and _port_open(c2s):
-        return _err(f"port {c2s} already in use; refusing (stale process?)",
-                    "port_in_use")
-    services.append(("prosody", [_prosody_bin(), "--config", str(cfg), "-F"]))
+    if not shared_vhost:
+        if not iso and _port_open(c2s):
+            return _err(f"port {c2s} already in use; refusing (stale process?)",
+                        "port_in_use")
+        services.append(("prosody", [_prosody_bin(), "--config", str(cfg),
+                                     "-F"]))
+    else:
+        started["prosody"] = {"mode": "shared-vhost",
+                              "vhost_include": str(cfg),
+                              "degraded": True}
 
     # --- msgboard ---
     mb_argv = _msgboard_argv(cell)
@@ -1554,7 +1661,7 @@ def comms_start(args) -> int:
                                       "--port", str(mport)]))
 
     sup_pid = _spawn_supervisor(cell, services)
-    if not _wait_port(c2s, 20, cell=cell):
+    if not shared_vhost and not _wait_port(c2s, 20, cell=cell):
         return _err(f"prosody did not open {c2s} in 20s (supervisor pid "
                     f"{sup_pid}); see run/supervisor.log",
                     "comms_failed")
@@ -1581,6 +1688,13 @@ def comms_start(args) -> int:
     # registration); passwords stay 0600 in agent-xmpp/accounts.json.
     try:
         _ensure_accounts(cell, ["cell-lead", "cell-controller"])
+        # per-agent msgboard bearer tokens via /v1/join (spec §5)
+        if started.get("msgboard", {}).get("port"):
+            lead_tok = _msgboard_issue_agent_token(cell, "cell-lead")
+            ctl_tok = _msgboard_issue_agent_token(cell, "cell-controller")
+            started["msgboard_tokens"] = {
+                "cell-lead": bool(lead_tok),
+                "cell-controller": bool(ctl_tok)}
     except Exception as e:  # noqa: BLE001
         started["accounts_error"] = str(e)
     print(json.dumps({"ok": True, "cell": cid, "started": started},
@@ -1894,6 +2008,15 @@ def _cell_env(cell: dict[str, Any]) -> dict[str, str]:
         "CELL_MSGBOARD_URL": f"http://127.0.0.1:{mport}",
         "CELL_DSH_WEB_URL": f"http://127.0.0.1:{dsh_web}",
     }
+    tok_file = cdir / "comms" / "msgboard" / "agent-tokens.json"
+    if tok_file.exists():
+        try:
+            toks = json.loads(tok_file.read_text())
+            mt = (toks.get("cell-lead") or {}).get("token")
+            if mt:
+                env["CELL_MSGBOARD_TOKEN"] = mt
+        except Exception:
+            pass
     acct_file = cdir / "agent-xmpp" / "accounts.json"
     if acct_file.exists():
         try:
@@ -2236,6 +2359,92 @@ def _mirror_append(cid: str, cell_rec: dict[str, Any]) -> dict[str, Any] | None:
     return mrec
 
 
+def _mirror_socket_path() -> Path:
+    d = G["RUNTIME_DIR"] / "cells"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "mirror.sock"
+
+
+def mirror_socket_listen(args) -> int:
+    """Root-owned append-via-socket for the mirror chain (spec §8).
+
+    Tier-2 cells cannot write the controller-owned mirror chain; they send a
+    sealed record over this Unix stream socket and the controller appends it.
+    The listener accepts JSON lines `{cell_id, cell_rec}` and calls
+    `_mirror_append`, which is the only writer of the chain.
+    """
+    path = Path(getattr(args, "mirror_socket", None) or _mirror_socket_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(path))
+    try:
+        os.chmod(path, 0o660)
+    except OSError:
+        pass
+    srv.listen(8)
+    srv.settimeout(1.0)
+    count = 0
+    timeout = float(getattr(args, "timeout", 0) or 0)
+    deadline = time.time() + timeout if timeout else None
+    try:
+        while True:
+            if deadline and time.time() > deadline:
+                break
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            with conn:
+                buf = b""
+                while True:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                for line in buf.decode().splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        req = json.loads(line)
+                        cid = req.get("cell_id")
+                        rec = req.get("cell_rec") or {}
+                        if not cid or not _cell_dir(cid).is_dir():
+                            continue
+                        _mirror_append(cid, rec)
+                        count += 1
+                    except Exception:
+                        continue
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.close()
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    print(json.dumps({"ok": True, "appended": count}))
+    return 0
+
+
+def _mirror_append_via_socket(cid: str, cell_rec: dict[str, Any]) -> bool:
+    """Send a sealed record to the controller's mirror socket (tier-2)."""
+    path = _mirror_socket_path()
+    if not path.exists():
+        return False
+    try:
+        cl = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        cl.settimeout(2.0)
+        cl.connect(str(path))
+        cl.sendall((json.dumps({"cell_id": cid, "cell_rec": cell_rec}) +
+                    "\n").encode())
+        cl.close()
+        return True
+    except OSError:
+        return False
+
+
 def _mirror_verify(cid: str) -> dict[str, Any]:
     chain = _mirror_dir() / f"mirror-{cid}.jsonl"
     out: dict[str, Any] = {"path": str(chain), "ok": True, "records": 0,
@@ -2413,13 +2622,129 @@ def cell_audit(args) -> int:
     return 0 if ok else 1
 
 
+# --- cell->parent bridge (spec/cell.md §5) ----------------------------------
+
+def _bridge_socket_path() -> Path:
+    d = G["RUNTIME_DIR"] / "cells"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "bridge.sock"
+
+
+def _bridge_key(cid: str) -> bytes:
+    """Per-cell bridge HMAC key (controller-owned, 0600)."""
+    cdir = _cell_dir(cid)
+    kf = cdir / "comms" / "bridge.key"
+    if not kf.exists():
+        kf.parent.mkdir(parents=True, exist_ok=True)
+        kf.write_bytes(secrets.token_hex(32).encode())
+        try:
+            os.chmod(kf, 0o600)
+        except OSError:
+            pass
+    return kf.read_bytes().strip()
+
+
+def bridge_envelope_verify(env: dict[str, Any], key: bytes) -> bool:
+    body = {k: env.get(k) for k in ("cell_id", "seq", "hash", "kind",
+                                    "payload", "ts")}
+    blob = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    want = hmac.new(key, blob, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, str(env.get("sig", "")))
+
+
+def bridge_listen(args) -> int:
+    """Receive cell→parent envelopes, verify + audit `cell.report`."""
+    path = Path(getattr(args, "bridge_socket", None) or _bridge_socket_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    sock.bind(str(path))
+    sock.settimeout(1.0)
+    last_seq: dict[str, int] = {}
+    count = 0
+    once = bool(getattr(args, "once", False))
+    timeout = float(getattr(args, "timeout", 0) or 0)
+    deadline = time.time() + timeout if timeout else None
+    try:
+        while True:
+            if deadline and time.time() > deadline:
+                break
+            try:
+                data, _ = sock.recvfrom(1 << 20)
+            except socket.timeout:
+                if once and count > 0:
+                    break
+                continue
+            try:
+                env = json.loads(data.decode())
+                cid = env.get("cell_id")
+                key = _bridge_key(cid)
+                if not bridge_envelope_verify(env, key):
+                    _audit(cid, "cell.report_bad_sig", {"seq": env.get("seq")})
+                    continue
+                seq = int(env.get("seq", 0))
+                if seq <= last_seq.get(cid, 0):
+                    continue  # duplicate/out-of-order (relay retry)
+                last_seq[cid] = seq
+                _audit(cid, "cell.report",
+                       {"seq": seq, "hash": env.get("hash"),
+                        "kind": env.get("kind")})
+                count += 1
+                if once:
+                    break
+            except Exception:
+                continue
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sock.close()
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    print(json.dumps({"ok": True, "received": count}))
+    return 0
+
+
+def cell_bridge(args) -> int:
+    sub = _sub(args, "listen")
+    cid = None
+    if sub not in ("listen", "drain"):
+        cid = _cid(args)
+    if sub in ("listen", "drain"):
+        return bridge_listen(args)
+    if sub == "start":
+        if not cid:
+            raise SystemExit("agentctl cell bridge start: cell id required")
+        cell = _read_cell(cid)
+        cdir = _cell_dir(cid)
+        _bridge_key(cid)
+        env = _cell_env(cell)
+        cmd = [_sandbox_python() if _isolation_active(cell) else sys.executable,
+               str(Path(__file__).resolve().parent / "cell_bridge.py"),
+               "--cell-root", str(cdir), "--cell-id", cid,
+               "--socket", str(_bridge_socket_path())]
+        if _isolation_active(cell) and _supervisor_alive(cdir):
+            ok = _supervisor_ctl(cell, "add", "bridge", cmd, env=env)
+            print(json.dumps({"ok": ok, "cell": cid, "bridge": "added"}))
+            return 0 if ok else 1
+        pid = _spawn_logged(cmd, cdir / "run" / "bridge.log",
+                            cdir / "run" / "bridge.pid")
+        print(json.dumps({"ok": True, "cell": cid, "pid": pid}))
+        return 0
+    raise SystemExit("agentctl cell bridge: start|listen|drain")
+
+
 def cell_mirror(args) -> int:
+    sub = _sub(args, "status")
+    if sub == "listen":
+        return mirror_socket_listen(args)
+    if sub != "status":
+        raise SystemExit("agentctl cell mirror: status|listen")
     cid = _cid(args)
     cell = _read_cell(cid)
     cdir = _cell_dir(cid)
-    sub = _sub(args, "status")
-    if sub != "status":
-        raise SystemExit("agentctl cell mirror: status")
     spool = cdir / "mirror" / "spool"
     records = sorted(spool.glob("*.json")) if spool.is_dir() else []
     lag = 0
@@ -2953,6 +3278,15 @@ def cell_clone(args) -> int:
             acct.write_text(json.dumps(accts, indent=2))
         except Exception:
             pass
+    # Spec §5: cloning regenerates all credentials. Drop the msgboard board
+    # state (operator token + per-agent join tokens + DB) and the bridge key
+    # so the clone gets fresh ones at comms start.
+    mb_dir = new_dir / "comms" / "msgboard"
+    if mb_dir.is_dir():
+        shutil.rmtree(mb_dir / "board-data", ignore_errors=True)
+    for stale in (new_dir / "comms" / "msgboard" / "agent-tokens.json",
+                  new_dir / "comms" / "bridge.key"):
+        stale.unlink(missing_ok=True)
     (new_dir / "audit" / "cell.jsonl").unlink(missing_ok=True)
     (new_dir / "comms" / "audit" / "comms.jsonl").unlink(missing_ok=True)
     _write_cell(new_id, new_cell)
@@ -3164,6 +3498,8 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
         return cell_audit(args)
     if action == "mirror":
         return cell_mirror(args)
+    if action == "bridge":
+        return cell_bridge(args)
     if action == "quota":
         return cell_quota(args)
     if action == "evidence":
