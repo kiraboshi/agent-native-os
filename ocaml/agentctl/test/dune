@@ -117,3 +117,8 @@
  (name test_service_commands)
  (modules test_service_commands)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_approval_store)
+ (modules test_approval_store)
+ (libraries agentctl_core yojson unix))
