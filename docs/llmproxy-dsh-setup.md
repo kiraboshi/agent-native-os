@@ -1,3 +1,14 @@
+---
+type: guide
+title: Adding the llmproxy gateway to a DSH profile
+description: Step-by-step: start the llmproxy systemd unit, store the proxy key, add provider routes to a DSH profile.
+tags: [llmproxy, dsh, gateway, profile, setup]
+depends_on:
+  - doc:llmproxy
+links:
+  doc: [doc:llmproxy]
+---
+
 # Adding the llmproxy gateway to a DSH profile
 
 The gateway runs as a user systemd unit on `127.0.0.1:18080`.

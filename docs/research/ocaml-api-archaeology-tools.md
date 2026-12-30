@@ -1,3 +1,12 @@
+---
+type: research
+title: "OCaml API archaeology: tools that stop agents digging through compiled artifacts"
+description: Survey of OCaml API inspection tools and a layered strategy for agents on this host.
+tags: [ocaml, api, archaeology, tools, agents]
+links:
+  env: [doc:research/nix-ocaml-env-guidance]
+---
+
 # OCaml API archaeology: tools that stop agents digging through compiled artifacts
 
 Research notes, 2026-12-30. Host: Debian 13, no system ocaml/opam. OCaml 5.4.1 env join

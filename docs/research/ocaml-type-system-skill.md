@@ -1,3 +1,13 @@
+---
+type: research
+title: "Research: an ocaml-typesystem agent skill for OCaml 5.x + Eio ecosystem"
+description: Design notes and evidence for a portable ocaml-typesystem skill.
+tags: [ocaml, typesystem, eio, skill, research]
+links:
+  env: [doc:research/nix-ocaml-env-guidance]
+  api: [doc:research/ocaml-api-archaeology-tools]
+---
+
 # Research: an `ocaml-typesystem` agent skill for OCaml 5.x + Eio ecosystem
 
 Goal: a portable skill (Claude Code / Codex / DeepSeek Harness all read `SKILL.md`

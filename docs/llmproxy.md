@@ -1,3 +1,13 @@
+---
+type: doc
+title: llmproxy — in-house LLM gateway
+description: In-house OCaml LLM API proxy: provider registry, pricing, proxy keys, quotas, ledger, dashboard.
+tags: [llmproxy, ocaml, gateway, quota, ledger]
+links:
+  guide: [doc:llmproxy-dsh-setup]
+  env: [doc:research/nix-ocaml-env-guidance]
+---
+
 # llmproxy — in-house LLM gateway
 
 `ocaml/llmproxy/` is a transparent LLM API proxy for agent-native-os,

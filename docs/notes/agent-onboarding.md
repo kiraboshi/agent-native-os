@@ -1,3 +1,12 @@
+---
+type: note
+title: Agent onboarding notes (broker sessions)
+description: Verified facts for a new DSH agent that needs a desktop session from the broker.
+tags: [agentos, broker, onboarding, dsh, sessions]
+links:
+  agentos: [doc:notes/agent-onboarding]
+---
+
 # Agent onboarding notes (broker sessions)
 
 Short, verified facts for a new DSH agent that needs a desktop session. The
