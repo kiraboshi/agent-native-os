@@ -1,0 +1,72 @@
+(** P2 real desktop session startup service. *)
+
+let find_binary name =
+  let path = Option.value ~default:"/usr/bin:/bin" (Sys.getenv_opt "PATH") in
+  String.split_on_char ':' path |> List.find_map (fun d -> let p = Filename.concat d name in if Sys.file_exists p && not (Sys.is_directory p) then Some p else None)
+
+let session_dir runtime sid = State_store.session_dir runtime sid
+let logs_dir runtime sid = Filename.concat (session_dir runtime sid) "logs"
+let home_dir runtime sid = Filename.concat (session_dir runtime sid) "home"
+let pidfile runtime sid name = Filename.concat (logs_dir runtime sid) (name ^ ".pid")
+
+let base_env runtime sid data =
+  let home = home_dir runtime sid in
+  let display = Printf.sprintf ":%d" (Json_util.int_default "display" data 98) in
+  [ ("HOME", home); ("XDG_CONFIG_HOME", Filename.concat home ".config"); ("XDG_CACHE_HOME", Filename.concat home ".cache"); ("XDG_DATA_HOME", Filename.concat home ".local/share"); ("XDG_STATE_HOME", Filename.concat home ".local/state"); ("XDG_RUNTIME_DIR", Filename.concat home ".runtime"); ("DISPLAY", display) ]
+
+let spawn ~runtime ~sid ~name ~argv ~env ~wait_port =
+  let log = Filename.concat (logs_dir runtime sid) (name ^ ".log") in
+  let pid = Host_executor.spawn_detached_env ~argv ~env ~log_path:log ~pidfile:(pidfile runtime sid name) in
+  let ok = match wait_port with None -> true | Some p -> Host_executor.wait_port ~port:p ~secs:20.0 () in
+  if not ok then failwith (Printf.sprintf "%s did not become ready" name)
+  else pid
+
+let update_pid runtime sid data name pid =
+  match data with
+  | `Assoc f ->
+      let pids = match List.assoc_opt "pids" f with Some (`Assoc x) -> x | _ -> [] in
+      let pids = (name, `Int pid) :: List.remove_assoc name pids in
+      let data = `Assoc (("pids", `Assoc pids) :: List.remove_assoc "pids" f) in
+      State_store.write_session runtime sid data;
+      data
+  | _ -> data
+
+let run ~root ~sid =
+  let runtime = Filename.concat root "runtime" in
+  match State_store.read_session runtime sid with
+  | Error e -> Json_util.error "no_such_session" e
+  | Ok (_, data) ->
+      (try
+         let display = Json_util.int_default "display" data 98 in
+         let http = Json_util.int_default "http_port" data 18765 in
+         let cdp = Json_util.int_default "cdp_port" data 9225 in
+         let env = base_env runtime sid data in
+         let sdir = session_dir runtime sid in
+         State_store.rec_mkdir (logs_dir runtime sid);
+         let xauth = Filename.concat sdir "Xauthority" in
+         let cookie = String.sub (Digest.to_hex (Digest.string (string_of_float (Unix.gettimeofday ())))) 0 16 in
+         let oc = open_out xauth in output_string oc cookie; close_out oc; Unix.chmod xauth 0o600;
+         let xauth_bin = Option.value ~default:"xauth" (find_binary "xauth") in
+         ignore (Cell_provision_service.run_command [| xauth_bin; "-f"; xauth; "add"; Printf.sprintf ":%d" display; "."; cookie |]);
+         let xvfb = Option.value ~default:"Xvfb" (find_binary "Xvfb") in
+         let dbus_bin = Option.value ~default:"dbus-daemon" (find_binary "dbus-daemon") in
+         let dbus_sock = Printf.sprintf "/tmp/agentctl-%s-dbus.sock" sid in
+         let data = update_pid runtime sid data "dbus" (spawn ~runtime ~sid ~name:"dbus" ~argv:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ] ~env ~wait_port:None) in
+         let xvfb_cmd = [ xvfb; Printf.sprintf ":%d" display; "-screen"; "0"; "1280x800x24"; "-auth"; xauth; "-nolisten"; "tcp"; "-noreset" ] in
+         let data = update_pid runtime sid data "xvfb" (spawn ~runtime ~sid ~name:"xvfb" ~argv:xvfb_cmd ~env ~wait_port:None) in
+         let http_bin = Option.value ~default:"python3" (find_binary "python3") in
+         let www = Option.value ~default:(Filename.concat sdir "www") (Sys.getenv_opt "AGENTCTL_WWW_DIR") in
+         State_store.rec_mkdir www;
+         let data = update_pid runtime sid data "http" (spawn ~runtime ~sid ~name:"http" ~argv:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ] ~env ~wait_port:(Some http)) in
+         let wm = Option.value ~default:"xfwm4" (find_binary "xfwm4") in
+         let data = update_pid runtime sid data "wm" (spawn ~runtime ~sid ~name:"wm" ~argv:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ] ~env ~wait_port:None) in
+         let chrome = Option.value ~default:"chromium" (find_binary "chromium") in
+         let profile = Filename.concat sdir "chrome-profile" in
+         State_store.rec_mkdir profile;
+         let chrome_cmd = [ chrome; "--no-sandbox"; "--disable-dev-shm-usage"; "--disable-gpu"; "--force-renderer-accessibility"; "--password-store=basic"; "--no-first-run"; "--no-default-browser-check"; "--user-data-dir=" ^ profile; Printf.sprintf "--remote-debugging-port=%d" cdp; "--remote-debugging-address=127.0.0.1"; Printf.sprintf "http://127.0.0.1:%d/index.html" http ] in
+         let data = update_pid runtime sid data "chrome" (spawn ~runtime ~sid ~name:"chrome" ~argv:chrome_cmd ~env ~wait_port:(Some cdp)) in
+         let data = match data with `Assoc f -> `Assoc (("status", `String "running") :: List.remove_assoc "status" f) | _ -> data in
+         State_store.write_session runtime sid data;
+         ignore (Audit_store.append_cell root sid ~action:"session_started" ~detail:(`Assoc [ ("session", `String sid) ]));
+         Json_util.with_ok true (`Assoc [ ("session", `String sid); ("status", `String "running"); ("pids", (match Json_util.member "pids" data with Some v -> v | None -> `Assoc [])) ])
+       with Failure e -> Json_util.error "session_start_failed" e)
