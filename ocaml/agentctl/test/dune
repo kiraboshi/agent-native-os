@@ -257,3 +257,8 @@
  (name test_doctor_checks_more)
  (modules test_doctor_checks_more)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_api_actions)
+ (modules test_cell_api_actions)
+ (libraries agentctl_core yojson unix))
