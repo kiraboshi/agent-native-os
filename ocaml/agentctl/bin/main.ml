@@ -351,6 +351,18 @@ let cell_reprovision root cid =
   | Error e -> fail "reprovision_error" e
 let cell_reprovision_t = Term.(const cell_reprovision $ root_arg_cell $ cell_id_arg)
 
+
+let cell_bridge root action socket timeout once =
+  match action with
+  | "status" -> print_json (Cell_bridge_service.status ~root); 0
+  | "listen" -> print_json (Cell_bridge_listener_service.run ~root ~socket ~timeout ~once); 0
+  | _ -> fail "bridge_error" ("unknown bridge action: " ^ action)
+let cell_bridge_action_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"ACTION")
+let cell_bridge_socket_arg = Arg.(value & opt (some string) None & info [ "bridge-socket" ] ~docv:"PATH")
+let cell_bridge_timeout_arg = Arg.(value & opt float 0.0 & info [ "timeout" ] ~docv:"SECONDS")
+let cell_bridge_once_arg = Arg.(value & flag & info [ "once" ] ~doc:"Receive one envelope")
+let cell_bridge_t = Term.(const cell_bridge $ root_arg_cell $ cell_bridge_action_arg $ cell_bridge_socket_arg $ cell_bridge_timeout_arg $ cell_bridge_once_arg)
+
 let cell_cmd =
   let doc = "Inspect agentctl cells using the pure OCaml state layer." in
   let info = Cmd.info "cell" ~version ~doc in
@@ -373,6 +385,7 @@ let cell_cmd =
       Cmd.v (Cmd.info "snapshot" ~doc:"Create a cell snapshot.") cell_snapshot_t;
       Cmd.v (Cmd.info "clone" ~doc:"Clone a stopped cell.") cell_clone_t;
       Cmd.v (Cmd.info "reprovision" ~doc:"Reprovision a cell profile.") cell_reprovision_t;
+      Cmd.v (Cmd.info "bridge" ~doc:"Run cell bridge actions.") cell_bridge_t;
       Cmd.v (Cmd.info "evidence" ~doc:"Collect cell evidence.") cell_evidence_t;
       Cmd.v (Cmd.info "provision" ~doc:"Run cell provisioning checks/actions.") cell_provision_t;
       Cmd.v (Cmd.info "doctor" ~doc:"Run cell runtime doctor checks.") cell_doctor_t;
