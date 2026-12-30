@@ -31,6 +31,8 @@ let test_errors () =
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":13,\"action\":\"list\",\"params\":[\"ab\"]}" in
   check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool true) | _ -> false) | _ -> false) "pair params";
   let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":14,\"action\":\"list\",\"params\":[\"ab\",\"cd\"]}" in
-  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool true) | _ -> false) | _ -> false) "pair params multiple"
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool true) | _ -> false) | _ -> false) "pair params multiple";
+  let line = Api_worker.handle_line ~root:"/tmp/no" "{\"id\":15,\"action\":\"list\",\"params\":[[\"a\",\"b\"]]}" in
+  check (match line with `Assoc f -> (match List.assoc_opt "out" f with Some (`Assoc o) -> List.assoc_opt "ok" o = Some (`Bool true) | _ -> false) | _ -> false) "nested pair params"
 
 let () = test_errors (); print_endline "ok - api worker"
