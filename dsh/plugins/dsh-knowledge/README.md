@@ -36,6 +36,10 @@ true **and** the memory token env var (`memory.tokenEnv`, default
 - `knowledge_search_all`, `knowledge_backlinks_ref` and `knowledge_discovery`
   also ask a per-call guard (`ctx.tools.guard((exec) => …)` sees the
   arguments) so a memory argument on those tools is denied before dispatch.
+- Discovery `refresh`/`reindex` are admin writes and are denied
+  (`KnowledgeAdminDenied`, `capability_required`) unless `memory.enabled` is
+  true and the memory token env holds an admin token; the read-only snapshot
+  is always allowed.
 - The tool body repeats the check (defence in depth) and reads the token at
   call time.
 
