@@ -452,3 +452,8 @@
  (name test_dsh_web_commands)
  (modules test_dsh_web_commands)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_dsh_prompt_args)
+ (modules test_dsh_prompt_args)
+ (libraries agentctl_core yojson unix str))
