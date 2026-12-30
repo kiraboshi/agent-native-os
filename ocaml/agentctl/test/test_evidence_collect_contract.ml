@@ -8,6 +8,18 @@ let test_evidence () =
   let r = Evidence_collect_contract.response ~cell_id:"c" ~report_id:"r" ~report:"/p" ~artifacts:2 in
   check (Json_util.int_default "artifacts" r 0 = 2) "response";
   check (Evidence_collect_contract.collect_subcommand = "collect") "sub";
-  check (Evidence_collect_contract.report_json_name = "report.json") "json"
+  check (Evidence_collect_contract.report_json_name = "report.json") "json";
+  let root = Filename.temp_file "agentctl-evidence-" "" in
+  Sys.remove root; Unix.mkdir root 0o700;
+  let cdir = Filename.concat root "cells/c-1" in
+  State_store.rec_mkdir (Filename.concat cdir "audit/dsh");
+  State_store.rec_mkdir (Filename.concat cdir "evidence/comms");
+  let write p = let oc = open_out p in output_string oc "x"; close_out oc in
+  write (Filename.concat cdir "audit/dsh/a.jsonl");
+  write (Filename.concat cdir "evidence/comms/s.json");
+  let rels = Evidence_collect_contract.artifact_rel_paths ~cell_dir:cdir in
+  check (List.mem "audit/dsh/a.jsonl" rels) "dsh";
+  check (List.mem "comms/s.json" rels) "comms";
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote root)))
 
 let () = test_evidence (); print_endline "ok - evidence collect contract"

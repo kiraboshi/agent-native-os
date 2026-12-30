@@ -8,6 +8,25 @@ let report_json_name = "report.json"
 let artifact_paths ~cell_dir = [ Filename.concat cell_dir "cell.json"; Filename.concat (Filename.concat cell_dir "audit") "cell.jsonl"; Filename.concat (Filename.concat (Filename.concat cell_dir "comms") "audit") "comms.jsonl" ]
 let dsh_audit_rel ~name = "audit/dsh/" ^ name
 let comms_evidence_rel ~name = "comms/" ^ name
+let sorted_glob_dir dir suffix =
+  if Sys.file_exists dir && Sys.is_directory dir then
+    Sys.readdir dir |> Array.to_list
+    |> List.filter (fun name -> Filename.check_suffix name suffix)
+    |> List.sort String.compare
+  else []
+
+let artifact_rel_paths ~cell_dir =
+  let existing rel =
+    let p = Filename.concat cell_dir rel in
+    if Sys.file_exists p && not (Sys.is_directory p) then [ rel ] else []
+  in
+  existing "cell.json"
+  @ existing "audit/cell.jsonl"
+  @ (sorted_glob_dir (Filename.concat (Filename.concat cell_dir "audit") "dsh") ".jsonl"
+     |> List.map (fun name -> dsh_audit_rel ~name))
+  @ existing "comms/audit/comms.jsonl"
+  @ (sorted_glob_dir (Filename.concat (Filename.concat cell_dir "evidence") "comms") ".json"
+     |> List.map (fun name -> comms_evidence_rel ~name))
 let artifact ~path ~sha256 ~bytes = `Assoc [ ("path", `String path); ("sha256", `String sha256); ("bytes", `Int bytes) ]
 let artifact_from_file ~path ~rel ~sha256 = artifact ~path:rel ~sha256 ~bytes:(if Sys.file_exists path then (Unix.stat path).Unix.st_size else 0)
 let report ~report_id ~cell_id ~ts ~tier ~isolation ~mirror_integrity ~isolation_caveat ~audit_heads ~artifacts = `Assoc [ ("report_id", `String report_id); ("cell", `String cell_id); ("ts", `String ts); ("tier", `String tier); ("isolation", match isolation with Some v -> v | None -> `Null); ("mirror_integrity", `String mirror_integrity); ("isolation_caveat", match isolation_caveat with Some v -> `String v | None -> `Null); ("audit_heads", audit_heads); ("artifacts", `List artifacts) ]
