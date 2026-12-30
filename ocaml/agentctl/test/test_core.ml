@@ -29,7 +29,8 @@ let test_spec () =
 
 let test_canonical_json () =
   let j = `Assoc [ ("b", `Int 2); ("a", `String "x"); ("nested", `Assoc [ ("z", `Bool true); ("y", `List [ `Int 1; `Null ]) ]) ] in
-  check (Json_util.canonical_json j = "{\"a\":\"x\",\"b\":2,\"nested\":{\"y\":[1,null],\"z\":true}}") "canonical"
+  check (Json_util.canonical_json j = "{\"a\":\"x\",\"b\":2,\"nested\":{\"y\":[1,null],\"z\":true}}") "canonical";
+  check (Audit.canonical_json j = Json_util.canonical_json j) "audit canonical"
 
 let test_audit () =
   let d = Filename.temp_file "agentctl-audit-" ".jsonl" in
