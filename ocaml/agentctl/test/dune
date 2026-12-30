@@ -897,3 +897,9 @@
  (name test_session_start_service)
  (modules test_session_start_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_cua_service)
+ (modules test_session_cua_service)
+ (libraries agentctl_core yojson unix str))

@@ -383,6 +383,7 @@ let session_list root = print_json (Session_store.list (session_runtime root)); 
 let session_create root display cdp http network =
   match Session_store.create ~runtime:(session_runtime root) ~display ~cdp_port:cdp ~http_port:http ~network_mode:network with
   | Ok j -> print_json j; 0 | Error e -> fail "session_error" e
+let session_cua root sid = print_json (Session_cua_service.run ~root ~sid); 0
 let session_start root sid = print_json (Session_start_service.run ~root ~sid); 0
 let session_status root sid = match Session_status.status_view ~runtime:(session_runtime root) ~sid with Ok j -> print_json j; 0 | Error e -> fail "no_such_session" e
 let session_stop root sid = match Session_status.stop ~runtime:(session_runtime root) ~sid with Ok j -> print_json j; 0 | Error e -> fail "no_such_session" e
@@ -394,6 +395,7 @@ let cdp_arg = Arg.(value & opt int 9225 & info [ "cdp-port" ] ~docv:"N")
 let http_arg = Arg.(value & opt int 18765 & info [ "http-port" ] ~docv:"N")
 let network_arg = Arg.(value & opt string "isolated" & info [ "network" ] ~docv:"MODE")
 let session_start_t = Term.(const session_start $ root_arg_cell $ session_id_arg)
+let session_cua_t = Term.(const session_cua $ root_arg_cell $ session_id_arg)
 let session_list_t = Term.(const session_list $ root_arg_cell)
 let session_create_t = Term.(const session_create $ root_arg_cell $ display_arg $ cdp_arg $ http_arg $ network_arg)
 let session_status_t = Term.(const session_status $ root_arg_cell $ session_id_arg)
@@ -403,7 +405,7 @@ let session_destroy_t = Term.(const session_destroy $ root_arg_cell $ session_id
 let session_cmd =
   let doc = "Manage desktop sessions using the pure OCaml state layer." in
   let info = Cmd.info "session" ~version ~doc in
-  Cmd.group info [ Cmd.v (Cmd.info "list" ~doc:"List sessions.") session_list_t; Cmd.v (Cmd.info "create" ~doc:"Create a session.") session_create_t; Cmd.v (Cmd.info "start" ~doc:"Start a session.") session_start_t; Cmd.v (Cmd.info "status" ~doc:"Show session status.") session_status_t; Cmd.v (Cmd.info "stop" ~doc:"Stop a session.") session_stop_t; Cmd.v (Cmd.info "destroy" ~doc:"Destroy a session.") session_destroy_t ]
+  Cmd.group info [ Cmd.v (Cmd.info "list" ~doc:"List sessions.") session_list_t; Cmd.v (Cmd.info "create" ~doc:"Create a session.") session_create_t; Cmd.v (Cmd.info "start" ~doc:"Start a session.") session_start_t; Cmd.v (Cmd.info "cua" ~doc:"Start the session CUA runtime.") session_cua_t; Cmd.v (Cmd.info "status" ~doc:"Show session status.") session_status_t; Cmd.v (Cmd.info "stop" ~doc:"Stop a session.") session_stop_t; Cmd.v (Cmd.info "destroy" ~doc:"Destroy a session.") session_destroy_t ]
 
 
 let approval_runtime root = Filename.concat root "runtime"
