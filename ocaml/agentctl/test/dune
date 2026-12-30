@@ -1186,3 +1186,9 @@
  (name test_cell_quota_service)
  (modules test_cell_quota_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_quota_setup_service)
+ (modules test_cell_quota_setup_service)
+ (libraries agentctl_core yojson unix str))
