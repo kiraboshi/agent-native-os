@@ -1204,3 +1204,9 @@
  (name test_cell_quota_gateway_service)
  (modules test_cell_quota_gateway_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_quota_egress_service)
+ (modules test_cell_quota_egress_service)
+ (libraries agentctl_core yojson unix str))
