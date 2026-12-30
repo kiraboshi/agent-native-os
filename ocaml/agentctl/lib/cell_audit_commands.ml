@@ -19,6 +19,16 @@ let quarantine_update ~(cell : Yojson.Safe.t) ~head_hash =
   let audit = ("verified", `Bool false) :: List.remove_assoc "verified" audit in
   `Assoc ((match cell with `Assoc f -> List.remove_assoc "audit" (List.remove_assoc "status" f) | _ -> []) @ [ ("status", `String "QUARANTINED"); ("audit", `Assoc audit) ])
 
+let head_update ~(cell : Yojson.Safe.t) ~head_hash =
+  match head_hash with
+  | None -> cell
+  | Some h ->
+      let audit = match Json_util.member "audit" cell with Some (`Assoc f) -> f | _ -> [] in
+      let audit = ("head_hash", `String h) :: List.remove_assoc "head_hash" audit in
+      (match cell with
+      | `Assoc f -> `Assoc (("audit", `Assoc audit) :: List.remove_assoc "audit" f)
+      | _ -> cell)
+
 let audit_broken_detail ~chains =
   `Assoc [ ("chains", `Assoc (List.filter_map (fun (k, c) -> if Json_util.bool_default "ok" c true then None else Some (k, match Json_util.member "reason" c with Some r -> r | None -> `Null)) chains)) ]
 
