@@ -3,7 +3,7 @@
 let genesis_hash = String.make 64 '0'
 
 let canonical_json (j : Yojson.Safe.t) : string =
-  Yojson.Safe.to_string j
+  Json_util.canonical_json j
 
 let content_hash (j : Yojson.Safe.t) : string =
   let fields =

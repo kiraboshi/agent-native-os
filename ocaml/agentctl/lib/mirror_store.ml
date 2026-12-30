@@ -5,7 +5,7 @@ let mirror_chain_path runtime cid = Filename.concat (mirror_dir runtime) ("mirro
 let mirror_socket_path runtime = Filename.concat (Filename.concat runtime "cells") "mirror.sock"
 let bridge_socket_path runtime = Filename.concat (Filename.concat runtime "cells") "bridge.sock"
 
-let payload_digest detail = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string detail)))
+let payload_digest detail = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json detail)))
 
 let sealed_spool_record ~cid ~cell_rec =
   let seq = Json_util.int_default "seq" cell_rec 0 in
@@ -45,7 +45,7 @@ let append_mirror_record ~runtime ~cid ~cell_rec =
         ("ts", `String "1970-01-01T00:00:00Z");
       ]
   in
-  let hash = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string rec_))) in
+  let hash = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json rec_))) in
   let rec_ = match rec_ with `Assoc f -> `Assoc (f @ [ ("mirror_hash", `String hash) ]) | _ -> rec_ in
   let oc = open_out_gen [ Open_creat; Open_append; Open_text ] 0o600 path in
   output_string oc (Yojson.Safe.to_string rec_ ^ "\n");
