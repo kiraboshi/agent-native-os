@@ -372,6 +372,23 @@ Closed in this cycle:
   shared-vhost quota module, exiting non-zero when a required dependency is
   missing (makes the operator-provisioned requirement checkable).
 
+Closed in this cycle (DSH integration, spec §6):
+
+- **Subagent `maxDepth`** — the cell profile (`dsh/cell-profile/
+  cordis.patch.yml`) now sets `maxDepth: 2` on both `tool-subagent` and
+  `tool-subagent-fork` rows, so fleet nesting (root → subagent → subagent)
+  is possible; validated with `dsh --dump-config` (renders `maxDepth: 2`).
+- **Headless one-shot exec** — `agentctl cell exec <id> -- <cmd...>` runs a
+  command inside the cell isolation boundary (spec §6 parent→cell control
+  path 3, diagnostics), prints `{ok, rc, stdout, stderr}`, and audits
+  `cell.exec`. It uses a fresh netns per invocation, so it cannot reach
+  services in the cell's supervisor netns.
+- **Cell quota proxy → OCaml llmproxy** — the per-cell quota proxy now
+  launches the OCaml `llmproxy` gateway (master removed `src/llmproxy.py`),
+  with the Cmdliner arg order (`--state` after the subcommand) and robust
+  JSON parsing; `cell doctor` checks the binary. Verified on the host: proxy
+  starts inside the cell netns and `/health` is ok.
+
 Still open (tracked here):
 
 - The in-daemon account quota covers in-band registration (`user-registering`)
