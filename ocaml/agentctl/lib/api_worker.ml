@@ -104,21 +104,11 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
       | "start" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'start' needs cell_id"
-          | Some cid -> (
-              match State_store.read_cell root cid with
-              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
-              | Ok cell ->
-                  if Json_util.string_default "status" cell "" = "QUARANTINED" then
-                    Cell_lifecycle_commands.quarantined
-                  else Json_util.with_ok true (Cell_lifecycle_commands.start_response ~cell_id:cid)))
+          | Some cid -> Json_util.with_ok true (Cell_lifecycle_service.start ~root ~cell_id:cid))
       | "stop" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'stop' needs cell_id"
-          | Some cid -> (
-              match State_store.read_cell root cid with
-              | Error e -> if String.starts_with ~prefix:"state file does not exist:" e then `Assoc [ ("ok", `Bool false) ] else Json_util.error "cell_error" e
-              | Ok _cell ->
-                  Json_util.with_ok true (Cell_lifecycle_commands.stop_response ~cell_id:cid)))
+          | Some cid -> Json_util.with_ok true (Cell_lifecycle_service.stop ~root ~cell_id:cid))
       | "bootstrap" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'bootstrap' needs cell_id"
