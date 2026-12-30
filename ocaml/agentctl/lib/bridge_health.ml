@@ -7,12 +7,11 @@ let envelope_body (env : Yojson.Safe.t) =
   | `Assoc f -> `Assoc (List.map (fun k -> (k, match List.assoc_opt k f with Some v -> v | None -> `Null)) body_fields)
   | _ -> `Assoc []
 
-let canonical_body env = Yojson.Safe.to_string (envelope_body env)
+let canonical_body env = Json_util.canonical_json (envelope_body env)
 
 let sign ~key env =
   let blob = canonical_body env in
-  let want = Digestif.SHA256.(to_hex (digest_string (key ^ blob))) in
-  want
+  Digestif.SHA256.(to_hex (hmac_string ~key blob))
 
 let verify ~key env =
   let sig_ = match Json_util.member "sig" env with Some (`String s) -> s | _ -> "" in
