@@ -394,11 +394,25 @@ module For (S : Store_sig.S) = struct
       S.list_docs_under store ~base_id ~generation:gen ~area:"turns" ~prefix:(Printf.sprintf "threads/%s/" w.header.H.thread_id)
     in
     let* () = delete_docs existing in
+    let extractor = Extractor.rake_v2_memory in
     let rec upsert = function
       | [] -> Ok ()
       | (d : Store_sig.turn_doc) :: rest -> (
           match S.upsert_turn store ~base_id ~generation:gen d with
-          | Ok () -> upsert rest
+          | Ok () -> (
+              (* Memory discovery (rake-v2-memory) reads phrase candidates of
+                 the turn text; extract them here so a memory base's
+                 discovery snapshot is not structurally empty. *)
+              let phrases =
+                Extractor.extract_page ~extractor ~glossary:[] ~path:d.path
+                  ~content_hash:d.content_hash ~content:d.content
+              in
+              match
+                S.replace_phrases store ~base_id ~generation:gen
+                  ~extractor_version:extractor.version ~path:d.path phrases
+              with
+              | Ok () -> upsert rest
+              | Error e -> Error e)
           | Error e -> Error e)
     in
     let* () = upsert w.turns in

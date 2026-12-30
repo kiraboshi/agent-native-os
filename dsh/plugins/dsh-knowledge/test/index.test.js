@@ -237,6 +237,8 @@ test('request mapping covers every tool', () => {
   assert.equal(buildRequest('knowledge_discovery', { kbName: 'kb', refresh: true }).path, '/kb/v1/bases/kb/discovery?refresh=true')
   assert.deepEqual(buildRequest('knowledge_entrypoints', { kbName: 'kb', limit: 5 }), { method: 'GET', path: '/kb/v1/bases/kb/entrypoints?limit=5', headers: {} })
   assert.equal(buildRequest('knowledge_entrypoints', { kbName: 'kb' }).path, '/kb/v1/bases/kb/entrypoints')
+  assert.equal(buildRequest('knowledge_graph', { kbName: 'kb', type: 'decision' }).path, '/kb/v1/bases/kb/graph?type=decision')
+  assert.deepEqual(buildRequest('knowledge_hypertext_ref', { ref: 'kb:a.md' }), { method: 'POST', path: '/kb/v1/refs/hypertext', body: { ref: 'kb:a.md' }, headers: {} })
   assert.equal(buildRequest(MEMORY_TOOL, { query: 'q' }).path, '/kb/v1/search?q=q&boundaryType=personal')
   assert.deepEqual(buildRequest('knowledge_list', {}, { projectId: 'proj' }).headers, { 'x-agentos-project': 'proj' })
 })

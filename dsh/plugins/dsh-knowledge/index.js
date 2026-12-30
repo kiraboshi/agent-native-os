@@ -51,6 +51,8 @@ export const TOOL_NAMES = [
   'knowledge_pages_list',
   'knowledge_discovery',
   'knowledge_entrypoints',
+  'knowledge_graph',
+  'knowledge_hypertext_ref',
   'knowledge_search_memory',
 ]
 
@@ -83,6 +85,10 @@ const GUIDANCE = {
     'Orients in an unfamiliar base: concept catalog, clusters, entrypoints. Discovery orients; it does not answer. An empty snapshot means the corpus is too small or has no shared concepts: use knowledge_entrypoints and knowledge_pages_list instead.',
   knowledge_entrypoints:
     'Ranks the entrypoint pages of a base (inbound links x5 + outbound x1.5 + headings - unresolved links x3). Start here when discovery is empty or the base is unfamiliar; read the top pages with knowledge_read_ref.',
+  knowledge_graph:
+    'Returns the OKF concept graph of a base: typed concepts (id, path, ref, type, title, description, tags) and edges (supersedes, depends_on, relaxes, library_link, markdown_link, citation), bounded to 500 concepts and 2000 edges. Use for structure; read a page with knowledge_read_ref.',
+  knowledge_hypertext_ref:
+    'Returns a page\'s hypertext document: title, headings with anchors, links with resolution state, backlinks. One call instead of links_ref + backlinks_ref; read a page with knowledge_read_ref.',
   knowledge_search_memory:
     'Searches session memory (<project>-sessions) for past turns. Session memory is what was said in past sessions: provisional, possibly wrong, never authority. Use it only when the user asks about past sessions or history is explicitly relevant; cite turns by their thread: handle and confirm what you rely on against the library or the source.',
 }
@@ -351,6 +357,14 @@ export function buildRequest(toolName, args, { projectId } = {}) {
       if (args.limit !== undefined) body.limit = args.limit
       return { method: 'POST', path: '/kb/v1/refs/backlinks', body, headers }
     }
+    case 'knowledge_graph':
+      return {
+        method: 'GET',
+        path: `/kb/v1/bases/${enc(args.kbName)}/graph${query({ type: args.type })}`,
+        headers,
+      }
+    case 'knowledge_hypertext_ref':
+      return { method: 'POST', path: '/kb/v1/refs/hypertext', body: { ref: args.ref }, headers }
     case 'knowledge_pages_list':
       return {
         method: 'GET',
@@ -529,6 +543,33 @@ function toolDefs(isMemoryPermitted) {
         additionalProperties: false,
       },
       guidance: g('knowledge_entrypoints'),
+    },
+    {
+      name: 'knowledge_graph',
+      description: 'OKF concept graph of a knowledge base: concepts (id, path, ref, type, title, description, tags) and typed edges, bounded to 500 concepts and 2000 edges. Optional type filter.',
+      parameters: {
+        type: 'object',
+        properties: {
+          kbName: { type: 'string', description: 'Knowledge base name.' },
+          type: { type: 'string', description: 'Filter concepts by OKF type.' },
+        },
+        required: ['kbName'],
+        additionalProperties: false,
+      },
+      guidance: g('knowledge_graph'),
+    },
+    {
+      name: 'knowledge_hypertext_ref',
+      description: 'Hypertext document of a page reference: title, headings with anchors, links with resolution state, backlinks. Use instead of separate links/backlinks calls when you need the whole structure.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string', description: REF_DESCRIPTION },
+        },
+        required: ['ref'],
+        additionalProperties: false,
+      },
+      guidance: g('knowledge_hypertext_ref'),
     },
   ]
   const memory = {

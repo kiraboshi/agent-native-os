@@ -5,8 +5,9 @@
 (`/kb/v1`), a short system-prompt paragraph, and the `knowledge` skill
 registered at runtime from `skills/knowledge/SKILL.md`. The eight tools the
 skill teaches are registered, plus `knowledge_entrypoints` (ranked entry
-pages, the fallback when discovery is empty on a small corpus) and
-`knowledge_search_memory`.
+pages, the fallback when discovery is empty on a small corpus),
+`knowledge_graph` (OKF concept graph), `knowledge_hypertext_ref` (headings,
+links and backlinks in one call) and `knowledge_search_memory`.
 
 ## Tools
 
@@ -21,6 +22,8 @@ pages, the fallback when discovery is empty on a small corpus) and
 | `knowledge_pages_list` | `GET /kb/v1/bases/{kb}/pages?path&limit&offset` |
 | `knowledge_discovery` | `GET /kb/v1/bases/{kb}/discovery?refresh&reindex` |
 | `knowledge_entrypoints` | `GET /kb/v1/bases/{kb}/entrypoints?limit` |
+| `knowledge_graph` | `GET /kb/v1/bases/{kb}/graph?type` |
+| `knowledge_hypertext_ref` | `POST /kb/v1/refs/hypertext` |
 
 Each tool returns the service's JSON result verbatim (content blocks: one
 text block with the JSON, truncated at `maxResultBytes` with an explicit
