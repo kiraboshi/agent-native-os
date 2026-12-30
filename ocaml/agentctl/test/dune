@@ -762,3 +762,8 @@
  (name test_cell_status_budget)
  (modules test_cell_status_budget)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_cell_status_live_pids)
+ (modules test_cell_status_live_pids)
+ (libraries agentctl_core yojson unix str))
