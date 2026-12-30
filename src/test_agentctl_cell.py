@@ -754,5 +754,41 @@ class StillOpenGapTests(CliLifecycleTests):
                          "fbt_0123456789abcdef." + "A" * 40)
 
 
+class FinalGapTests(CliLifecycleTests):
+    def test_shared_vhost_accounting(self):
+        cid = self._create()
+        cellp = self.root / "cells" / cid / "cell.json"
+        cell = json.loads(cellp.read_text())
+        cell.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        cellp.write_text(json.dumps(cell))
+        d = self.root / "runtime" / "xmpp-shared" / "data" / cid
+        d.mkdir(parents=True, exist_ok=True)
+        import sqlite3
+        con = sqlite3.connect(d / "accounts.db")
+        con.execute("create table users(name text)")
+        con.execute("insert into users values ('a')")
+        con.commit(); con.close()
+        (d / "mam.db").write_bytes(b"x" * 500)
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "status")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self._json(r)
+        self.assertEqual(out["accounting"][0]["accounts"], 1)
+        self.assertGreater(out["accounting"][0]["bytes"], 0)
+        c = self._json(run_cli(self.root, "cell", "show", cid))
+        self.assertEqual(c["xmpp"]["shared_accounting"]["accounts"], 1)
+
+    def test_shared_vhost_check_reports_prosody(self):
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "check")
+        out = self._json(r)
+        self.assertIn("missing", out)
+        self.assertIn("config", out)
+
+    def test_bridge_status_without_data(self):
+        r = run_cli(self.root, "cell", "bridge", "status")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self._json(r)
+        self.assertIn("cells", out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -894,6 +894,57 @@ def render_shared_prosody_cfg() -> Path:
     return cfg
 
 
+def _shared_vhost_accounting(cell: dict[str, Any]) -> dict[str, Any]:
+    """Per-VirtualHost resource accounting for the shared Prosody degrade.
+
+    The shared daemon keeps each cell's accounts/MAM in its own data dir; we
+    report account count and on-disk bytes per cell so the controller can
+    enforce budgets even in the shared-vhost mode (spec §4 degrade).
+    """
+    shared = _shared_xmpp_dir()
+    ddir = shared / "data" / cell["id"]
+    out: dict[str, Any] = {"cell": cell["id"], "data_dir": str(ddir),
+                           "accounts": 0, "bytes": 0}
+    if not ddir.is_dir():
+        return out
+    total = 0
+    for p in ddir.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            continue
+    out["bytes"] = total
+    for db in ddir.rglob("accounts*"):
+        if db.suffix == ".db" or db.name.endswith(".dat"):
+            try:
+                import sqlite3
+                con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+                try:
+                    n = con.execute(
+                        "SELECT count(*) FROM users").fetchone()[0]
+                    out["accounts"] = int(n)
+                except Exception:
+                    pass
+                finally:
+                    con.close()
+            except Exception:
+                pass
+            break
+    return out
+
+
+def _shared_vhost_record_accounting(cells: list[dict[str, Any]]) -> None:
+    """Persist per-cell shared-vhost accounting into cell.json."""
+    for c in cells:
+        rec = _shared_vhost_accounting(c)
+        try:
+            c.setdefault("xmpp", {})["shared_accounting"] = rec
+            _write_cell(c["id"], c)
+        except Exception:
+            pass
+
+
 def comms_shared_vhost(args) -> int:
     """`cell comms shared-vhost [status|render|start|stop]` — the host-level
     shared Prosody daemon used by cells in `xmpp.mode = shared-vhost`."""
@@ -902,9 +953,13 @@ def comms_shared_vhost(args) -> int:
     cells = _shared_vhost_cells()
     cfg = render_shared_prosody_cfg()
     if sub in ("status", "render"):
+        _shared_vhost_record_accounting(cells)
         print(json.dumps({"config": str(cfg),
                           "cells": [c["id"] for c in cells],
-                          "count": len(cells)}, indent=2))
+                          "count": len(cells),
+                          "accounting": [
+                              _shared_vhost_accounting(c) for c in cells]},
+                         indent=2))
         return 0
     if sub == "start":
         pidf = shared / "prosody.pid"
@@ -923,6 +978,27 @@ def comms_shared_vhost(args) -> int:
         pidf.write_text(f"{p.pid}\n")
         print(json.dumps({"ok": True, "pid": p.pid, "config": str(cfg)}))
         return 0
+    if sub == "check":
+        missing = []
+        prosody = None
+        try:
+            prosody = _prosody_bin()
+        except Exception:
+            prosody = None
+        if not prosody:
+            missing.append("prosody binary not found on PATH")
+        try:
+            (shared / "data").mkdir(parents=True, exist_ok=True)
+            test = shared / "data" / ".write-test"
+            test.write_text("ok")
+            test.unlink()
+        except OSError as e:
+            missing.append(f"shared data dir not writable: {e}")
+        print(json.dumps({"ok": not missing, "prosody": prosody,
+                          "config": str(cfg), "shared_dir": str(shared),
+                          "cells": [c["id"] for c in cells],
+                          "missing": missing}, indent=2))
+        return 0 if not missing else 1
     if sub == "stop":
         pidf = shared / "prosody.pid"
         if pidf.exists():
@@ -933,7 +1009,7 @@ def comms_shared_vhost(args) -> int:
             pidf.unlink(missing_ok=True)
         print(json.dumps({"ok": True, "stopped": True}))
         return 0
-    raise SystemExit("agentctl cell comms shared-vhost: status|render|start|stop")
+    raise SystemExit("agentctl cell comms shared-vhost: status|render|check|start|stop")
 
 
 def _render_prosody_cfg(cell: dict[str, Any], isolated: bool | None = None) -> Path:
@@ -2760,6 +2836,53 @@ def bridge_envelope_verify(env: dict[str, Any], key: bytes) -> bool:
     return hmac.compare_digest(want, str(env.get("sig", "")))
 
 
+def _bridge_health_path() -> Path:
+    d = G["RUNTIME_DIR"] / "cells"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "bridge-health.json"
+
+
+def _bridge_health_update(last_hb: dict[str, float],
+                          gap_timeout: float) -> None:
+    """Write the continuous heartbeat-age metric (parent-side health)."""
+    now = time.time()
+    out: dict[str, Any] = {"updated_at": now,
+                           "gap_timeout": gap_timeout, "cells": {}}
+    for cid, t in last_hb.items():
+        age = max(0.0, now - t)
+        out["cells"][cid] = {
+            "last_heartbeat": t, "age_seconds": round(age, 3),
+            "gap": bool(gap_timeout and age > gap_timeout),
+        }
+    try:
+        p = _bridge_health_path()
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(out, indent=2, sort_keys=True))
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def bridge_status(args) -> int:
+    """Show the parent-side bridge health (heartbeat ages / gaps)."""
+    p = _bridge_health_path()
+    if not p.exists():
+        print(json.dumps({"cells": {}, "note": "no bridge listener data"}))
+        return 0
+    try:
+        data = json.loads(p.read_text())
+    except Exception:
+        data = {"cells": {}}
+    now = time.time()
+    gt = float(data.get("gap_timeout") or 0)
+    for cid, rec in (data.get("cells") or {}).items():
+        age = max(0.0, now - float(rec.get("last_heartbeat") or 0))
+        rec["age_seconds"] = round(age, 3)
+        rec["gap"] = bool(gt and age > gt)
+    print(json.dumps(data, indent=2, sort_keys=True))
+    return 0
+
+
 def bridge_listen(args) -> int:
     """Receive cell→parent envelopes, verify + audit `cell.report`."""
     path = Path(getattr(args, "bridge_socket", None) or _bridge_socket_path())
@@ -2790,6 +2913,8 @@ def bridge_listen(args) -> int:
                         gap_flagged.add(cid)
                         _audit(cid, "cell.report_gap",
                                {"since": t, "gap_timeout": gap_timeout})
+            if last_hb and gap_timeout:
+                _bridge_health_update(last_hb, gap_timeout)
             try:
                 data, _ = sock.recvfrom(1 << 20)
             except socket.timeout:
@@ -2806,6 +2931,7 @@ def bridge_listen(args) -> int:
                 if env.get("kind") == "bridge.heartbeat":
                     last_hb[cid] = now
                     gap_flagged.discard(cid)
+                    _bridge_health_update(last_hb, gap_timeout)
                     continue
                 seq = int(env.get("seq", 0))
                 if seq <= last_seq.get(cid, 0):
@@ -2834,6 +2960,8 @@ def bridge_listen(args) -> int:
 def cell_bridge(args) -> int:
     sub = _sub(args, "listen")
     cid = None
+    if sub == "status":
+        return bridge_status(args)
     if sub not in ("listen", "drain"):
         cid = _cid(args)
     if sub in ("listen", "drain"):
@@ -2857,7 +2985,7 @@ def cell_bridge(args) -> int:
                             cdir / "run" / "bridge.pid")
         print(json.dumps({"ok": True, "cell": cid, "pid": pid}))
         return 0
-    raise SystemExit("agentctl cell bridge: start|listen|drain")
+    raise SystemExit("agentctl cell bridge: start|listen|drain|status")
 
 
 def cell_mirror(args) -> int:

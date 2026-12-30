@@ -91,11 +91,28 @@ def main(argv: list[str] | None = None) -> int:
         key = key_file.read_bytes().strip()
     spool_path = cdir / "comms" / "bridge-spool.jsonl"
     pending = _load_spool(spool_path)
+    state_path = cdir / "comms" / "bridge-state.json"
     sock_path = args.socket
     sent_seq = 0
     offset = 0
+    if state_path.exists():
+        try:
+            st = json.loads(state_path.read_text())
+            sent_seq = int(st.get("sent_seq", 0))
+            offset = int(st.get("offset", 0))
+        except Exception:
+            sent_seq, offset = 0, 0
     sock = None
     last_hb = 0.0
+
+    def _save_state() -> None:
+        try:
+            tmp = state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"sent_seq": sent_seq,
+                                       "offset": offset}))
+            os.replace(tmp, state_path)
+        except OSError:
+            pass
     while True:
         try:
             if sock is None:
@@ -111,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
                         remaining.append(env)
                 pending = remaining
                 _save_spool(spool_path, pending)
+                _save_state()
             # 2. read new chain records
             if chain.exists():
                 with open(chain, "r") as f:
@@ -134,11 +152,13 @@ def main(argv: list[str] | None = None) -> int:
                     offset = f.tell()
                 if pending:
                     _save_spool(spool_path, pending)
+                _save_state()
             # 3. heartbeat (gap detection)
             now = time.time()
             if now - last_hb >= max(1.0, args.interval):
                 _send(sock, sock_path, _heartbeat(args.cell_id, key))
                 last_hb = now
+                _save_state()
         except Exception:
             pass
         time.sleep(args.interval)
