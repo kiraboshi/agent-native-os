@@ -15,7 +15,7 @@ this section; **[U]** unverified. Paths are relative to the named repo
 
 | Question | Recommendation | Why |
 |---|---|---|
-| Project registry | `knowledge.project` table in Postgres is authoritative. It is written only by the service's `admin` CLI, which runs as the service's OS user. No config file and no discovery. | One transactional source of truth with the bases. §2.3 |
+| Project registry | `knowledge.project` table in Postgres is authoritative. It is written by the admin CLI or by any token holding `admin:register` over HTTP (owner ruling 2026-12-30: any admin may register). No config file and no discovery. | One transactional source of truth with the bases. §2.3 |
 | Project identity | A uuid `project.id` that never changes, plus a unique `slug` derived from the repo root's name. Handles and base names use the slug. | The Decodex project-id rule **[D]** (`decodex/docs/terminology.md`: Project id) and handle-grammar open question 1. §2.2 |
 | Base names | `<slug>` for the library, `<slug>-sessions` for memory. Both are reserved while the project exists, even if the library is absent. | FR-KG1/FR-KG12 **[D]**. Avoids the `-2` suffix drift in `knowledgeService.localBases` **[D]**. §2.5 |
 | Discovery | None. `project add` checks the root (Git checkout, `docs/`, default branch) and reports named problems. It does not refuse the add. | An operator names the project. §2.3 |
@@ -477,7 +477,8 @@ with the fields the new service adds **[I]**.
   "uri": "agentos://knowledge/decodex/pages/plans/project-library.md#design-principles",
   "contentRef": "agentos://knowledge/decodex/pages/plans/project-library.md~sha256:<h>#design-principles",
   "class": "knowledge",
-  "authority": "plan",
+  "kind": "plan",
+  "authority": "local",
   "project": "decodex",
   "base": "decodex",
   "path": "plans/project-library.md",
@@ -499,9 +500,12 @@ with the fields the new service adds **[I]**.
 ```
 
 - `resolvedFrom`: `active-generation` | `ledger` | `git-object`.
-- `authority` for a knowledge base is the library class: `normative`,
-  `decision`, `plan`, `evaluation`, `guide` or `method` **[D]**. For memory it
-  is always `memory`.
+- `authority` is `local` (remote when remotes return). Authority *state* —
+  which document governs, whether a decision is accepted or superseded as
+  binding — belongs to an independent rulings engine, out of scope here
+  (owner ruling 2026-12-30). `kind` names the document kind (`normative`,
+  `decision`, `plan`, `evaluation`, `guide`, `method`; for memory `memory`),
+  which the rulings engine may later consult.
 - Failure shape:
 
 ```json
@@ -589,8 +593,12 @@ type parsed_ref =
              content : content_address option }
 
 (* --- resolution --- *)
-type resolution_authority = Normative | Decision | Plan | Evaluation | Guide
-                          | Method | Memory | Record_owner of string
+type doc_kind = Normative | Decision | Plan | Evaluation | Guide | Method
+              | Memory | Record_owner of string
+
+(* Authority state is owned by the separate rulings engine (owner ruling
+   2026-12-30); this service reports only where content is served from. *)
+type authority = Local | Remote of string
 
 type failure_reason =
   | Unknown_kind | Unknown_project | Ambiguous_project | Ambiguous_prefix
@@ -602,7 +610,7 @@ type failure_reason =
 type resolution =
   | Resolved of { handle : string; uri : string; content_ref : string;
                   class_ : [ `Knowledge | `Memory | `Record ];
-                  authority : resolution_authority; project : slug option;
+                  kind : doc_kind; authority : authority; project : slug option;
                   base : base_name option; path : string; anchor : anchor option;
                   revision : commit option; generation : int option;
                   content : content_address; observed_at : string;

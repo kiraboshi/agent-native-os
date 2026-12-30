@@ -169,6 +169,21 @@ answer in brackets; the spec assumes it until ruled otherwise.
     host spike uses? [evaluate both on the query set; pin the winner and
     record it in health.]
 
+## 8.3.1 Owner rulings (2026-12-30)
+
+All open questions were ruled by the owner on 2026-12-30. These override any
+earlier recommendation that differs.
+
+| # | Ruling | Effect on the spec |
+|---|---|---|
+| 1 | **One human-owned memory base per project** (`<slug>-sessions`), with per-agent grants. An **independent rulings engine for authority state** is out of scope for this spec: the knowledge service stores content and class (library vs memory) but does not decide what is authoritative. A seam is reserved for it (a `authority` field is not populated by this service). | §4 memory ownership as ruled; §8.3 Q1 closed. |
+| 2 | **Permanent retention.** No age-based eviction; memory is a durable archive. The 400-turns-per-thread bound stays (it is a per-thread cap, not eviction by age). | D8 final: `keep` is the only default. |
+| 3 | **Harnesses in v1: dsh, codex, pi, omp.** claude, zcode, opencode and agy are out of v1 (adapters can be added later behind the same `HARNESS` interface). | Phase 3 adapter order: dsh, codex, pi, omp only. |
+| 4 | **Any admin may register a project.** | §4 registration via `admin:register` token or the admin CLI; no root-only restriction. |
+| 5 | **Keep the 17 `knowledge_*` tool names and the `decodex://` input alias; emit `agentos://`.** | §5, §6 as written. |
+| 6 | **One database for now, easy to change.** A single Postgres cluster/database serves the host; all database access goes through one config point (`AGENTKB_DATABASE_URL` + schema) and the schema is a named schema inside the database, so a per-cell or per-host cluster is a configuration change. | D3/D4, R6: one cluster now; no code may assume a single cluster beyond the config. |
+| 7 | **No TypeScript parity testing.** The service is tested against its own inferred invariants (the K-invariants of §1.2 as executable property/contract tests); it is not compared against Decodex's TypeScript outputs. | §2.6 tests; first boot may rebuild generations on `service_version` change. |
+
 ## 8.4 Definition of done (v1)
 
 - Phases 0–4 exit criteria met on this host, with the evidence recorded in

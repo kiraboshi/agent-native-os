@@ -141,6 +141,7 @@ re-parses to no turns loses the turns it held (`knowledgeMemorySync.ts:185-186`)
 
 ### 3.1.2 Per-harness adapters
 
+v1 harnesses (owner ruling 2026-12-30): **dsh, codex, pi, omp**. The other rows are kept for later adapters.
 Every store below was verified on this host except where marked. "Turn rule"
 is what opens a turn and what is its response; "skipped" lists records the
 reducer never reads. Origin is from harness metadata when it exists, else the
@@ -151,11 +152,11 @@ origin index (§3.6).
 | **codex** | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl` (default `~/.codex`; 12 files, 329 MB on this host) | JSONL; lines `{timestamp, type, payload}`; `session_meta` (id, session_id, cwd, model_provider, source, thread_source, runtime_workspace_roots, base_instructions), `turn_context` (model), `event_msg` `task_started`/`task_complete` (turn_id, last_agent_message), `response_item` `message` role user/assistant/developer; also `world_state`, `token_usage_record`, `custom_tool_call(_output)`, `reasoning` | `task_started` opens, `task_complete` closes and its `last_agent_message` is the final report; without task events each user message opens. Request = `input_text`, response = `output_text` | developer messages, reasoning, tool calls/outputs, token counts. Synthetic user prefixes (`# AGENTS.md instructions for `, `<environment_context>`, `<permissions instructions>`, `<user_instructions>`, `<turn_aborted>`) | `thread_source = guardian_review` → excluded (no turns); `source.subagent` (nested `thread_spawn.parent_thread_id`, `agent_path`) → Subagent; child file `<parent>_<child>.jsonl`; `source = agent_created_thread` (automations) → likely automated, unverified; else origin index / cwd | verified layout; Decodex parser verified |
 | **pi** | `~/.pi/agent/sessions/<cwd-slug>/<ts>_<uuid>.jsonl` (one level of cwd-slug dirs — Decodex's flat listing misses them, unverified in Decodex) | JSONL; header `{type:session, version, id, cwd, timestamp}`; `model_change` (modelId, provider), `thinking_level_change`, `message` with `message.role` user/assistant/toolResult/system, content blocks `text`/`toolCall`/`thinking`; assistant message carries `model`, `provider` | each user message opens; assistant `text` blocks form the response; `model_change` sets the model for following turns | toolCall, toolResult, thinking, system | none in header; origin index / cwd; `developer` role messages skipped | verified layout (3 files) |
 | **omp** | `~/.omp/agent/sessions/<cwd-slug>/<ts>_<uuid>.jsonl` plus a sibling `<ts>_<uuid>/` dir with `local/N.log` (not sessions) | pi's format, plus `title`/`title_change` **before** the `session` header; `custom` (customType: `session_activation`, `date-cwd-reminder`, `committed-head`, `tool_execution_start`, …), `custom_message` (`customType`, `display`, `attribution`), `model_usage`, `service_tier_change`; assistant `message.model`/`provider` per message | same as pi; title from `title`/`title_change`/`session_info` | everything but `message`; `custom_message` and `developer` messages (Decodex skips `developer`, `custom_message` is unverified in Decodex) | none; origin index / cwd | verified layout |
-| **claude** | `$CLAUDE_CONFIG_DIR/projects/<dir>/<uuid>.jsonl` (default `~/.claude`; absent on this host; `<uuid>/subagents/` sidechains excluded) | JSONL; `user`/`assistant` entries with `message.content` blocks, `cwd`, `timestamp`, `message.model` (`<synthetic>` ignored), `isSidechain`, `isMeta`, `isCompactSummary`, `isApiErrorMessage`; `custom-title`, `ai-title` | each typed user prompt opens; assistant `text` blocks join. Synthetic prefixes: `<task-notification>`, `<system-reminder>`, `<command-name>`, `<command-message>`, `<local-command-*…`, `<bash-input>`, `[Request interrupted`, `Caveat: `; `<system-reminder>…</system-reminder>` stripped from prompts | sidechain, meta, compact summary, tool_result-only entries, api error messages | none in transcript; Decodex classes external sessions by cwd alone | Decodex parser verified; store absent here (unverified live) |
-| **zcode** | Decodex: `~/.decodex/zcode/home/.zcode/cli/db/db.sqlite` (engine home redirected, FR-ZC1). OS: `$ZCODE_HOME` or `~/.zcode/cli/db/db.sqlite` **[inference]**; absent on this host | sqlite: `session` (id, title, directory, path, time_created, time_updated), `message` (id, session_id, data JSON: role, synthetic, semantics.origin, parentID, modelId, providerId, time), `part` (message_id, data JSON: type `text`|`reasoning`|`tool`|`timeline`|`step`) | user message (`synthetic = true` and `semantics.origin = agent_runtime` are skipped) opens; assistant messages whose `parentID` names it join, text parts concatenated in part order; unlinked assistant goes to the latest turn | reasoning, tool, timeline, step parts | none; origin index / cwd | Decodex parser verified; store absent here (unverified live) |
+| **claude** (not in v1) | `$CLAUDE_CONFIG_DIR/projects/<dir>/<uuid>.jsonl` (default `~/.claude`; absent on this host; `<uuid>/subagents/` sidechains excluded) | JSONL; `user`/`assistant` entries with `message.content` blocks, `cwd`, `timestamp`, `message.model` (`<synthetic>` ignored), `isSidechain`, `isMeta`, `isCompactSummary`, `isApiErrorMessage`; `custom-title`, `ai-title` | each typed user prompt opens; assistant `text` blocks join. Synthetic prefixes: `<task-notification>`, `<system-reminder>`, `<command-name>`, `<command-message>`, `<local-command-*…`, `<bash-input>`, `[Request interrupted`, `Caveat: `; `<system-reminder>…</system-reminder>` stripped from prompts | sidechain, meta, compact summary, tool_result-only entries, api error messages | none in transcript; Decodex classes external sessions by cwd alone | Decodex parser verified; store absent here (unverified live) |
+| **zcode** (not in v1) | Decodex: `~/.decodex/zcode/home/.zcode/cli/db/db.sqlite` (engine home redirected, FR-ZC1). OS: `$ZCODE_HOME` or `~/.zcode/cli/db/db.sqlite` **[inference]**; absent on this host | sqlite: `session` (id, title, directory, path, time_created, time_updated), `message` (id, session_id, data JSON: role, synthetic, semantics.origin, parentID, modelId, providerId, time), `part` (message_id, data JSON: type `text`|`reasoning`|`tool`|`timeline`|`step`) | user message (`synthetic = true` and `semantics.origin = agent_runtime` are skipped) opens; assistant messages whose `parentID` names it join, text parts concatenated in part order; unlinked assistant goes to the latest turn | reasoning, tool, timeline, step parts | none; origin index / cwd | Decodex parser verified; store absent here (unverified live) |
 | **dsh** | `$DSH_HOME/sessions/<cwd-slug>/<session-id>/session.v4.jsonl.zstd` (default `~/.dsh`; 410 logs on this host; a `session.lock` sibling; slug dir `_no-cwd` when no cwd) | **zstd**: one file of many small zstd **frames** (59 frames / 129 lines in a sample), each a JSONL row. Header line `{type:session, version:4, id, createdAt, cwd, parentSession?, isSeeded, origin?: subagent\|side\|rewind, delegationDepth?, agentPreset?}`; event lines `{type, seq, time (ms), data, surfaceOp?}`: `turn/start`/`turn/end` (`{turn, reason}`), `user/message` (`{content[], source:{kind, form?}, role, id}`), `assistant/message` (`{turn, step, message:{role, content[], source:{kind:model, provider, model, replayState}}, usage, stream[]}`), `system/message` (`source.kind = system-prompt`), `request/header` (`header.config.{provider, model}`), `tool/call`, `tool/result`, `step/*`, `job/*`, `session/title`, `model/selection`, `compaction` replacement `user/message` (`source.kind = compact-checkpoint`) | **native**: turn = `turn/start`…`turn/end`; request = `user/message` with `source.kind = user` text blocks; response = `assistant/message` `text` blocks (skip `reasoning`, `tool-call`); model/provider from `assistant/message.message.source` (or `model/selection`); title from the last `session/title` | `runtime-context`, `skill-catalog`, `agent-instructions`, `time-context`, `agent-message` (`form: relay`, parent→child), `subagent-settled`, `developer/message`, `system/message` | `origin = subagent`/`side` or `delegationDepth > 0` → Subagent; first human source `agent-message` → automated [inference]; `session.lock` alone does not mean a writer is alive | **native layout verified** (Decodex reads only its own mirror, `knowledgeMemorySource.ts:36-44`); format version-gated (`version: 4`) |
-| **agy** (Gemini Antigravity) | `~/.gemini/antigravity/conversations/<uuid>.db` (20 files, 0.5–2.3 MB, mode 0600) plus `conversation_summaries.db` | sqlite (moved to a temp dir to open read-only: the host's sqlite could not open the original path, cause unknown). Tables: `trajectory_meta` (trajectory_id, cascade_id, trajectory_type, source), `steps` (idx, step_type, status, metadata, step_payload **blob**, step_format), `gen_metadata`, `executor_metadata`, `trajectory_metadata_blob` | **unverified**: payloads are protobuf blobs; no turn boundary is known without reverse-engineering the payload | unknown | unknown | **not covered by Decodex**; needs a payload decoder (§3.8 Q1) |
-| **opencode** | `$XDG_DATA_HOME/opencode/opencode.db` (default `~/.local/share/opencode`; 250 KB, WAL mode; 0 sessions on this host) | sqlite: `project` (worktree), `session` (id, project_id, parent_id, directory, path, title, model, time_created, time_updated, time_archived), `message` (id, session_id, time, data JSON), `part` (message_id, data JSON), `session_input`, `session_message`, `event` | **unverified**, likely zcode-like (JSON `data.role`, `parentID`): message with role user opens, assistant linked by `parentID` joins | unknown | `session.parent_id` → child session; else origin index / cwd | **not covered by Decodex**; schema verified, shape unverified (§3.8 Q2) |
+| **agy** (Gemini Antigravity) — **not in v1** | `~/.gemini/antigravity/conversations/<uuid>.db` (20 files, 0.5–2.3 MB, mode 0600) plus `conversation_summaries.db` | sqlite (moved to a temp dir to open read-only: the host's sqlite could not open the original path, cause unknown). Tables: `trajectory_meta` (trajectory_id, cascade_id, trajectory_type, source), `steps` (idx, step_type, status, metadata, step_payload **blob**, step_format), `gen_metadata`, `executor_metadata`, `trajectory_metadata_blob` | **unverified**: payloads are protobuf blobs; no turn boundary is known without reverse-engineering the payload | unknown | unknown | **not covered by Decodex**; needs a payload decoder (§3.8 Q1) |
+| **opencode** (not in v1) | `$XDG_DATA_HOME/opencode/opencode.db` (default `~/.local/share/opencode`; 250 KB, WAL mode; 0 sessions on this host) | sqlite: `project` (worktree), `session` (id, project_id, parent_id, directory, path, title, model, time_created, time_updated, time_archived), `message` (id, session_id, time, data JSON), `part` (message_id, data JSON), `session_input`, `session_message`, `event` | **unverified**, likely zcode-like (JSON `data.role`, `parentID`): message with role user opens, assistant linked by `parentID` joins | unknown | `session.parent_id` → child session; else origin index / cwd | **not covered by Decodex**; schema verified, shape unverified (§3.8 Q2) |
 
 Notes:
 
@@ -420,13 +421,13 @@ or memory sync defers when free bytes on the database volume are below
 bytes `× 3` (index overhead). The deferral is named
 (`disk-headroom: … needs N GiB free …`).
 
-**Retention** (K36): turns older than the retention window (default 90 days;
-in this repo's `HEAD` a finite window, `origin/main` defaults to `keep` —
-the foundation's D8 decides) are evicted in batches of 5,000; phrase
-candidates older than the discovery window (default 30 days) are dropped;
-each thread keeps at most **400** turns; there is no total cap, the disk
-guard is the only size bound (`knowledge-memory-and-reindexing.md §6`).
-Windows are whole days 1–365, fractional truncated, missing → default.
+**Retention (ruled 2026-12-30: permanent).** Memory is a durable archive:
+no age-based eviction and no `retention_days` window (the
+`knowledge_source_root.retention_days` column stays unused/NULL). Every
+harness transcript candidate is listed regardless of age (`since = 0`).
+Phrase candidates older than the discovery window (default 30 days) are
+still dropped from discovery; each thread keeps at most **400** turns; the
+disk guard is the only size bound (`knowledge-memory-and-reindexing.md §6`).
 
 **Redaction** (`knowledgeRedaction.ts:20-56`; K34): twelve pattern families
 — private key blocks, Anthropic/OpenAI/OpenRouter keys, GitHub tokens, Slack
@@ -560,7 +561,7 @@ service reads only the controller user's (it is that user's personal memory).
 ```
 plan = projects (registered) ∪ memory bases;  env = roots (§3.5)
 for each harness with an existing root:
-  list candidates modified ≥ retention_cutoff, ≤ 1,500 changed per pass
+  list candidates modified ≥ since (0: permanent retention), ≤ 1,500 changed per pass
 for each candidate (yield between files):
   stat → change key; skip if (engine, format_version, mtime, size) unchanged
   header → thread_id, cwd, parent, excluded, origin hint
@@ -572,8 +573,8 @@ for each candidate (yield between files):
     insert search docs, source files, phrase candidates, links, ledger
     record file state (indexed | empty | invalid | failed)
 per touched base (and every base with evictions):
-  evict turns older than retention (batches of 5,000)
-  drop candidates older than discovery window
+  (no age eviction: permanent retention)
+  drop discovery candidates older than the discovery window
   resolve memory links against libraries' active generations
   rebuild discovery snapshot (rake-v2-memory over the window)
   ensure the BM25 index
@@ -613,7 +614,6 @@ checkpoint progress after each flush (lease heartbeat)
 8. **Origin table ownership.** The automated-origin table is new schema;
    it needs an owner in §4 (registration) or §7 (DSH) — the ingestion
    section only reads it.
-9. **Retention default.** Foundation D8: finite window (`HEAD`) or `keep`
-   (`origin/main`). This section is agnostic.
+9. **Retention default.** Ruled 2026-12-30: permanent (`keep`). Closed.
 10. **Multi-worker indexer.** One job at a time (Decodex) or N indexer
     workers in one process? The lease table supports both.

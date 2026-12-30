@@ -134,7 +134,7 @@ fields; the standalone service should make them explicit and uniform:
 | Field | Meaning | Source in Decodex |
 |---|---|---|
 | `class` | `"knowledge"` or `"memory"` (memory bases, turn hits, turn reads, memory backlinks) | FR-KG7; `knowledgeMemoryNames.ts:41-49`; manifest `class` |
-| `authority` | `"local"` for every base served here (kept for compatibility) | `knowledgeContract.ts:55-57`; `knowledgeStore.ts:405` |
+| `authority` | `"local"` for every base served here (kept for compatibility). Authority *state* (which document governs) is owned by a separate rulings engine, out of scope for this spec; this field is never populated from it (owner ruling 2026-12-30). | `knowledgeContract.ts:55-57`; `knowledgeStore.ts:405` |
 | `ref` | canonical reference of the hit/page/turn | `knowledgeDocRef`; memory URI |
 | `contentRef` | `ref` pinned with `~sha256:<hex>` to the cited unit (section if anchored, else page; turn for memory) | FR-KG16; `knowledgeContentAddress.ts:35-41` |
 | `base` | knowledge base name | `kbName` |
