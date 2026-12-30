@@ -35,7 +35,12 @@ let show ~root ~cell_id ~cell =
 
 let reset ~root ~cell_id = Quota_proxy_service.reset ~root ~cell_id
 
+let gateway_url () = Sys.getenv_opt "AGENTCTL_LLMPROXY_GATEWAY" |> Option.value ~default:""
+
 let proxy ~root ~cell_id ~cell =
+  let gw = gateway_url () in
+  if gw <> "" then `Assoc [ ("started", `Bool false); ("skipped", `String "shared-gateway"); ("gateway", `String gw) ]
+  else
   let j = Quota_proxy_service.start ~root ~cell_id ~cell in
   let proxy = match j with `Assoc f -> `Assoc (List.remove_assoc "ok" (List.remove_assoc "cell" f)) | _ -> `Assoc [] in
   `Assoc [ ("ok", `Bool true); ("cell", `String cell_id); ("setup", `Assoc [ ("port", `Int (Quota_proxy_service.quota_port ~cell)) ]); ("proxy", proxy) ]
