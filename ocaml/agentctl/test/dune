@@ -407,3 +407,8 @@
  (name test_probe_contract)
  (modules test_probe_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_session_paths)
+ (modules test_session_paths)
+ (libraries agentctl_core yojson unix))
