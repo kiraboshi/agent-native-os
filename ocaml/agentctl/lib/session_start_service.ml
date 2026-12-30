@@ -60,22 +60,27 @@ let run ~root ~sid =
          let xvfb = Option.value ~default:"Xvfb" (find_binary "Xvfb") in
          let dbus_bin = Option.value ~default:"dbus-daemon" (find_binary "dbus-daemon") in
          let dbus_sock = Printf.sprintf "/tmp/agentctl-%s-dbus.sock" sid in
-         let data = match Session_netns_service.start ~runtime ~sid data with Some npid -> update_pid runtime sid data "netns" npid | None -> data in
-         let data = update_pid runtime sid data "dbus" (spawn ~runtime ~sid ~name:"dbus" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ]) ~env ~wait_port:None) in
+         let pid_alive_name data name =
+           match Json_util.member "pids" data with
+           | Some (`Assoc xs) -> (match List.assoc_opt name xs with Some (`Int pid) -> Host_executor.pid_alive pid | _ -> false)
+           | _ -> false
+         in
+         let data = if pid_alive_name data "netns" then data else match Session_netns_service.start ~runtime ~sid data with Some npid -> update_pid runtime sid data "netns" npid | None -> data in
+         let data = if pid_alive_name data "dbus" then data else update_pid runtime sid data "dbus" (spawn ~runtime ~sid ~name:"dbus" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ]) ~env ~wait_port:None) in
          ignore (Session_egress_service.apply ~data);
          let xvfb_cmd = [ xvfb; Printf.sprintf ":%d" display; "-screen"; "0"; "1280x800x24"; "-auth"; xauth; "-nolisten"; "tcp"; "-noreset" ] in
-         let data = update_pid runtime sid data "xvfb" (spawn ~runtime ~sid ~name:"xvfb" ~argv:(Session_isolation_service.wrap ~data ~cmd:xvfb_cmd) ~env ~wait_port:None) in
+         let data = if pid_alive_name data "xvfb" && Sys.file_exists (Printf.sprintf "/tmp/.X11-unix/X%d" display) then data else update_pid runtime sid data "xvfb" (spawn ~runtime ~sid ~name:"xvfb" ~argv:(Session_isolation_service.wrap ~data ~cmd:xvfb_cmd) ~env ~wait_port:None) in
          let http_bin = Option.value ~default:"python3" (find_binary "python3") in
          let www = Option.value ~default:(Filename.concat sdir "www") (Sys.getenv_opt "AGENTCTL_WWW_DIR") in
          State_store.rec_mkdir www;
-         let data = update_pid runtime sid data "http" (spawn ~runtime ~sid ~name:"http" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ]) ~env ~wait_port:(Some http)) in
+         let data = if pid_alive_name data "http" then data else update_pid runtime sid data "http" (spawn ~runtime ~sid ~name:"http" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ]) ~env ~wait_port:(Some http)) in
          let wm = Option.value ~default:"xfwm4" (find_binary "xfwm4") in
-         let data = update_pid runtime sid data "wm" (spawn ~runtime ~sid ~name:"wm" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ]) ~env ~wait_port:None) in
+         let data = if pid_alive_name data "wm" then data else update_pid runtime sid data "wm" (spawn ~runtime ~sid ~name:"wm" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ]) ~env ~wait_port:None) in
          let chrome = Option.value ~default:"chromium" (find_binary "chromium") in
          let profile = Filename.concat sdir "chrome-profile" in
          State_store.rec_mkdir profile;
          let chrome_cmd = [ chrome; "--no-sandbox"; "--disable-dev-shm-usage"; "--disable-gpu"; "--force-renderer-accessibility"; "--password-store=basic"; "--no-first-run"; "--no-default-browser-check"; "--user-data-dir=" ^ profile; Printf.sprintf "--remote-debugging-port=%d" cdp; "--remote-debugging-address=127.0.0.1"; Printf.sprintf "http://127.0.0.1:%d/index.html" http ] in
-         let data = update_pid runtime sid data "chrome" (spawn ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp)) in
+         let data = if pid_alive_name data "chrome" then data else update_pid runtime sid data "chrome" (spawn ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp)) in
          let cua = Session_cua_service.run ~root ~sid in
          if not (Json_util.bool_default "ok" cua false) && Json_util.bool_default "fail_closed" data false then failwith (Json_util.string_default "error" cua "CUA startup failed");
          let data = match State_store.read_session runtime sid with Ok (_, d) -> d | Error _ -> data in
