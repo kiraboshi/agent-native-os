@@ -65,6 +65,14 @@ side-effect broker or a secrets custodian later.
   fixed-width buckets (completion tokens per bucket) plus `avg_tok_s`
   (completion tokens per second of request wall time) and `wall_tok_s`
   (completion tokens per second over the window).
+  The series can be queried: `provider=`, `model=`, `principal=`, `key_id=`
+  filter it, and `group_by=` (`model`, `provider`, `principal`, `key_id`,
+  `session_id`, `agent_id`) chooses the per-bucket breakdown returned under
+  `groups` (with `facets` listing the filterable values seen in the window).
+  Session and agent identity come from optional `X-Session-Id` /
+  `X-Agent-Id` request headers, which a client (or a DSH header-contributing
+  plugin) can send; DSH sends neither by default, so those dimensions are
+  empty until a client supplies them.
 
 Clients (DSH cell profiles) point `baseURL` at `http://127.0.0.1:<port>` and
 use a proxy key as the API key. The real provider key stays in the state

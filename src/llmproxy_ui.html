@@ -76,6 +76,12 @@
     padding: 6px 12px; cursor: pointer; font-size: 13px;
   }
   button.refresh:hover { border-color: var(--accent); color: var(--accent); }
+  select {
+    background: var(--panel); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 4px 8px; font-size: 12px; cursor: pointer;
+  }
+  select:hover { border-color: var(--accent); }
   main { padding: 20px 22px 40px; max-width: 1200px; margin: 0 auto; }
   .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
   section.card {
@@ -185,6 +191,24 @@
   <div class="grid" style="margin-top:16px">
     <section class="card" style="grid-column: span 2; min-width: 0;">
       <h2>Throughput</h2>
+      <div class="row" id="query-bar">
+        <span class="muted">group by</span>
+        <select id="q-group" onchange="setGroup(this.value)">
+          <option value="model">model</option>
+          <option value="provider">provider</option>
+          <option value="principal">principal</option>
+          <option value="key_id">key</option>
+          <option value="session_id">session</option>
+          <option value="agent_id">agent</option>
+        </select>
+        <span class="muted" style="margin-left:6px">provider</span>
+        <select id="q-provider" onchange="setFilter('provider', this.value)"></select>
+        <span class="muted">model</span>
+        <select id="q-model" onchange="setFilter('model', this.value)"></select>
+        <span class="muted">principal</span>
+        <select id="q-principal" onchange="setFilter('principal', this.value)"></select>
+        <button class="refresh" id="q-clear" onclick="clearFilters()">Clear</button>
+      </div>
       <div class="stats" id="tp-stats" style="margin-bottom:10px"></div>
       <div id="tp-wrap" style="position:relative">
         <canvas id="tp-graph" height="140" style="width:100%;height:140px;display:block"></canvas>
@@ -226,6 +250,44 @@
 
 <script>
 let WINDOW = '24h';
+let GROUP_BY = 'model';
+let FILTERS = {provider: '', model: '', principal: ''};
+let LAST = null;
+
+function queryString() {
+  const p = new URLSearchParams();
+  p.set('window', WINDOW);
+  p.set('group_by', GROUP_BY);
+  Object.keys(FILTERS).forEach(k => { if (FILTERS[k]) p.set(k, FILTERS[k]); });
+  return p.toString();
+}
+
+function setGroup(g) {
+  GROUP_BY = g;
+  load();
+}
+
+function setFilter(name, value) {
+  FILTERS[name] = value || '';
+  load();
+}
+
+function clearFilters() {
+  FILTERS = {provider: '', model: '', principal: ''};
+  document.getElementById('q-provider').value = '';
+  document.getElementById('q-model').value = '';
+  document.getElementById('q-principal').value = '';
+  load();
+}
+
+function fillSelect(id, values, current) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const opts = [''].concat(values);
+  el.innerHTML = opts.map(v =>
+    '<option value="' + esc(v) + '"' + (v === current ? ' selected' : '') + '>' +
+    (v === '' ? 'all' : esc(v)) + '</option>').join('');
+}
 
 function esc(s) {
   return String(s == null ? '' : s)
@@ -260,7 +322,7 @@ function setWindow(w) {
 
 async function load() {
   try {
-    const r = await fetch('/ui/api/summary?window=' + encodeURIComponent(WINDOW));
+    const r = await fetch('/ui/api/summary?' + queryString());
     if (!r.ok) throw new Error('HTTP ' + r.status);
     render(await r.json());
   } catch (e) {
@@ -270,7 +332,19 @@ async function load() {
 }
 
 function render(d) {
+  LAST = d;
   document.getElementById('version').textContent = 'v' + (d.version || '?');
+  // facet values for the filter selects (kept in the response)
+  const facets = (d.throughput && d.throughput.facets) || [];
+  const vals = {};
+  facets.forEach(f => {
+    const i = f.indexOf('=');
+    if (i > 0) (vals[f.slice(0, i)] = vals[f.slice(0, i)] || []).push(f.slice(i + 1));
+  });
+  fillSelect('q-provider', vals.provider || [], FILTERS.provider);
+  fillSelect('q-model', vals.model || [], FILTERS.model);
+  fillSelect('q-principal', vals.principal || [], FILTERS.principal);
+  document.getElementById('q-group').value = GROUP_BY;
 
   const lp = document.getElementById('ledger-pill');
   if (d.ledger.ok) {
@@ -461,11 +535,13 @@ function renderThroughput(tp) {
   ctx.fillText(spanMin >= 60 ? Math.round(spanMin / 60) + 'h ago' : spanMin + 'm ago', padL, h - 4);
   noteEl.textContent = 'completion tokens per ' + Math.round(tp.bucket_s || 1) +
     's bucket · avg tok/s uses request wall time where recorded (' +
-    fmtNum(sm.requests_with_duration) + '/' + fmtNum(sm.requests) + ' requests)';
+    fmtNum(sm.requests_with_duration) + '/' + fmtNum(sm.requests) + ' requests)' +
+    ' · session/agent split needs X-Session-Id / X-Agent-Id request headers';
 
   // remember the geometry for the hover card
   TP_GEO = {w, h, padL, padT, padR, padB, gw, gh, maxV, n, xOf, yOf, buckets,
-            bucket_s: tp.bucket_s || 1, accent, line, muted};
+            bucket_s: tp.bucket_s || 1, accent, line, muted,
+            group_by: tp.group_by || 'model'};
   if (!TP_HOVER_BOUND) { bindThroughputHover(canvas); TP_HOVER_BOUND = true; }
 }
 
@@ -507,7 +583,8 @@ function fmtTime(ts) {
 }
 
 function showTip(tip, b, i, g, mx, my, rect) {
-  const models = Object.entries(b.models || {});
+  const dim = (TP_GEO && TP_GEO.group_by) || 'model';
+  const groups = Object.entries(b.groups || b.models || {});
   let html = '<div class="t">' + esc(fmtTime(b.t)) + ' · ' +
     Math.round(g.bucket_s) + 's bucket</div>';
   html += '<table><tbody>' +
@@ -522,10 +599,10 @@ function showTip(tip, b, i, g, mx, my, rect) {
       Number(b.duration_s).toFixed(2) + 's</td></tr>';
   }
   html += '</tbody></table>';
-  if (models.length) {
-    html += '<div class="t" style="margin-top:6px">models</div>' +
-      '<table><thead><tr><th>model</th><th class="num">tok</th><th class="num">req</th></tr></thead><tbody>' +
-      models.map(([name, m]) =>
+  if (groups.length) {
+    html += '<div class="t" style="margin-top:6px">' + esc(dim) + '</div>' +
+      '<table><thead><tr><th>' + esc(dim) + '</th><th class="num">tok</th><th class="num">req</th></tr></thead><tbody>' +
+      groups.map(([name, m]) =>
         '<tr><td class="mid">' + esc(name) + '</td>' +
         '<td class="num">' + fmtNum(m.completion) + '</td>' +
         '<td class="num">' + fmtNum(m.requests) + '</td></tr>'

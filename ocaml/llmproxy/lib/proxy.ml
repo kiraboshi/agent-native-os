@@ -391,7 +391,7 @@ let health_summary cfg =
     Mutex.unlock health_mutex;
     s
 
-let ui_summary cfg ~window =
+let ui_summary cfg ~window ?(filters = []) ?(group_by = "model") () =
   let since_s = match window with Some w -> Util.parse_duration w | None -> 86400. in
   let since_t = Unix.time () -. since_s in
   let providers =
@@ -441,17 +441,26 @@ let ui_summary cfg ~window =
   let series : (float * int * int * int * float) array =
     Array.init buckets_n (fun i -> (since_t +. float_of_int i *. bucket_s, 0, 0, 0, 0.0))
   in
-  (* bucket index -> model -> (completion, prompt, total, requests, duration_s) *)
+  (* bucket index -> group value -> (completion, prompt, total, requests, duration_s) *)
   let bucket_models : (int, (string, int * int * int * int * float) Hashtbl.t) Hashtbl.t =
     Hashtbl.create 16
   in
+  let bucket_groups : (int, (string, int * int * int * int * float) Hashtbl.t) Hashtbl.t =
+    Hashtbl.create 16
+  in
+  let facet_seen : (string, unit) Hashtbl.t = Hashtbl.create 32 in
   let tot_comp = ref 0 and tot_prompt = ref 0 and tot_total = ref 0 and tot_req = ref 0 in
   let tot_dur = ref 0.0 and dur_known = ref 0 in
   List.iter
     (fun rec_ ->
        if Util.member_s "event" rec_ = Some "usage" then begin
+         let passes =
+           List.for_all
+             (fun (k, v) -> Util.member_s k rec_ = Some v)
+             filters
+         in
          let ts = match Util.member_f "ts_epoch" rec_ with Some t -> t | None -> 0. in
-         if ts >= since_t then begin
+         if passes && ts >= since_t then begin
            let p = match Util.member_s "principal" rec_ with Some p -> p | None -> "?" in
            let pt = match Util.member_i "prompt_tokens" rec_ with Some i -> i | None -> 0 in
            let ct = match Util.member_i "completion_tokens" rec_ with Some i -> i | None -> 0 in
@@ -486,6 +495,23 @@ let ui_summary cfg ~window =
              | None -> (0, 0, 0, 0, 0.0)
            in
            Hashtbl.replace mtbl model (mc + ct, mp + pt, mt + tt, mr + 1, md +. d_s);
+           let gval = match Util.member_s group_by rec_ with Some g -> g | None -> "unknown" in
+           let gtbl = match Hashtbl.find_opt bucket_groups bi with
+             | Some t -> t
+             | None -> let t = Hashtbl.create 4 in Hashtbl.add bucket_groups bi t; t
+           in
+           let (gc, gp, gt, gr, gd) =
+             match Hashtbl.find_opt gtbl gval with
+             | Some x -> x
+             | None -> (0, 0, 0, 0, 0.0)
+           in
+           Hashtbl.replace gtbl gval (gc + ct, gp + pt, gt + tt, gr + 1, gd +. d_s);
+           List.iter
+             (fun f ->
+                match Util.member_s f rec_ with
+                | Some v -> Hashtbl.replace facet_seen (f ^ "=" ^ v) ()
+                | None -> ())
+             [ "provider"; "model"; "principal"; "key_id"; "session_id"; "agent_id" ];
            tot_comp := !tot_comp + ct;
            tot_prompt := !tot_prompt + pt;
            tot_total := !tot_total + tt;
@@ -528,16 +554,14 @@ let ui_summary cfg ~window =
     Array.to_list
       (Array.mapi
          (fun i (t, c, p, tot, dur) ->
-            let models =
-              match Hashtbl.find_opt bucket_models i with
+            let render_tbl = function
               | None -> `Assoc []
               | Some mtbl ->
                 Hashtbl.fold
-                  (fun name (mc, mp, mt, mr, md) acc ->
-                     (name, mc, mp, mt, mr, md) :: acc)
+                  (fun name (mc, mp, mt, mr, md) acc -> (name, mc, mp, mt, mr, md) :: acc)
                   mtbl []
                 |> List.sort (fun (_, a, _, _, _, _) (_, b, _, _, _, _) -> compare b a)
-                |> fun l -> List.filteri (fun k _ -> k < 8) l
+                |> (fun l -> List.filteri (fun k _ -> k < 8) l)
                 |> List.map
                      (fun (name, mc, mp, mt, mr, md) ->
                         (name, `Assoc
@@ -549,6 +573,8 @@ let ui_summary cfg ~window =
                                    ("tok_s", `Float (if md > 0. then float_of_int mc /. md else 0.0)) ]))
                 |> (fun l -> `Assoc l)
             in
+            let models = render_tbl (Hashtbl.find_opt bucket_models i) in
+            let groups = render_tbl (Hashtbl.find_opt bucket_groups i) in
             `Assoc
               [ ("t", `Float t);
                 ("completion", `Int c);
@@ -557,7 +583,8 @@ let ui_summary cfg ~window =
                 ("requests", `Int (if c = 0 && p = 0 && tot = 0 then 0 else 1));
                 ("duration_s", `Float dur);
                 ("tok_s", `Float (if dur > 0. then float_of_int c /. dur else 0.0));
-                ("models", models) ])
+                ("models", models);
+                ("groups", groups) ])
          series)
   in
   let tp_summary =
@@ -571,9 +598,18 @@ let ui_summary cfg ~window =
         ("wall_tok_s", `Float (if since_s > 0. then float_of_int !tot_comp /. since_s else 0.0));
         ("requests_with_duration", `Int !dur_known) ]
   in
+  let facets =
+    Hashtbl.fold (fun k () acc -> `String k :: acc) facet_seen []
+    |> List.sort compare
+  in
   let throughput_j =
-    `Assoc [ ("bucket_s", `Float bucket_s); ("buckets", `List tp_buckets);
-             ("summary", tp_summary) ]
+    `Assoc
+      [ ("bucket_s", `Float bucket_s);
+        ("buckets", `List tp_buckets);
+        ("summary", tp_summary);
+        ("group_by", `String group_by);
+        ("filters", `Assoc (List.map (fun (k, v) -> (k, `String v)) filters));
+        ("facets", `List facets) ]
   in
   let s = health_summary cfg in
   `Assoc
@@ -612,11 +648,19 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
        ignore e;
        deny `Not_found ~reason:"ui_unavailable" ~message:"dashboard asset not found")
   else if meth = `GET && path = "/ui/api/summary" then
-    let window =
-      Uri.query (Request.uri req) |> List.assoc_opt "window"
-      |> Option.map List.hd
+    let q = Uri.query (Request.uri req) in
+    let one name = match List.assoc_opt name q with Some (v :: _) when v <> "" -> Some v | _ -> None in
+    let window = one "window" in
+    let filters =
+      List.filter_map (fun k -> match one k with Some v -> Some (k, v) | None -> None)
+        [ "provider"; "model"; "principal"; "key_id" ]
     in
-    reply `OK (ui_summary cfg ~window)
+    let group_by =
+      match one "group_by" with
+      | Some g when List.mem g [ "model"; "provider"; "principal"; "key_id"; "session_id"; "agent_id" ] -> g
+      | _ -> "model"
+    in
+    reply `OK (ui_summary cfg ~window ~filters ~group_by ())
   else if meth = `GET && path = "/health" then
     let s = health_summary cfg in
     reply `OK
@@ -759,10 +803,22 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
                             if is_sse then usage_from_sse full else usage_from_json full
                           in
                           let duration_ms = (Unix.gettimeofday () -. t_start) *. 1000.0 in
+                          let session_id =
+                            match Http.Header.get headers "x-session-id" with
+                            | Some v when v <> "" -> Some (String.trim v)
+                            | _ -> (match Http.Header.get headers "x-dsh-session" with
+                                    | Some v when v <> "" -> Some (String.trim v) | _ -> None)
+                          in
+                          let agent_id =
+                            match Http.Header.get headers "x-agent-id" with
+                            | Some v when v <> "" -> Some (String.trim v)
+                            | _ -> (match Http.Header.get headers "x-agent" with
+                                    | Some v when v <> "" -> Some (String.trim v) | _ -> None)
+                          in
                           Meter.charge cfg.meter ~key ~provider ~model ~usage ~price
                             ~request_id:req_id ~status:(Code.code_of_status status)
                             ~streamed:is_sse ~disconnected:false
-                            ~duration_ms ())
+                            ~duration_ms ?session_id ?agent_id ())
 
 (* Run the proxy server. Blocks forever (until the process is signalled).
    With [workers] > 1, N Eio domains each accept connections on their own

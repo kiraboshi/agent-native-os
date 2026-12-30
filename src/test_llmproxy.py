@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -190,6 +191,56 @@ class ProxyTests(unittest.TestCase):
         self.assertGreater(tp["summary"]["avg_tok_s"], 0)
         self.assertGreaterEqual(tp["summary"]["requests_with_duration"], 1)
         self.assertIsInstance(d["recent"][0].get("duration_ms"), (int, float))
+
+    def test_ui_query_filters_and_group_by(self):
+        key = self.issue("cell-q", max_tokens_per_hour=100000)
+        # a request with session/agent attribution headers
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/completions",
+            data=json.dumps({"model": "acme/one",
+                             "messages": [{"role": "user", "content": "hi"}]}).encode(),
+            method="POST",
+            headers={"Authorization": f"Bearer {key}",
+                     "Content-Type": "application/json",
+                     "X-Session-Id": "sess-abc",
+                     "X-Agent-Id": "agent-7"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.status, 200)
+        time.sleep(0.3)
+
+        def summary(**qs):
+            q = "&".join(f"{k}={urllib.parse.quote(str(v))}" for k, v in qs.items())
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}/ui/api/summary?{q}", timeout=10) as r:
+                return json.loads(r.read())
+
+        d = summary(window="1h")
+        tp = d["throughput"]
+        self.assertEqual(tp["group_by"], "model")
+        self.assertTrue(any("provider=acme" in f for f in tp["facets"]))
+        self.assertTrue(any("session_id=sess-abc" in f for f in tp["facets"]))
+        self.assertTrue(any("agent_id=agent-7" in f for f in tp["facets"]))
+        self.assertGreaterEqual(tp["summary"]["requests"], 1)
+
+        # group by provider
+        d2 = summary(window="1h", group_by="provider")
+        self.assertEqual(d2["throughput"]["group_by"], "provider")
+        nonempty = [b for b in d2["throughput"]["buckets"] if b["requests"]]
+        self.assertTrue(any("acme" in b["groups"] for b in nonempty))
+        # filter by a provider that has no traffic
+        d3 = summary(window="1h", provider="nope")
+        self.assertEqual(d3["throughput"]["summary"]["requests"], 0)
+        self.assertEqual(d3["throughput"]["filters"], {"provider": "nope"})
+        # filter by provider that does
+        d4 = summary(window="1h", provider="acme")
+        self.assertGreaterEqual(d4["throughput"]["summary"]["requests"], 1)
+        # group by session
+        d5 = summary(window="1h", group_by="session_id")
+        nonempty5 = [b for b in d5["throughput"]["buckets"] if b["requests"]]
+        self.assertTrue(any("sess-abc" in b["groups"] for b in nonempty5))
+        # invalid group_by falls back to model
+        d6 = summary(window="1h", group_by="bogus")
+        self.assertEqual(d6["throughput"]["group_by"], "model")
 
     def test_discovery_and_pricing(self):
         rc, out = self.cli("provider", "show", "acme")
