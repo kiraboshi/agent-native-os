@@ -174,7 +174,60 @@ def _alloc_index(reg: dict, cell_id: str | None) -> int:
     raise SystemExit("agentctl cell: allocation exhausted (100-cell cap)")
 
 
-def _plan_for_index(idx: int) -> dict[str, Any]:
+def _cell_uid_free(uid: int, taken: set[int]) -> bool:
+    """True when the uid/gid slot is unused on the system and by cells."""
+    if uid in taken:
+        return False
+    try:
+        import pwd
+        pwd.getpwuid(uid)
+        return False
+    except KeyError:
+        pass
+    except Exception:
+        pass
+    try:
+        import grp
+        grp.getgrgid(uid)
+        return False
+    except KeyError:
+        pass
+    except Exception:
+        pass
+    return True
+
+
+def _registry_uids(reg: dict) -> set[int]:
+    """uids already claimed by cells in the allocation registry."""
+    out: set[int] = set()
+    for cid in (reg.get("cells") or {}):
+        try:
+            c = json.loads((_cell_dir(cid) / "cell.json").read_text())
+            if c.get("tier") == "service-account":
+                out.add(int(c.get("uid")))
+        except Exception:
+            pass
+    return out
+
+
+def _allocate_cell_uid(idx: int, taken: set[int] | None = None) -> int:
+    """Lowest free UID in 20000-29999 (prefer UID_BASE+idx when free).
+
+    The broker's per-session accounts (agentos-<uid>) share the same range,
+    so a cell's planned uid must be checked against the system, not just
+    `UID_BASE + index` (which collides with an existing agentos-<uid>).
+    """
+    taken = taken or set()
+    pref = UID_BASE + idx
+    if _cell_uid_free(pref, taken):
+        return pref
+    for uid in range(UID_BASE, UID_BASE + MAX_CELLS * 10):
+        if _cell_uid_free(uid, taken):
+            return uid
+    raise SystemExit("agentctl cell: no free uid in 20000-29999")
+
+
+def _plan_for_index(idx: int, taken_uids: set[int] | None = None) -> dict[str, Any]:
     db = DISPLAY_BASE + DISPLAY_STEP * idx
     pb = PORT_BASE + PORT_STEP * idx
     return {
@@ -189,7 +242,7 @@ def _plan_for_index(idx: int) -> dict[str, Any]:
             "dsh_web": pb + PORT_DSH_WEB,
             "quota": pb + PORT_QUOTA,
         },
-        "uid": UID_BASE + idx,
+        "uid": _allocate_cell_uid(idx, taken_uids),
     }
 
 
@@ -362,7 +415,8 @@ def cell_create(args) -> int:
     # allocate index + plan under the registry lock
     def _alloc(reg):
         idx = _alloc_index(reg, None)
-        plan = _plan_for_index(idx)
+        taken = _registry_uids(reg)
+        plan = _plan_for_index(idx, taken)
         reg["cells"][cell_id] = {"index": idx, "created_at": _now()}
         return plan
 
@@ -1151,9 +1205,18 @@ def _egress_netns_ready(cell: dict[str, Any]) -> bool:
 
 
 def _netns_enter_argv(cell: dict[str, Any], argv: list[str]) -> list[str]:
-    """Run argv inside the cell's root-provisioned named netns."""
+    """Run argv inside the cell's root-provisioned named netns.
+
+    A non-root controller cannot setns into a root-owned netns; the root
+    provisioning step installs a per-cell sudoers rule for exactly
+    `nsenter --net=/run/netns/cell-<id> -- *`, so the controller invokes it
+    through `sudo -n` when it is not root.
+    """
     nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
-    return [nsenter, f"--net={_cell_netns_path(cell)}", "--", *argv]
+    enter = [nsenter, f"--net={_cell_netns_path(cell)}", "--", *argv]
+    if os.geteuid() != 0 and shutil.which("sudo"):
+        return ["sudo", "-n", *enter]
+    return enter
 
 
 def _bwrap_isolation_args(cell: dict[str, Any]) -> list[str]:
@@ -3844,7 +3907,7 @@ def cell_clone(args) -> int:
 
     def _alloc(reg):
         idx = _alloc_index(reg, None)
-        plan = _plan_for_index(idx)
+        plan = _plan_for_index(idx, _registry_uids(reg))
         reg["cells"][new_id] = {"index": idx, "created_at": _now(),
                                 "cloned_from": cid}
         return plan

@@ -126,7 +126,9 @@ class IsolationArgvTests(unittest.TestCase):
             a = self.cell._bwrap_isolation_args(cell)
             self.assertNotIn("--unshare-net", a)
             wrapped = self.cell._wrap_cell_argv(cell, ["prosody"])
-            self.assertEqual(Path(wrapped[0]).name, "nsenter")
+            # non-root controller enters the root-owned netns via sudo -n
+            names = [Path(x).name for x in wrapped[:4]]
+            self.assertIn("nsenter", names)
             self.assertIn(f"--net={ns}/cell-c-00000001", wrapped)
             # not ready: no entries, not applied, or no netns file
             for bad in ({**cell, "network": {"policy": "loopback-only"}},
@@ -181,6 +183,35 @@ class IsolationArgvTests(unittest.TestCase):
 
     def cell_netns_check(self, proc):
         return self.cell._netns_is_loopback_only(proc)
+
+
+class UidAllocationTests(unittest.TestCase):
+    def setUp(self):
+        self.ac = load_agentctl()
+        self.cell = load_cell()
+        self.tmp = Path(tempfile.mkdtemp(prefix="uidtest-"))
+        self.ac.configure_host(root_arg=str(self.tmp), host_id=None)
+        self.cell.G = {**self.ac.__dict__, "_CHECKOUT": ROOT}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_plan_skips_used_uids(self):
+        # a uid claimed by another cell must not be re-planned
+        p = self.cell._plan_for_index(1, {20001})
+        self.assertNotEqual(p["uid"], 20001)
+        self.assertGreaterEqual(p["uid"], 20000)
+        self.assertLessEqual(p["uid"], 29999)
+
+    def test_uid_free_checks_system(self):
+        # agentos-<uid> session accounts share the 20000 range; the
+        # allocator must skip a uid that exists on the system.
+        import pwd
+        try:
+            existing = pwd.getpwuid(20000).pw_uid
+        except KeyError:
+            self.skipTest("no 20000 account on this host")
+        self.assertFalse(self.cell._cell_uid_free(existing, set()))
 
 
 class ChainTests(unittest.TestCase):
