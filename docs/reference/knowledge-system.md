@@ -1,3 +1,71 @@
+---
+type: reference
+title: Knowledge system architecture
+description: The agentkb library and session-memory service behind the dsh-knowledge plugin.
+tags: [reference, knowledge, agentkb, memory, okf, search]
+status: current
+supersedes: [doc:knowledge-system]
+last_verified: 2026-12-30
+links:
+  plugin: [doc:dsh-integration]
+---
+
+# Knowledge system architecture
+
+**Status:** Current contract
+**Last verified:** 2026-12-30 — moved from `docs/knowledge-system.md`; structure and verification claims as recorded there at `master` `8f99f7d`; not re-run.
+**Decision:** [ADR-0006](../adr/0006-okf-front-matter-for-library.md).
+
+The agentos knowledge system gives agents two kinds of remembered context — the project's curated **library** and the **session memory** of past sessions — behind one OCaml service (`ocaml/agentkb`), one HTTP/MCP API, and a DSH plugin (`dsh/plugins/dsh-knowledge`) that mounts it as tools, a skill, a prompt section and a session-start memory wake. `ocaml/agentkb` owns exact routes, tables and CLI flags; the target design is [spec/knowledge/SPEC.md](../../spec/knowledge/SPEC.md) (a draft specification — the implementation status is recorded below).
+
+## Two classes of base
+
+| Base | Content | Authority |
+|---|---|---|
+| **Library** | the Git default branch of a registered project — the whole repository here ([ADR-0006](../adr/0006-okf-front-matter-for-library.md)); plans, decisions, evaluations, guides | authoritative within its scope |
+| **Memory** | session turns from DSH, Codex, Pi and Omp transcripts | useful history, never authority; the library wins |
+
+Each base has **generations**: a rebuild builds a new generation and swaps it in atomically; the previous generation can still be read for provenance. A manifest records the revision, generation and stats.
+
+## Pipeline
+
+- **Library sync**: read the Git default branch at the registered path (whole repository); parse Markdown including OKF front matter (`type`, `title`, `description`, `tags`, `status`, `supersedes`, `depends_on`, `links`); index with BM25; build the discovery snapshot (RAKE phrases, concept aggregation, typed edges `supersedes`, `depends_on`, `relaxes`, `library_link`, `markdown_link`, `citation`, clusters, entrypoints). Worktree edits are current in the checkout, not in the library, until merged.
+- **Memory sync**: discover harness session logs, reduce events into turns (redact, bound, 400 most recent turns per thread), index per project. Runs on a timer (`agentkb-memory-sync.timer`) and on a DSH `turn/end` hook.
+- **Turn summaries**: extractive, not distilled.
+- **Jobs**: sync, memory sync and backup are jobs with recorded state (`systemd/agentkb*.service|timer`).
+
+## API and capabilities
+
+HTTP under `/kb/v1/*` and MCP under `/kb/mcp`; the CLI is `agentkb`. A token carries capabilities (`Read`, `Memory`, `Admin_register`, …); registration is admin-gated. `GET /kb/v1/memory/wake?project=&cwd=&maxLines=&maxBytes=&verbatimLines=` serves the session-start wake.
+
+## Authority model
+
+- The library is the authority within its scope; memory is provisional history.
+- A project's knowledge is a Git change in the repository (edit, commit, PR) — the library indexes the default branch.
+- There is no LLM distillation of memory into the library: write-back is a human or agent action.
+
+## Verification
+
+Recorded at the time of the original page: OCaml `dune runtest --force` (unit suites plus a live-PG store contract that skips without `pg_textsearch`; 15/15 with the PG binaries); plugin `node --test` 22/22; live scratch PG + service runs, memory sync from real and synthetic DSH logs, wake injection on new and resumed sessions, and real-model evals. These are historical results, not re-run for this page.
+
+## Limits and known gaps
+
+- Turn summaries are extractive; a fact deeper in a turn needs `knowledge_search_memory`.
+- The wake is recency, not relevance; keep `maxLines`/`maxBytes`/`verbatimLines` bounded.
+- The wake refreshes on `turn/end` and `compaction/end`; it is a snapshot, not a live feed mid-turn.
+- Library pages are indexed at the default branch; worktree edits are not in the library until merged.
+- The knowledge graph and hypertext edges are derived deterministically from pages.
+
+## Related
+
+[Documentation policy](../DOCUMENTATION.md) · [DSH integration](dsh-integration.md) · [spec/knowledge/SPEC.md](../../spec/knowledge/SPEC.md) · [Provisioning runbook](operations/provisioning.md)
+
+---
+
+## Original page (moved 2026-12-30)
+
+The page previously at `docs/knowledge-system.md` follows unchanged. Where it and the contract above differ, the contract above governs.
+
 # Knowledge system architecture
 
 The agentos knowledge system gives agents two kinds of remembered context —

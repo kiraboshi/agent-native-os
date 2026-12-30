@@ -1,3 +1,12 @@
+---
+type: spec
+title: Cells — on-disk layout and state model
+description: Per-cell state root, directory tree, cell.json schema, port and display allocation.
+tags: [spec, cell, layout, state]
+status: proposed
+last_verified: 2026-12-30
+---
+
 # Cells — on-disk layout and state model (SPEC §5.1/5.2 extension)
 
 Dimension: per-cell state root, directory tree, cell.json schema, relationship to

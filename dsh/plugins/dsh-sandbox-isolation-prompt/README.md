@@ -1,3 +1,12 @@
+---
+type: guide
+title: dsh-sandbox-isolation-prompt
+description: DSH plugin: static prompt section listing the sandbox isolation tiers.
+tags: [dsh, plugin, sandbox]
+status: current
+last_verified: 2026-12-30
+---
+
 # Sandbox isolation options prompt
 
 Adds a static `sandbox-isolation` system-prompt section that tells the model

@@ -1,12 +1,47 @@
 ---
-type: doc
+type: reference
 title: llmproxy — in-house LLM gateway
-description: In-house OCaml LLM API proxy: provider registry, pricing, proxy keys, quotas, ledger, dashboard.
-tags: [llmproxy, ocaml, gateway, quota, ledger]
+description: Contract of the OCaml LLM gateway - providers, pricing, proxy keys, quotas, ledger, dashboard, cellquota role.
+tags: [reference, llmproxy, ocaml, gateway, quota, ledger]
+status: current
+supersedes: [doc:llmproxy]
+last_verified: 2026-12-30
 links:
   guide: [doc:llmproxy-dsh-setup]
   env: [doc:research/nix-ocaml-env-guidance]
 ---
+
+# llmproxy — in-house LLM gateway
+
+**Status:** Current contract
+**Last verified:** 2026-12-30 — moved from `docs/llmproxy.md`; content unchanged, against `ocaml/llmproxy/` at `master` `8f99f7d`; no live gateway check.
+**Guide:** [Adding llmproxy to a DSH profile](llmproxy-dsh-setup.md).
+
+`ocaml/llmproxy/` is a transparent LLM API proxy for agent-native-os, implemented in OCaml (Eio + cohttp-eio + tls-eio). It implements the `cellquota` role from [spec/cell.md](../../spec/cell.md) §7 and is written as a library so the same core can back a side-effect broker or a secrets custodian later. `ocaml/llmproxy/README.md` owns build and CLI details.
+
+## What it does
+
+- **Provider registry**: register a provider with its base URL and a credential source (`--api-key-env` or `--api-key-file`). The real key is stored in the controller-owned state dir (0600) and never leaves the proxy.
+- **Model enumeration**: `--discover` (or `provider refresh`) calls the provider's `/models` endpoint, stores the model list and, when the listing carries prices (trymorse `tiers[].price`, micros per million tokens), fills the cost table automatically.
+- **Cost table**: `pricing set` (manual, per model, USD per Mtok by default, `--unit token` also accepted) and `pricing import` (JSON map or a discovery listing). Per-token USD is stored; a manual entry overrides discovery.
+- **Proxy keys**: `key issue --principal ID [--provider P]` mints a proxy key; cells receive proxy keys, never provider keys.
+
+Exact flags, pricing semantics, quota enforcement, the ledger and the dashboard are owned by `ocaml/llmproxy/` and its README; this page states the boundary, not the option list.
+
+## Boundary
+
+- llmproxy is the gateway for model traffic and the per-cell quota proxy (`cellquota` role, Prosody module `spec/prosody-modules/mod_cell_quota.lua`).
+- Credentials stay on the controller side; the gateway is a user systemd unit on `127.0.0.1:18080` (`systemd/llmproxy.service`).
+
+## Related
+
+[Guide](llmproxy-dsh-setup.md) · [Research: Nix OCaml environment](research/nix-ocaml-env-guidance.md) · [Cell spec](../../spec/cell.md)
+
+---
+
+## Original page (moved 2026-12-30)
+
+The page previously at `docs/llmproxy.md` follows unchanged. Where it and the contract above differ, the contract above governs.
 
 # llmproxy — in-house LLM gateway
 
@@ -149,7 +184,7 @@ exports `PATH`/`OCAMLPATH`), then `cd ocaml/llmproxy`, `dune build`,
 `dune exec test/test_proxy.exe`. `scripts/ocaml-api TERM`
 looks up library signatures in the installed `.mli` files; the
 `ocaml-typesystem` skill in `.agents/skills/` covers the type-system/Eio
-workflow. Environment details: `docs/research/nix-ocaml-env-guidance.md`. See
+workflow. Environment details: `docs/reference/research/nix-ocaml-env-guidance.md`. See
 `ocaml/llmproxy/README.md` for the small behavioural differences (buffered
 SSE relay, `curl`-based discovery).
 

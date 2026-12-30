@@ -1,3 +1,12 @@
+---
+type: reference
+title: knowledge skill — writing back
+description: Writing back to the library.
+tags: [knowledge, skill]
+status: current
+last_verified: 2026-12-30
+---
+
 # Writing knowledge back
 
 The agent surface has no write tool for Git libraries (`knowledge_write_page`

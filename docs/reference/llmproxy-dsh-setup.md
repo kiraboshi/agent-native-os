@@ -7,6 +7,8 @@ depends_on:
   - doc:llmproxy
 links:
   doc: [doc:llmproxy]
+last_verified: 2026-12-30
+status: current
 ---
 
 # Adding the llmproxy gateway to a DSH profile

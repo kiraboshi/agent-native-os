@@ -1,3 +1,12 @@
+---
+type: note
+title: Cell spec vs implementation — gap analysis
+description: What of the cell design is implemented and what remains.
+tags: [cell, gap, status]
+status: current
+last_verified: 2026-12-30
+---
+
 # Cell spec vs implementation — gap analysis
 
 `spec/cell.md` is the design target. PR #3 landed the lifecycle skeleton plus
@@ -79,7 +88,7 @@ Status line of the spec has been updated to "partially implemented".
   `tokens_per_hour` recorded, but no proxy is started per cell, no provider
   `baseURL` rewrite in the profile, no dummy key, no `budget/quota.json`
   ledger, no 429 enforcement, no `cell quota show|reset`.
-- `src/llmproxy.py` implements the proxy itself (see `docs/llmproxy.md`) but
+- `src/llmproxy.py` implements the proxy itself (see `docs/reference/llmproxy.md`) but
   nothing wires it into a cell.
 
 ### Audit, evidence, observability (§8)

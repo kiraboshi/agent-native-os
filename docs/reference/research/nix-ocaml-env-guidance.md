@@ -5,6 +5,8 @@ description: Research notes for building and using ocaml/llmproxy with Nix on th
 tags: [nix, ocaml, env, dune, host]
 links:
   llmproxy: [doc:llmproxy]
+status: current
+last_verified: 2026-12-30
 ---
 
 # Nix OCaml environment on this host — durable guidance
@@ -210,7 +212,7 @@ rebuild yields a new store path, so scripts should resolve it from
 
 ## 3. Existing repo convention
 
-Checked in `/home/kirakira/code/agent-native-os/.agents/worktrees/lead-llm-proxy`:
+Checked in a worktree of this repository (`lead-llm-proxy`):
 
 - `flake.nix` exists and is the source of truth for the **agent toolchain**
   (`agent-toolchain`, `sandbox-config`, `unkernel-*`, `mount-e2e`,
@@ -232,9 +234,9 @@ Checked in `/home/kirakira/code/agent-native-os/.agents/worktrees/lead-llm-proxy
 - `README.md` §"Nix flake toolchain" (around lines 322–366) documents the
   flake: `flake.nix` + `flake.lock` are the source of truth for the agent's
   program environment; `nix flake check --no-build` evaluates; `agentctl
-  toolchain build` builds as root. `docs/research/` already contains another
+  toolchain build` builds as root. `docs/reference/research/` already contains another
   research note (`ocaml-type-system-skill.md`).
-- Test VM `/home/kirakira/vms/agent-native-os/README.md`: Nix 2.36.1 is
+- Test VM (`vms/agent-native-os/README.md` in the owner home): Nix 2.36.1 is
   installed in the guest (multi-user daemon, socket
   `nix-daemon.socket`); root uses the local store directly, so
   `nix-daemon.service` may show `inactive` until a non-root Nix client
@@ -247,7 +249,7 @@ Checked in `/home/kirakira/code/agent-native-os/.agents/worktrees/lead-llm-proxy
 
 Convention conclusion: there is a repo-level Nix convention (flake for the
 agent toolchain, shell scripts under `scripts/`), and a documented pattern
-for a research note under `docs/research/`. There is no existing OCaml env
+for a research note under `docs/reference/research/`. There is no existing OCaml env
 script or OCaml flake output.
 
 ## 4. Recommendation: skill vs repo doc + checked-in script
@@ -257,7 +259,7 @@ script or OCaml flake output.
 enough.** Reasons:
 
 - The knowledge is project-local and version-pinned to this nixpkgs store
-  path / OCaml 5.4.1. It belongs next to the code (`docs/research/` +
+  path / OCaml 5.4.1. It belongs next to the code (`docs/reference/research/` +
   `scripts/`), where the `ocaml/llmproxy` build lives, not in a global skill
   catalog.
 - The host facts (read-only Nix cache, `/tmp` wiped between bash calls,

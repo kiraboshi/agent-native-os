@@ -1,3 +1,12 @@
+---
+type: spec
+title: "Agent-Native OS Knowledge System — design specification"
+description: Design specification for the standalone knowledge system (library and session memory); draft, implementation status recorded in the reference.
+tags: [spec, knowledge, agentkb]
+status: draft
+last_verified: 2026-12-30
+---
+
 # Agent-Native OS Knowledge System — design specification
 
 Status: draft for review (2026-12-30). Nothing in this specification is implemented yet.
@@ -59,7 +68,7 @@ Exit criteria:
 - `nix build .#agentkb` and the live-PG contract suite pass on a throwaway
   cluster; `agentkb doctor` names a missing `pg_textsearch` or a newer schema
   as a refusal.
-- `agentkb project add /home/kirakira/code/agent-native-os` registers a
+- `agentkb project add <repo>` registers a
   project with library `<slug>` and memory `<slug>-sessions`.
 - A token minted for an agent id (checked against `agentosd`) authenticates
   against the Unix socket; a memory capability is refused without the
@@ -1166,7 +1175,7 @@ section fixes the choices the service makes around them.
   the CLI runs as root only — the broker's model (`src/agentosd.py:334-336`)
   — but that makes agents' CLI use impossible. Open question Q4.
 - **Rate limiting:** a per-token token bucket on search (in memory, 60/min
-  burst 10) → 429; llmproxy has per-key quotas (`docs/llmproxy.md`). **[inference]**
+  burst 10) → 429; llmproxy has per-key quotas (`docs/reference/llmproxy.md`). **[inference]**
 
 ##### 2.4.3 Error model
 
@@ -1278,7 +1287,7 @@ Notes:
   the controller user, who is already in `agentos` (`scripts/provision-host.sh:125-133`).
 - The service reads Git repositories in project roots under `/home` — but
   `ProtectHome=yes` blocks `/home`. The unit must list the project roots as
-  `ReadOnlyPaths=/home/kirakira/code` (or the registered roots), or run with
+  `ReadOnlyPaths=<home>/code` (or the registered roots), or run with
   `ProtectHome=read-only`; the registered roots are in the `knowledge_project`
   table, and the provisioning script can generate a drop-in
   `ReadOnlyPaths=` for them. **[inference]** This is the one place llmproxy's
@@ -1428,7 +1437,7 @@ Notes:
 3. **Database name and port.** `agentkb` database in a dedicated cluster on
    5432/5433, or a shared `agentos` database holding other services'
    schemas? §01 Q5. The Unix socket path must not collide with the `~/pg`
-   spike (`/home/kirakira/pg/run/.s.PGSQL.5433`).
+   spike (`<home>/pg/run/.s.PGSQL.5433`).
 4. **Peer credentials.** eio 1.3 cannot read `SO_PEERCRED`; admin over the
    socket is by filesystem permission and token. Is that acceptable, or must
    admin operations require uid 0 like `agentosd`? This decides whether an
@@ -2228,7 +2237,7 @@ whether `docs/` exists. `project show <slug>` adds the generation and revision.
   `.git` (dir or file), and read its common dir. Compare that with
   `knowledge.project.git_common_dir`. The **longest-prefix** rule applies to
   path grants, not to repositories **[I]**. A session's cwd inside
-  `/home/u/code/decodex/.decodex/worktrees/x` maps to `decodex`. A nested
+  `<home>/code/decodex/.decodex/worktrees/x` maps to `decodex`. A nested
   repository maps to itself.
 - A session's cwd with no matching project: the knowledge tools still work
   by base name. Only handles without a project prefix, and `@revision`
@@ -2788,7 +2797,7 @@ Invariants to test (property-based):
 > `src/renderer/knowledge{ExplorerModel,Access}.ts`; `docs/evaluations/2026-10-02-kb-search-quality.md`;
 > `docs/plans/retrieval-postgres-backend.md`; `docs/prd-functional-requirements.md`
 > FR-KG4/7/12/15/16; agent-native-os `README.md`, `spec/SPEC.md`,
-> `ocaml/llmproxy`, `docs/llmproxy.md`, `dsh/plugins/*`; `~/.agents/knowledge/`
+> `ocaml/llmproxy`, `docs/reference/llmproxy.md`, `dsh/plugins/*`; `~/.agents/knowledge/`
 > README and `tools/kb.py`.
 >
 > Conventions: **[inference]** marks a design choice this section recommends
@@ -2837,12 +2846,12 @@ result shape is identical (one JSON object) whichever face produced it.
 **Auth.** Reuse llmproxy's convention: `Authorization: Bearer sk-kb-…`
 (issue-once secret, SHA-256 hash stored, `key issue|list|revoke`), with
 `GET /kb/health` unauthenticated like llmproxy's `/health`
-(`docs/llmproxy.md:56`, `ocaml/llmproxy/lib/proxy.ml:719-731`). **[inference]**
+(`docs/reference/llmproxy.md:56`, `ocaml/llmproxy/lib/proxy.ml:719-731`). **[inference]**
 Keys bind to a *principal* (`agent_id`, `dsh` profile, `cli:<user>`) and a
 capability set; the key's principal is the audit identity on every write.
 llmproxy keys are `sk-cell-…`; a separate prefix `sk-kb-` keeps the two
 credential families distinguishable. Localhost-only bind by default
-(`127.0.0.1`), matching llmproxy's default (`docs/llmproxy.md:109`).
+(`127.0.0.1`), matching llmproxy's default (`docs/reference/llmproxy.md:109`).
 
 **Capabilities.** Two capabilities mirror FR-KG15's plugin permissions
 (`knowledgeAccess.ts:4-9`):
@@ -3875,7 +3884,7 @@ fact once").
 
 ```json
 {"type":"session","version":4,"id":"…","createdAt":1798502981764,
- "cwd":"/home/kirakira/…","parentSession":"session-…","isSeeded":false,
+ "cwd":"<home>/…","parentSession":"session-…","isSeeded":false,
  "origin":"subagent","delegationDepth":1,"agentPreset":"ultracode"}
 ```
 

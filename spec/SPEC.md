@@ -1,3 +1,12 @@
+---
+type: spec
+title: Agent-Native OS Interface — Implementation Specification
+description: Target design of the session controller; the prototype status is recorded in the body.
+tags: [spec, session, broker, sandbox]
+status: current
+last_verified: 2026-12-29
+---
+
 # Agent-Native OS Interface — Implementation Specification
 
 Status: draft v0.2 (2026-12-29)

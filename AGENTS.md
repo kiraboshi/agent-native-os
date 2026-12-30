@@ -1,4 +1,18 @@
+---
+type: guide
+title: Agent instructions
+description: Repository working instructions - git workflow, broker quick start, testing safety and documentation obligations.
+tags: [agents, instructions, workflow, testing]
+status: current
+last_verified: 2026-12-30
+---
+
 # Agent instructions
+
+Use these instructions for direct work in this checkout. For what governs a change, read
+[CONTEXT.md](CONTEXT.md); the [constitution](docs/constitution.md) and the
+[documentation framework](docs/DOCUMENTATION.md) are the binding standards, and
+[development governance](docs/reference/development-governance.md) defines change classes and closure.
 
 ## Git workflow: one isolated worktree and branch per task
 
@@ -91,3 +105,13 @@ For tests that need a clean, disposable machine (provisioning, hardened demos,
 desktop/browser checks), use the host-local QEMU test VM instead of this
 machine's live desktop. Its location, access, lifecycle and fresh-build steps
 are in the "Test VM (QEMU)" section of `README.md`.
+
+## Documentation obligations
+
+- Reconcile affected documents in the same change: the owning reference in `docs/reference/`, onboarding and
+  diagrams that project it, `CONTEXT.md` routes, an ADR (`docs/adr/`, plus its index row) for a decision,
+  and any skill that describes the contract.
+- Give every maintained Markdown file OKF front matter (`type`, `title`, `description`, `tags`, `status`;
+  `last_verified` where it describes implementation) as defined in the documentation framework.
+- Run `python3 scripts/check-docs.py` before opening a PR. A structural pass is not approval; a successful
+  agent turn is not closure.

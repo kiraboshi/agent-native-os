@@ -1,3 +1,12 @@
+---
+type: spec
+title: "06 — The agent skill (and when agents should reach for knowledge)"
+description: Design section of the knowledge system specification: 06 — The agent skill (and when agents should reach for knowledge).
+tags: [spec, knowledge, agentkb]
+status: draft
+last_verified: 2026-12-30
+---
+
 # 06 — The agent skill (and when agents should reach for knowledge)
 
 Status: **draft** (one section of the knowledge-service design spec).

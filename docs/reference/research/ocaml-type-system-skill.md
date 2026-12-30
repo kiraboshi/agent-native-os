@@ -6,6 +6,8 @@ tags: [ocaml, typesystem, eio, skill, research]
 links:
   env: [doc:research/nix-ocaml-env-guidance]
   api: [doc:research/ocaml-api-archaeology-tools]
+status: current
+last_verified: 2026-12-30
 ---
 
 # Research: an `ocaml-typesystem` agent skill for OCaml 5.x + Eio ecosystem

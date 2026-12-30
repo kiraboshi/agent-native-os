@@ -1,3 +1,12 @@
+---
+type: guide
+title: dsh-sandbox-agentos
+description: DSH plugin: ctx.sandbox provider for confined shell execution.
+tags: [dsh, plugin, sandbox]
+status: current
+last_verified: 2026-12-30
+---
+
 # Agentos sandbox provider for DSH (prototype)
 
 `@local/dsh-sandbox-agentos` swaps the DSH `ctx.sandbox` provider from the

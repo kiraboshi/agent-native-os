@@ -1,3 +1,12 @@
+---
+type: spec
+title: "2. The knowledge service in OCaml"
+description: Design section of the knowledge system specification: 2. The knowledge service in OCaml.
+tags: [spec, knowledge, agentkb]
+status: draft
+last_verified: 2026-12-30
+---
+
 # 2. The knowledge service in OCaml
 
 Status: **draft** section (read-only research; nothing here is implemented).
@@ -547,7 +556,7 @@ section fixes the choices the service makes around them.
   the CLI runs as root only — the broker's model (`src/agentosd.py:334-336`)
   — but that makes agents' CLI use impossible. Open question Q4.
 - **Rate limiting:** a per-token token bucket on search (in memory, 60/min
-  burst 10) → 429; llmproxy has per-key quotas (`docs/llmproxy.md`). **[inference]**
+  burst 10) → 429; llmproxy has per-key quotas (`docs/reference/llmproxy.md`). **[inference]**
 
 ### 2.4.3 Error model
 
@@ -659,7 +668,7 @@ Notes:
   the controller user, who is already in `agentos` (`scripts/provision-host.sh:125-133`).
 - The service reads Git repositories in project roots under `/home` — but
   `ProtectHome=yes` blocks `/home`. The unit must list the project roots as
-  `ReadOnlyPaths=/home/kirakira/code` (or the registered roots), or run with
+  `ReadOnlyPaths=<home>/code` (or the registered roots), or run with
   `ProtectHome=read-only`; the registered roots are in the `knowledge_project`
   table, and the provisioning script can generate a drop-in
   `ReadOnlyPaths=` for them. **[inference]** This is the one place llmproxy's
@@ -809,7 +818,7 @@ Notes:
 3. **Database name and port.** `agentkb` database in a dedicated cluster on
    5432/5433, or a shared `agentos` database holding other services'
    schemas? §01 Q5. The Unix socket path must not collide with the `~/pg`
-   spike (`/home/kirakira/pg/run/.s.PGSQL.5433`).
+   spike (`<home>/pg/run/.s.PGSQL.5433`).
 4. **Peer credentials.** eio 1.3 cannot read `SO_PEERCRED`; admin over the
    socket is by filesystem permission and token. Is that acceptable, or must
    admin operations require uid 0 like `agentosd`? This decides whether an

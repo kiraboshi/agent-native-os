@@ -1,3 +1,12 @@
+---
+type: guide
+title: dsh-knowledge
+description: DSH plugin: mounts agentkb as tools, skill, prompt section and memory wake.
+tags: [dsh, plugin, knowledge]
+status: current
+last_verified: 2026-12-30
+---
+
 # Knowledge service plugin for DSH
 
 `@local/dsh-knowledge` connects DSH to the agentos knowledge service

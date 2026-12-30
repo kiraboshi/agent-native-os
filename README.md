@@ -1,3 +1,12 @@
+---
+type: guide
+title: Agent Native OS
+description: Overview, quick start and documentation map for Agent Native OS - isolated per-session desktops and the broker that owns them.
+tags: [overview, quick-start, broker, session, sandbox]
+status: current
+last_verified: 2026-12-30
+---
+
 # Agent Native OS
 
 A desktop session controller for agents: it creates an isolated, per-session
@@ -11,6 +20,23 @@ agent that shares the human's desktop and clicks blindly. This repository is
 the **P0 prototype** of that interface: the session lifecycle, the isolation
 primitives, the root broker (`agentosd`), the `agentos` client, and the
 evidence harness. What is still target work is listed in [Roadmap](#roadmap).
+
+## Documentation
+
+| Question | Start here |
+|---|---|
+| What governs a change? | [CONTEXT.md](CONTEXT.md), then [development governance](docs/reference/development-governance.md) |
+| How do the parts fit together? | [Onboarding reading path](docs/onboarding/PLAN.md) |
+| Which document owns a claim, and how is it maintained? | [Documentation framework](docs/DOCUMENTATION.md) |
+| Why was a decision made? | [ADR index](docs/adr/README.md) and [domain map](docs/onboarding/08-adr-index.md) |
+| Broker, controller, isolation, sandbox | [broker](docs/reference/broker.md), [controller](docs/reference/controller.md), [isolation](docs/reference/isolation.md), [sandbox](docs/reference/sandbox.md) |
+| llmproxy, knowledge system, DSH plugins | [llmproxy](docs/reference/llmproxy.md), [knowledge system](docs/reference/knowledge-system.md), [DSH integration](docs/reference/dsh-integration.md) |
+| Testing, provisioning, evidence | [testing](docs/reference/testing.md), [provisioning](docs/reference/operations/provisioning.md), [evidence](docs/reference/operations/evidence.md) |
+| What was the original target design? | [spec/SPEC.md](spec/SPEC.md) and [spec/cell.md](spec/cell.md) (status lines state what is implemented) |
+
+The [constitution](docs/constitution.md) is the binding development standard. Neither an
+overview nor a checkout establishes live readiness. Run `python3 scripts/check-docs.py`
+after changing documentation.
 
 ## Quick start: new agent (broker)
 
@@ -129,7 +155,7 @@ scripts/run-nested-host-demo.sh       one-shot root: UID-isolated nested host
 www/index.html                        local test page used by the demo
 spec/SPEC.md                          full design contract
 spec/bounded-manifest.md              bounded capability manifest notes
-docs/knowledge-system.md              knowledge system architecture (library + session memory)
+docs/                                 governing documents, references, ADRs, plans, notes (see Documentation above)
 evidence/*.txt                        small probe notes (kept in git)
 runtime/                              per-session state (gitignored)
 hosts/                                nested host roots (gitignored)

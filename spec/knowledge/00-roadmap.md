@@ -1,3 +1,12 @@
+---
+type: spec
+title: "8. Roadmap, acceptance, and decisions to rule on"
+description: Design section of the knowledge system specification: 8. Roadmap, acceptance, and decisions to rule on.
+tags: [spec, knowledge, agentkb]
+status: draft
+last_verified: 2026-12-30
+---
+
 # 8. Roadmap, acceptance, and decisions to rule on
 
 This section is the integrator's view: phases with exit criteria, the
@@ -28,7 +37,7 @@ Exit criteria:
 - `nix build .#agentkb` and the live-PG contract suite pass on a throwaway
   cluster; `agentkb doctor` names a missing `pg_textsearch` or a newer schema
   as a refusal.
-- `agentkb project add /home/kirakira/code/agent-native-os` registers a
+- `agentkb project add <repo>` registers a
   project with library `<slug>` and memory `<slug>-sessions`.
 - A token minted for an agent id (checked against `agentosd`) authenticates
   against the Unix socket; a memory capability is refused without the
