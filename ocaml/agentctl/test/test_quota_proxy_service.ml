@@ -17,7 +17,14 @@ let write_fake_llmproxy dir port =
 
 let () =
   with_root (fun root ->
-      let port = 19340 + (Unix.getpid () mod 1000) in
+      let port =
+        let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+        Unix.setsockopt s Unix.SO_REUSEADDR true;
+        Unix.bind s (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+        let p = match Unix.getsockname s with Unix.ADDR_INET (_, p) -> p | _ -> 19340 in
+        Unix.close s;
+        p
+      in
       let bin = write_fake_llmproxy root port in
       let old = Sys.getenv_opt "PATH" in
       Unix.putenv "PATH" (Filename.dirname bin ^ ":" ^ (match old with Some p -> p | None -> "/usr/bin:/bin"));
