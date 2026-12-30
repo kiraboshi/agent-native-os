@@ -32,6 +32,8 @@ let request_of_json (j : Yojson.Safe.t) : request =
   let command =
     match Json_util.member "command" params with
     | Some (`List xs) -> List.filter_map (function `String s -> Some s | _ -> None) xs
+    | Some (`String s) -> List.init (String.length s) (fun i -> String.make 1 s.[i])
+    | Some (`Assoc ((k, _) :: _)) -> [ k ]
     | _ -> []
   in
   let truthy k =
