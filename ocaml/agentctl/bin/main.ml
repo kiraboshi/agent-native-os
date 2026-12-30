@@ -365,6 +365,8 @@ let cell_bridge_gap_arg = Arg.(value & opt float 0.0 & info [ "gap-timeout" ] ~d
 let cell_bridge_cell_arg = Arg.(value & opt (some string) None & info [ "cell" ] ~docv:"CELL")
 let cell_bridge_t = Term.(const cell_bridge $ root_arg_cell $ cell_bridge_action_arg $ cell_bridge_socket_arg $ cell_bridge_timeout_arg $ cell_bridge_once_arg $ cell_bridge_gap_arg $ cell_bridge_cell_arg)
 
+
+
 let cell_cmd =
   let doc = "Inspect agentctl cells using the pure OCaml state layer." in
   let info = Cmd.info "cell" ~version ~doc in
