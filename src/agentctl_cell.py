@@ -1314,6 +1314,118 @@ def _seccomp_supported() -> bool:
         return False
 
 
+# --- tier-2 controller access (diagnosis before start) ----------------------
+
+def _cell_sudoers_path(cell_id: str) -> Path:
+    """Per-cell sudoers rule installed by provision-cell.sh (root-owned)."""
+    return Path("/etc/sudoers.d") / f"agentctl-cell-{cell_id}"
+
+
+def _cell_provision_cmd(cell_id: str) -> str:
+    """The exact root command that fixes tier-2 controller access."""
+    return (f"sudo {_checkout_root() / 'scripts' / 'provision-cell.sh'} "
+            f"--apply --cell {cell_id}")
+
+
+def _tier2_controller_access(cell: dict[str, Any]) -> dict[str, Any]:
+    """Cheap (no sudo) tier-2 controller-access check.
+
+    A non-root controller can only drive a tier-2 (service-account) cell when
+    the root provisioning step has (a) made the controller user the owner of
+    the cell tree (so the controller can read/write cell.json and the run/
+    control channel) and (b) installed the per-cell sudoers rule allowing
+    `nsenter --net=/run/netns/cell-<id> -- *`.  Both are checked with a stat
+    and an existence test; nothing is executed.
+    """
+    cid = cell["id"]
+    cdir = _cell_dir(cid)
+    me = os.geteuid()
+    owner: int | None = None
+    try:
+        owner = os.stat(cdir).st_uid
+    except OSError:
+        owner = None
+    owns_tree = owner == me
+    sudoers = _cell_sudoers_path(cid)
+    try:
+        sudoers_exists = sudoers.exists()
+        # a rule that exists but cannot be read (mode 0440, other user) is
+        # still present; only an unreadable *and* missing file is absent.
+        sudoers_readable = sudoers_exists and os.access(sudoers, os.R_OK)
+    except OSError:
+        sudoers_exists = False
+        sudoers_readable = False
+    missing: list[str] = []
+    if not owns_tree:
+        missing.append("tree_owner")
+    if not sudoers_exists:
+        missing.append("sudoers_rule")
+    return {
+        "required": cell.get("tier") == "service-account" and me != 0,
+        "controller_uid": me,
+        "cell_dir": str(cdir),
+        "tree_owner_uid": owner,
+        "owns_tree": owns_tree,
+        "sudoers_path": str(sudoers),
+        "sudoers_rule": sudoers_exists,
+        "sudoers_readable": sudoers_readable,
+        "missing": missing,
+        "ok": not missing,
+    }
+
+
+def _tier2_access_error(cell: dict[str, Any], verb: str) -> str | None:
+    """Message for a tier-2 access gap, or None when access is sufficient.
+
+    Cheap precheck before `cell start` / `cell bootstrap`: a non-root
+    controller needs the root provisioning step to have made it the owner of
+    the cell tree and installed the per-cell sudoers rule. Without that the
+    failure would otherwise surface deep inside comms start.
+    """
+    if cell.get("tier") != "service-account" or os.geteuid() == 0:
+        return None
+    acc = _tier2_controller_access(cell)
+    if acc["ok"]:
+        return None
+    cid = cell["id"]
+    missing = ", ".join(acc["missing"])
+    return (f"cell {cid} is tier-2 (service-account) but the controller user "
+            f"(uid {acc['controller_uid']}) lacks provisioned access "
+            f"(missing {missing}); cannot {verb}. Run the root provisioning "
+            f"step first:\n  {_cell_provision_cmd(cid)}\n"
+            f"Then re-check: agentctl cell provision {cid} --check")
+
+
+def _tier2_access_gate(cell: dict[str, Any], verb: str) -> int | None:
+    """Emit the structured needs_root error when the cheap precheck fails."""
+    msg = _tier2_access_error(cell, verb)
+    if msg is None:
+        return None
+    return _err(msg, "needs_root", rc=_needs_root())
+
+
+def _tier2_sudo_enter_ok(cell: dict[str, Any], timeout: int = 5) -> bool:
+    """True when `sudo -n nsenter --net=/run/netns/cell-<id> -- true` works.
+
+    This is the exact capability the controller needs to enter the cell's
+    netns; it is run with -n (never prompts) and a short timeout. Root needs
+    no sudo and is reported as True.
+    """
+    if os.geteuid() == 0:
+        return True
+    if shutil.which("sudo") is None:
+        return False
+    nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+    try:
+        r = subprocess.run(
+            ["sudo", "-n", nsenter, f"--net={_cell_netns_path(cell)}", "--",
+             "true"],
+            capture_output=True, text=True, timeout=timeout)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 def _cell_chown(cell: dict[str, Any], paths: list[Path]) -> None:
     """Give the cell UID ownership of controller-created paths (tier-2).
 
@@ -2643,6 +2755,10 @@ def cell_bootstrap(args) -> int:
     cell = _read_cell(cid)
     if cell["status"] == "QUARANTINED":
         return _err("cell is QUARANTINED; cannot bootstrap", "quarantined")
+    # Tier-2 precheck (same cheap check as start; no sudo executed).
+    gate = _tier2_access_gate(cell, "bootstrap")
+    if gate is not None:
+        return gate
     steps = getattr(args, "only", None)
     only = set(steps.split(",")) if steps else None
 
@@ -3069,6 +3185,18 @@ def cell_provision(args) -> int:
             _write_cell(cid, cell)
         out = {"cell": cid, "check": ok, "rc": r.returncode,
                "stdout": r.stdout.strip(), "stderr": r.stderr.strip()}
+        # Tier-2 (service-account) cells driven by a non-root controller need
+        # the root provisioning step to hand over the cell tree and install
+        # the per-cell sudoers rule. Report that clearly so a later `cell
+        # start` failure is diagnosable before start.
+        if cell.get("tier") == "service-account" and os.geteuid() != 0:
+            acc = _tier2_controller_access(cell)
+            acc["sudo_nsenter_ok"] = _tier2_sudo_enter_ok(cell)
+            out["controller_access"] = acc
+            if not acc["ok"] or not acc["sudo_nsenter_ok"]:
+                out["hint"] = (
+                    f"Run: {_cell_provision_cmd(cid)}  (then re-run "
+                    f"`agentctl cell provision {cid} --check`)")
         print(json.dumps(out, indent=2))
         return 0 if ok else 1
     # apply / uninstall: the script itself enforces NEEDS_ROOT (exit 3)
@@ -3900,6 +4028,12 @@ def cell_start(args) -> int:
     cell = _read_cell(cid)
     if cell["status"] == "QUARANTINED":
         return _err("cell is QUARANTINED; cannot start", "quarantined")
+    # Tier-2 precheck: fail early with needs_root instead of failing deep
+    # inside comms when the root provisioning step has not run (cheap: stat
+    # owner + sudoers file existence; no sudo is executed).
+    gate = _tier2_access_gate(cell, "start")
+    if gate is not None:
+        return gate
     if _ensure_gateway_egress(cell):
         _write_cell(cid, cell)
         cell = _read_cell(cid)

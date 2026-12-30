@@ -1728,3 +1728,184 @@ class CellApiTests(unittest.TestCase):
         out = json.loads(r.stdout.strip().splitlines()[0])
         self.assertEqual(out["id"], 7)
         self.assertTrue(out["out"]["ok"])
+
+
+@unittest.skipIf(os.geteuid() == 0, "tier-2 controller-access checks are for non-root")
+class Tier2ControllerAccessTests(unittest.TestCase):
+    """Diagnosability of tier-2 provisioning/controller access (non-root).
+
+    Builds a synthetic tier-2 cell under a temp root (no root provisioning
+    needed) and checks: `cell provision --check` reports a clear
+    controller_access object + hint, and `cell start` / `cell bootstrap`
+    fail early with a structured needs_root error instead of failing deep
+    inside comms. The sudoers path is redirected to a temp file so the tests
+    never depend on (or touch) /etc/sudoers.d.
+    """
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.cid = "c-0000abcd"
+        self.cdir = self.root / "cells" / self.cid
+        self.cdir.mkdir(parents=True)
+        self._write_cell()
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _write_cell(self):
+        cell = {
+            "version": 1, "id": self.cid, "tier": "service-account",
+            "uid": 20000, "gid": 20000,
+            "service_account": f"agentctl-cell-{self.cid}",
+            "status": "created", "root": str(self.cdir),
+            "created_at": "2026-01-01T00:00:00+00:00", "index": 0,
+            "network": {"policy": "loopback-only"},
+            "lifecycle": {"snapshot_retention": 3},
+            "quota": {"port": 19331},
+            "ports": {"quota": 19331},
+            "xmpp": {"domain": f"{self.cid}.cells.local"},
+            "comms": {}, "cgroup": {}, "isolation": {},
+        }
+        (self.cdir / "cell.json").write_text(json.dumps(cell, indent=2))
+
+    def _mod(self, sudoers: Path | None = None):
+        """Load the cell module wired to the temp root, with the sudoers
+        path and the sudo probe redirected so no host state is consulted."""
+        ac = load_agentctl()
+        c = load_cell()
+        ac.configure_host(root_arg=str(self.root), host_id=None)
+        c.G = {**ac.__dict__, "_CHECKOUT": ROOT}
+        # A fake sudoers path inside the temp root (absent by default).
+        sp = sudoers or (self.root / "sudoers.d" / f"agentctl-cell-{self.cid}")
+        c._cell_sudoers_path = lambda cid: sp
+        # Never run real sudo in the unit test.
+        c._tier2_sudo_enter_ok = lambda cell, timeout=5: False
+        return c
+
+    def test_provision_check_reports_missing_access_and_hint(self):
+        c = self._mod()
+        # cell tree is owned by us (the controller), but no sudoers rule yet
+        self.assertEqual(os.stat(self.cdir).st_uid, os.geteuid())
+        # Simulate the script's --check reporting success so the controller
+        # access object is always emitted in the JSON output.
+        class _R:
+            returncode = 0
+            stdout = "OK"
+            stderr = ""
+        orig_run = c.subprocess.run
+        try:
+            c.subprocess.run = lambda *a, **k: _R()
+            class _Args:
+                id = self.cid
+                check = True
+                apply = False
+                uninstall = False
+            import io, contextlib
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = c.cell_provision(_Args())
+        finally:
+            c.subprocess.run = orig_run
+        self.assertEqual(rc, 0)
+        out = json.loads(buf.getvalue())
+        acc = out["controller_access"]
+        self.assertTrue(acc["owns_tree"])
+        self.assertFalse(acc["sudoers_rule"])
+        self.assertFalse(acc["sudo_nsenter_ok"])
+        self.assertFalse(acc["ok"])
+        self.assertIn("sudoers_rule", acc["missing"])
+        self.assertIn("hint", out)
+        self.assertIn("scripts/provision-cell.sh --apply --cell", out["hint"])
+        self.assertIn(self.cid, out["hint"])
+
+    def test_provision_check_ok_when_access_present(self):
+        c = self._mod()
+        # present sudoers file + working sudo probe => no hint
+        sp = self.root / "sudoers.d" / f"agentctl-cell-{self.cid}"
+        sp.parent.mkdir(parents=True)
+        sp.write_text("# rule\n")
+        c._tier2_sudo_enter_ok = lambda cell, timeout=5: True
+        class _R:
+            returncode = 0
+            stdout = "OK"
+            stderr = ""
+        orig_run = c.subprocess.run
+        try:
+            c.subprocess.run = lambda *a, **k: _R()
+            class _Args:
+                id = self.cid
+                check = True
+                apply = False
+                uninstall = False
+            import io, contextlib
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = c.cell_provision(_Args())
+        finally:
+            c.subprocess.run = orig_run
+        self.assertEqual(rc, 0)
+        out = json.loads(buf.getvalue())
+        self.assertTrue(out["controller_access"]["ok"])
+        self.assertTrue(out["controller_access"]["sudoers_rule"])
+        self.assertNotIn("hint", out)
+
+    def test_start_precheck_needs_root_when_sudoers_missing(self):
+        c = self._mod()
+        class _Args:
+            id = self.cid
+            only = None
+        import io, contextlib
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = c.cell_start(_Args())
+        self.assertEqual(rc, c._needs_root())
+        payload = json.loads(err.getvalue().strip().splitlines()[-1])
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"]["code"], "needs_root")
+        self.assertIn("sudoers_rule", payload["error"]["message"])
+        self.assertIn("scripts/provision-cell.sh --apply --cell", payload["error"]["message"])
+
+    def test_bootstrap_precheck_needs_root_when_sudoers_missing(self):
+        c = self._mod()
+        class _Args:
+            id = self.cid
+            only = None
+        import io, contextlib
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = c.cell_bootstrap(_Args())
+        self.assertEqual(rc, c._needs_root())
+        payload = json.loads(err.getvalue().strip().splitlines()[-1])
+        self.assertEqual(payload["error"]["code"], "needs_root")
+        self.assertIn("cannot bootstrap", payload["error"]["message"])
+
+    def test_start_precheck_passes_when_access_present(self):
+        # With the sudoers file present and the tree owned by us, the precheck
+        # itself returns None (the cell is allowed to proceed to comms).
+        c = self._mod()
+        sp = self.root / "sudoers.d" / f"agentctl-cell-{self.cid}"
+        sp.parent.mkdir(parents=True)
+        sp.write_text("# rule\n")
+        cell = json.loads((self.cdir / "cell.json").read_text())
+        self.assertIsNone(c._tier2_access_error(cell, "start"))
+
+    def test_start_precheck_missing_tree_owner(self):
+        # A cell tree owned by another uid (not the controller) is reported.
+        c = self._mod()
+        cell = json.loads((self.cdir / "cell.json").read_text())
+        import types
+        real_stat = os.stat
+        try:
+            def fake_stat(p, *a, **k):
+                if str(p) == str(self.cdir):
+                    return types.SimpleNamespace(st_uid=0)
+                return real_stat(p, *a, **k)
+            c.os = types.SimpleNamespace(stat=fake_stat, geteuid=os.geteuid,
+                                         access=os.access, R_OK=os.R_OK,
+                                         OSError=OSError)
+            acc = c._tier2_controller_access(cell)
+        finally:
+            c.os = os
+        self.assertFalse(acc["owns_tree"])
+        self.assertIn("tree_owner", acc["missing"])
