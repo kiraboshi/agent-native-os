@@ -732,3 +732,8 @@
  (name test_dsh_http_contract)
  (modules test_dsh_http_contract)
  (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_dsh_session_contract)
+ (modules test_dsh_session_contract)
+ (libraries agentctl_core yojson unix str))
