@@ -1,11 +1,12 @@
 # llmproxy (OCaml)
 
-An OCaml implementation of the in-house LLM gateway described in
-[`docs/llmproxy.md`](../../docs/llmproxy.md). It is a drop-in replacement for
-`src/llmproxy.py`: same CLI, same state directory layout (providers.json,
-pricing.json, keys.json, ledger.jsonl), same ledger record format and the
-same HTTP surface (`/health`, `/p/<provider>/...`, transparent pass-through
-with SSE relay and usage metering).
+The in-house LLM gateway described in
+[`docs/llmproxy.md`](../../docs/llmproxy.md): a transparent proxy with a
+provider registry, pricing table, proxy keys, a hash-chained usage ledger
+and the dashboard (`/ui`). State directory layout (providers.json,
+pricing.json, keys.json, ledger.jsonl) and the HTTP surface (`/health`,
+`/ui`, `/p/<provider>/...`, transparent pass-through with SSE relay and
+usage metering).
 
 ## Building
 
