@@ -3,4 +3,6 @@ let with_root f = let d=Filename.temp_file "agentctl-bridge-" "" in Sys.remove d
 let () = with_root (fun root ->
   let r = Cell_bridge_service.status ~root in
   check (Json_util.bool_default "ok" r false) "status";
+  let m = Cell_bridge_service.envelope_mac ~key:"k" ~body:"b" in
+  check (Cell_bridge_service.verify_envelope ~key:"k" ~body:"b" ~mac:m) "mac";
   print_endline "ok - cell bridge service")
