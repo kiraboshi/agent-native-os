@@ -3442,7 +3442,7 @@ def main(argv: list[str] | None = None) -> int:
                             "gc", "init-spec", "comms", "dsh", "bootstrap",
                             "provision", "audit", "mirror", "quota",
                             "evidence", "start", "stop", "snapshot", "clone",
-                            "reprovision", "fleet", "bridge"])
+                            "reprovision", "fleet", "bridge", "doctor"])
     p.add_argument("cell_sub", nargs="?",
                    help="sub-action for comms (start|stop|status|register|"
                         "snapshot), dsh (init|start|stop), audit (verify), "

@@ -978,5 +978,35 @@ class SharedVhostHostConfigTests(CliLifecycleTests):
         self.assertIn("refresh_bytes", mod)
 
 
+class CellDoctorAndRegisterTests(CliLifecycleTests):
+    def test_doctor_reports_dependencies(self):
+        r = run_cli(self.root, "cell", "doctor")
+        out = self._json(r)
+        names = {c["name"] for c in out["checks"]}
+        self.assertIn("prosody", names)
+        self.assertIn("bwrap", names)
+        self.assertIn("seccomp", names)
+        self.assertIn("shared-vhost-quota-module", names)
+        for c in out["checks"]:
+            self.assertIn("ok", c)
+            self.assertIn("required", c)
+
+    def test_shared_vhost_register_enforces_account_budget(self):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        c["xmpp"]["shared_accounts_max"] = 1
+        p.write_text(json.dumps(c, indent=2))
+        run_cli(self.root, "cell", "comms", "shared-vhost", "render")
+        r1 = run_cli(self.root, "cell", "comms", "register", cid, "--name", "u1")
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        r2 = run_cli(self.root, "cell", "comms", "register", cid, "--name", "u2")
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("budget_exceeded", r2.stdout + r2.stderr)
+        chain = (self.root / "cells" / cid / "audit" / "cell.jsonl").read_text()
+        self.assertIn("budget_exceeded", chain)
+
+
 if __name__ == "__main__":
     unittest.main()

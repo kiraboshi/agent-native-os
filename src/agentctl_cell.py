@@ -2092,10 +2092,35 @@ def comms_register(args) -> int:
     cid = _cid(args)
     cell = _read_cell(cid)
     cdir = _cell_dir(cid)
-    cfg = cdir / "comms" / "prosody" / "prosody.cfg.lua"
-    if not cfg.exists():
-        return _err("comms not rendered yet; run cell comms start first",
-                    "bad_state")
+    shared_vhost = (cell.get("xmpp") or {}).get("mode") == "shared-vhost"
+    if shared_vhost:
+        # shared-vhost: accounts live in the shared daemon's config/data dir
+        cfg = render_shared_prosody_cfg()
+        if not cfg.exists():
+            return _err("shared-vhost config not rendered; run cell comms "
+                        "shared-vhost render first", "bad_state")
+        # controller-side budget check for the new account: registering
+        # adds one, so refuse when at/over the account cap (the in-daemon
+        # quota also enforces on in-band registration).
+        bcheck = _shared_vhost_budget_check(cell)
+        at_cap = (bcheck["accounts_max"]
+                  and bcheck["accounts"] >= bcheck["accounts_max"])
+        if not bcheck["ok"] or at_cap:
+            over = list(bcheck["over"])
+            if at_cap and "accounts" not in over:
+                over.append("accounts")
+            _audit(cid, "budget_exceeded",
+                   {"scope": "shared-vhost-account", "over": over, **bcheck})
+            return _err(
+                f"shared-vhost budget exceeded ({', '.join(over)}): "
+                f"accounts {bcheck['accounts']}/{bcheck['accounts_max']}, "
+                f"bytes {bcheck['bytes']}/{bcheck['bytes_max']}",
+                "budget_exceeded")
+    else:
+        cfg = cdir / "comms" / "prosody" / "prosody.cfg.lua"
+        if not cfg.exists():
+            return _err("comms not rendered yet; run cell comms start first",
+                        "bad_state")
     name = getattr(args, "name", None)
     if not name:
         return _err("--name required", "usage", 2)
@@ -3670,6 +3695,48 @@ def _fleet_once(_args) -> int:
     return 0
 
 
+def cell_doctor(args) -> int:
+    """Preflight the cell runtime dependencies (spec/cell.md §11).
+
+    Reports what the cell stack needs on the host so an operator can install
+    missing pieces: prosody + prosodyctl (XMPP), the msgboard source, bubblewrap
+    (tier-1 sandbox), nftables (egress), and seccomp support. Exits non-zero
+    when a required dependency is missing.
+    """
+    checks: list[dict[str, Any]] = []
+
+    def add(name: str, ok: bool, detail: str, required: bool = True) -> None:
+        checks.append({"name": name, "ok": ok, "detail": detail,
+                       "required": required})
+
+    p = shutil.which("prosody")
+    add("prosody", bool(p), p or "not found on PATH (apt install prosody)")
+    pc = shutil.which("prosodyctl")
+    add("prosodyctl", bool(pc),
+        pc or "not found on PATH (apt install prosody)")
+    try:
+        mb = _msgboard_source()
+    except Exception:
+        mb = None
+    add("msgboard", mb is not None,
+        str(mb[0]) if mb else "msgboard source not found (set MSGBOARD_SOURCE)")
+    bwrap = shutil.which("bwrap")
+    add("bwrap", bool(bwrap),
+        bwrap or "not found on PATH (apt install bubblewrap)")
+    nft = shutil.which("nft")
+    add("nft", bool(nft), nft or "not found on PATH (apt install nftables)",
+        required=False)
+    sec = _seccomp_supported()
+    add("seccomp", sec, "BPF seccomp supported" if sec else
+        "not supported (tier-1 isolation degrades)")
+    # optional: shared-vhost prosody module present
+    mod = _checkout_root() / "spec" / "prosody-modules" / "mod_cell_quota.lua"
+    add("shared-vhost-quota-module", mod.exists(), str(mod))
+    required_ok = all(c["ok"] for c in checks if c["required"])
+    print(json.dumps({"ok": required_ok, "checks": checks}, indent=2))
+    return 0 if required_ok else 1
+
+
 def fleet_status(args) -> int:
     if getattr(args, "watch", False):
         interval = float(getattr(args, "interval", 2.0) or 2.0)
@@ -3899,4 +3966,6 @@ def cmd_cell(args, g: dict[str, Any]) -> int:
         return cell_reprovision(args)
     if action == "fleet":
         return fleet_status(args)
+    if action == "doctor":
+        return cell_doctor(args)
     raise SystemExit(f"agentctl cell: unknown action {action}")
