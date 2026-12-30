@@ -842,5 +842,98 @@ class SharedVhostBudgetTests(CliLifecycleTests):
         self.assertFalse(st["health"]["shared_budget"]["ok"])
 
 
+class SharedVhostQuotaModuleTests(CliLifecycleTests):
+    def test_quota_module_lua_parses(self):
+        mod = ROOT / "spec" / "prosody-modules" / "mod_cell_quota.lua"
+        self.assertTrue(mod.exists())
+        if shutil.which("luac"):
+            r = subprocess.run(["luac", "-p", str(mod)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_shared_vhost_config_has_quota_options_and_plugin_path(self):
+        cid = self._create()
+        p = self.root / "cells" / cid / "cell.json"
+        c = json.loads(p.read_text())
+        c.setdefault("xmpp", {})["mode"] = "shared-vhost"
+        c["xmpp"]["shared_accounts_max"] = 7
+        c["xmpp"]["shared_bytes_max"] = 12345
+        p.write_text(json.dumps(c, indent=2))
+        r = run_cli(self.root, "cell", "comms", "shared-vhost", "render")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        host = (self.root / "runtime" / "xmpp-shared" /
+                "prosody.cfg.lua").read_text()
+        self.assertIn("plugin_paths", host)
+        inc = (self.root / "runtime" / "xmpp-shared" / "vhosts" /
+               f"{cid}.cfg.lua").read_text()
+        self.assertIn("cell_quota", inc)
+        self.assertIn("cell_quota_accounts_max = 7", inc)
+        self.assertIn("cell_quota_bytes_max = 12345", inc)
+        self.assertIn("cell_quota_data_dir", inc)
+
+    def test_quota_module_enforces_account_quota_in_prosody(self):
+        if not shutil.which("prosody"):
+            self.skipTest("prosody not installed")
+        import socket, time, subprocess as sp
+        tmp = Path(tempfile.mkdtemp(prefix="cellqm-"))
+        try:
+            (tmp / "data" / "c1").mkdir(parents=True)
+            cfg = tmp / "prosody.cfg.lua"
+            cfg.write_text(
+                f'daemonize = false\npidfile = "{tmp}/prosody.pid"\n'
+                f'data_path = "{tmp}/data"\ninterfaces = {{ "127.0.0.1" }}\n'
+                f'c2s_ports = {{ 15299 }}\ns2s_ports = {{}}\n'
+                f'http_ports = {{}}\nallow_unencrypted_plain_auth = true\n'
+                f'c2s_require_encryption = false\n'
+                f'modules_enabled = {{ "roster", "saslauth", "mam", '
+                f'"offline", "register" }}\n'
+                f'modules_disabled = {{ "s2s" }}\n'
+                f'plugin_paths = {{ "{ROOT / "spec" / "prosody-modules"}" }}\n'
+                f'log = {{ info = "{tmp}/prosody.log" }}\n'
+                f'VirtualHost "c1.test"\n'
+                f'  data_path = "{tmp}/data/c1"\n'
+                f'  modules_enabled = {{ "roster", "saslauth", "mam", '
+                f'"offline", "register", "cell_quota" }}\n'
+                f'  allow_registration = true\n'
+                f'  cell_quota_accounts_max = 1\n'
+                f'  cell_quota_bytes_max = 1000000\n'
+                f'  cell_quota_data_dir = "{tmp}/data/c1"\n')
+            p = sp.Popen(["prosody", "--config", str(cfg), "-F"],
+                         stdout=open(tmp / "out.log", "w"),
+                         stderr=sp.STDOUT)
+            try:
+                time.sleep(3)
+
+                def register(user):
+                    s = socket.create_connection(("127.0.0.1", 15299),
+                                                 timeout=5)
+                    s.sendall(b'<stream:stream to="c1.test" '
+                              b'xmlns="jabber:client" '
+                              b'xmlns:stream="http://etherx.jabber.org/streams" '
+                              b'version="1.0">')
+                    time.sleep(0.4)
+                    s.recv(65536)
+                    s.sendall(
+                        f'<iq type="set" id="r1"><query '
+                        f'xmlns="jabber:iq:register"><username>{user}'
+                        f'</username><password>pw</password></query></iq>'
+                        .encode())
+                    time.sleep(0.4)
+                    d = s.recv(65536).decode("utf-8", "ignore")
+                    s.close()
+                    return d
+
+                self.assertNotIn("error", register("a1"))
+                self.assertIn("policy-violation", register("a2"))
+            finally:
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except Exception:
+                    p.kill()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

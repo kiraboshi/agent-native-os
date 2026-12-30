@@ -849,13 +849,22 @@ def _render_shared_vhost_cfg(cell: dict[str, Any]) -> Path:
     """
     dom = cell["xmpp"]["domain"]
     shared = _shared_xmpp_dir()
+    xmpp = cell.get("xmpp") or {}
+    acc_max = int(xmpp.get("shared_accounts_max", 50) or 0)
+    bytes_max = int(xmpp.get("shared_bytes_max", 100 * 1024 * 1024) or 0)
+    data_dir = shared / "data" / cell["id"]
+    data_dir.mkdir(parents=True, exist_ok=True)
     inc = shared / "vhosts" / f"{cell['id']}.cfg.lua"
     inc.parent.mkdir(parents=True, exist_ok=True)
     inc.write_text(
         f'VirtualHost "{dom}"\n'
-        f'  data_path = "{shared / "data" / cell["id"]}"\n'
-        f'  modules_enabled = {{ "roster", "saslauth", "mam", "offline" }}\n'
+        f'  data_path = "{data_dir}"\n'
+        f'  modules_enabled = {{ "roster", "saslauth", "mam", "offline", '
+        f'"cell_quota" }}\n'
         f'  modules_disabled = {{ "s2s" }}\n'
+        f'  cell_quota_accounts_max = {acc_max}\n'
+        f'  cell_quota_bytes_max = {bytes_max}\n'
+        f'  cell_quota_data_dir = "{data_dir}"\n'
         f'Component "conference.{dom}" "muc"\n'
         f'  name = "Cell {cell["id"]} conferences"\n')
     return inc
@@ -889,6 +898,7 @@ def render_shared_prosody_cfg() -> Path:
         "-- Shared-vhost Prosody config (agentctl cell comms shared-vhost).",
         "-- One daemon; one VirtualHost per cell. Generated, never hand-edited.",
         "daemonize = false",
+        f'plugin_paths = {{ "{_checkout_root() / "spec" / "prosody-modules"}" }}',
         f'pidfile = "{shared / "prosody.pid"}"',
         f'data_path = "{shared / "data"}"',
         'interfaces = { "127.0.0.1" }',
