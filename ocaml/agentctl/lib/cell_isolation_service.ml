@@ -1,0 +1,25 @@
+(** P2 cell isolation argv builder and effective isolation state. *)
+
+let checkout_root () = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT")
+
+let policy_of_cell cell = match Json_util.member "network" cell with Some n -> Json_util.string_default "policy" n "loopback-only" | None -> "loopback-only"
+
+let bwrap_available () =
+  let path = Option.value ~default:"/usr/bin:/bin" (Sys.getenv_opt "PATH") in
+  String.split_on_char ':' path |> List.exists (fun d -> Sys.file_exists (Filename.concat d "bwrap"))
+
+let active ~cell = Sys.getenv_opt "AGENTCTL_OCAML_ISOLATION" = Some "1" && policy_of_cell cell <> "none" && bwrap_available ()
+
+let wrap ~cell_id ~cell argv =
+  if not (active ~cell) then argv
+  else
+    let cell_dir = match Json_util.member "root" cell with Some (`String r) -> r | _ -> "" in
+    if cell_dir = "" then argv
+    else
+      let tier = Json_util.string_default "tier" cell "same-uid" in
+      let uid = Json_util.int_default "uid" cell 0 in
+      let gid = Json_util.int_default "gid" cell 0 in
+      Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root:(Unix.geteuid () = 0) ~tier ~uid ~gid argv
+
+let record ~cell =
+  Policy.isolation_record ~tier:(Json_util.string_default "tier" cell "same-uid") ~active:(active ~cell) ~cgroup_applied:false ~seccomp_supported:(Sys.file_exists "/proc/self/status")
