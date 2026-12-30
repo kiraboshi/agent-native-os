@@ -7,7 +7,7 @@ let health_update ~now ~gap_timeout ~last_hb =
   let cells =
     List.map
       (fun (cid, t) ->
-        let age = Float.round (max 0.0 (now -. t)) in
+        let age = Json_util.round3 (max 0.0 (now -. t)) in
         ( cid,
           `Assoc
             [
@@ -30,7 +30,7 @@ let status_response ~data ~now ~gap_timeout =
               | Some (`Int x) -> float_of_int x
               | _ -> 0.0
             in
-            let age = Float.round (max 0.0 (now -. t)) in
+            let age = Json_util.round3 (max 0.0 (now -. t)) in
             ( cid,
               `Assoc
                 (("age_seconds", `Float age)

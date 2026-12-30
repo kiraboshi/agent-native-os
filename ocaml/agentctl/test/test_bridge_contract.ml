@@ -8,6 +8,9 @@ let test_bridge () =
   check (Json_util.member "cells" h <> None) "update";
   let c = Option.get (Json_util.member "c" (Option.get (Json_util.member "cells" h))) in
   check (Json_util.bool_default "gap" c false) "update gap";
+  let h2 = Bridge_contract.health_update ~now:10.1234 ~gap_timeout:5.0 ~last_hb:[ ("c", 0.0) ] in
+  let c2 = Option.get (Json_util.member "c" (Option.get (Json_util.member "cells" h2))) in
+  check (match Json_util.member "age_seconds" c2 with Some (`Float f) -> abs_float (f -. 10.123) < 0.0001 | _ -> false) "round3";
   let data = `Assoc [ ("updated_at", `Float 1.0); ("cells", `Assoc [ ("c", `Assoc [ ("last_heartbeat", `Float 0.0); ("extra", `Bool true) ]) ]) ] in
   let st = Bridge_contract.status_response ~data ~now:10.0 ~gap_timeout:2.0 in
   check (Json_util.member "updated_at" st <> None) "preserve";
