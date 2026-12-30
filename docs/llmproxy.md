@@ -77,7 +77,9 @@ side-effect broker or a secrets custodian later.
   pushed as `data: {usage record}` (the same fields the ledger records), with
   a `: keep-alive` comment every 15s. The dashboard's Live button subscribes
   to it and refreshes the summary on each event, falling back to polling if
-  EventSource is unavailable.
+  EventSource is unavailable. Both the Python and OCaml servers serve this
+  stream (the OCaml one via Cohttp_eio's `Expert response action, writing
+  chunked framing and flushing per event).
 
 Clients (DSH cell profiles) point `baseURL` at `http://127.0.0.1:<port>` and
 use a proxy key as the API key. The real provider key stays in the state
