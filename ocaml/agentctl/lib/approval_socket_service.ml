@@ -35,12 +35,15 @@ let serve ~root ~timeout =
   Unix.bind srv (Unix.ADDR_UNIX sock);
   Unix.chmod sock 0o600;
   Unix.listen srv 16;
-  let deadline = if timeout <= 0.0 then infinity else Unix.gettimeofday () +. timeout in
+  let deadline = if timeout <= 0.0 then Unix.gettimeofday () +. 0.05 else Unix.gettimeofday () +. timeout in
+  Unix.setsockopt_float srv Unix.SO_RCVTIMEO 0.1;
   let rec loop () =
     if Unix.gettimeofday () >= deadline then (Unix.close srv; (try Unix.unlink sock with _ -> ()))
     else
-      let fd, _ = Unix.accept srv in
-      (try serve_one ~root ~now:(Unix.gettimeofday ()) fd with _ -> (try Unix.close fd with _ -> ()));
-      loop ()
+      try
+        let fd, _ = Unix.accept srv in
+        (try serve_one ~root ~now:(Unix.gettimeofday ()) fd with _ -> (try Unix.close fd with _ -> ()));
+        loop ()
+      with Unix.Unix_error ((Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.EINTR), _, _) -> Unix.sleepf 0.02; loop ()
   in
   loop ()

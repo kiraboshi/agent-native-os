@@ -1041,3 +1041,9 @@
  (name test_approval_cli_service)
  (modules test_approval_cli_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_ui_cli_service)
+ (modules test_approval_ui_cli_service)
+ (libraries agentctl_core yojson unix str))
