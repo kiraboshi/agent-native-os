@@ -272,3 +272,8 @@
  (name test_host_audit)
  (modules test_host_audit)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_approval_lifecycle)
+ (modules test_approval_lifecycle)
+ (libraries agentctl_core yojson unix))
