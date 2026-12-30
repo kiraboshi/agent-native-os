@@ -18,6 +18,15 @@ let test_bridge () =
   let c = Option.get (Json_util.member "c" cells) in
   check (Json_util.bool_default "extra" c false) "extra";
   check (Json_util.bool_default "gap" c false) "gap";
+  let root = Filename.temp_file "agentctl-bridge-health-" "" in
+  Sys.remove root;
+  Unix.mkdir root 0o700;
+  let runtime = Filename.concat root "runtime" in
+  ignore (Bridge_contract.write_health ~runtime ~now:10.0 ~gap_timeout:2.0 ~last_hb:[ ("c", 0.0) ]);
+  let from_file = Bridge_contract.status_from_file ~runtime ~now:10.0 in
+  let fc = Option.get (Json_util.member "c" (Option.get (Json_util.member "cells" from_file))) in
+  check (Json_util.bool_default "gap" fc false) "file gap";
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote root)));
   let r = Bridge_contract.listen_response ~received:2 in
   check (Json_util.int_default "received" r 0 = 2) "listen";
   check (Bridge_contract.max_datagram_bytes = 1048576) "bytes";
