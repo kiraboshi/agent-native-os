@@ -57,7 +57,7 @@ let validation_error (r : request) : (unit, Yojson.Safe.t) result =
     Error (Json_util.error "unknown_action" ("unknown cell action: " ^ r.action))
   else
   let needs_id =
-    List.mem r.action [ "status"; "show"; "start"; "stop"; "destroy"; "bootstrap"; "provision"; "quota_show"; "dsh_session"; "prompt"; "exec" ]
+    List.mem r.action [ "status"; "show"; "start"; "stop"; "destroy"; "bootstrap"; "provision"; "quota_show"; "dsh_session" ]
   in
   if needs_id && r.cell_id = None then
     Error (Json_util.error "cell_id_required" (Printf.sprintf "cell action '%s' needs cell_id" r.action))

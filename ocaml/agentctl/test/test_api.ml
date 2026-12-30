@@ -13,6 +13,10 @@ let test_validation () =
   check (match Api.validation_error r with Error _ -> true | _ -> false) "exec";
   let r = req "prompt" (`Assoc [ ("cell_id", `String "c-00000001") ]) in
   check (match Api.validation_error r with Error _ -> true | _ -> false) "prompt";
+  let r = req "prompt" (`Assoc [ ("text", `String "hi") ]) in
+  check (Api.validation_error r = Ok ()) "prompt without id";
+  let r = req "exec" (`Assoc [ ("command", `List [ `String "true" ]) ]) in
+  check (Api.validation_error r = Ok ()) "exec without id";
   let r = req "list" (`Assoc []) in
   check (Api.validation_error r = Ok ()) "list ok";
   let r = req "bogus" (`Assoc []) in
