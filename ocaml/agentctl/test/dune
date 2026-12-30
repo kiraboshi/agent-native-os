@@ -637,3 +637,8 @@
  (name test_quota_health_contract)
  (modules test_quota_health_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_env_contract)
+ (modules test_cell_env_contract)
+ (libraries agentctl_core yojson unix))
