@@ -951,3 +951,9 @@
  (name test_session_netns_service)
  (modules test_session_netns_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_egress_service)
+ (modules test_session_egress_service)
+ (libraries agentctl_core yojson unix str))
