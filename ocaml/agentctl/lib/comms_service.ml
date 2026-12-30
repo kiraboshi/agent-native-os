@@ -185,7 +185,7 @@ let start ~root ~cell_id ~cell =
           in
           let run = run_dir ~root cell_id in
           let cdir = State_store.cell_dir root cell_id in
-          let sup = Supervisor_service.spawn ~root ~cell_id ~services in
+          let sup = Supervisor_service.spawn ~env:(Some env) ~root ~cell_id ~services in
           ignore (cdir, run, sup);
           sup)
         else (

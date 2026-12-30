@@ -34,15 +34,21 @@ let stop ~root ~cell_id ~name =
   control ~root ~cell_id ~action:"stop" ~name ~cmd:[] ~env:None ~timeout:15.0
 
 
-let spawn ~root ~cell_id ~services =
+let spawn ~env ~root ~cell_id ~services =
   let cdir = State_store.cell_dir root cell_id in
   let run = Filename.concat cdir "run" in
   State_store.rec_mkdir run;
   let checkout = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT") in
   let supervisor_bin = Filename.concat checkout "src/cell_supervisor.py" in
-  let python = Option.value ~default:"python3" (Sys.getenv_opt "AGENTCTL_PYTHON") in
-  let argv = Supervisor_contract.supervisor_argv ~python ~supervisor_bin ~run_dir:cdir ~log:(Filename.concat run "supervisor.log") ~cgroup:None services in
-  let pid = Host_executor.spawn_detached ~argv ~log_path:(Filename.concat run "supervisor.out.log") ~pidfile:(Supervisor_contract.supervisor_pid_path ~run_dir:run) in
+  let python = if Sys.file_exists "/usr/bin/python3" then "/usr/bin/python3" else Option.value ~default:"python3" (Sys.getenv_opt "AGENTCTL_PYTHON") in
+  let base = Supervisor_contract.supervisor_argv ~python ~supervisor_bin ~run_dir:cdir ~log:(Filename.concat run "supervisor.log") ~cgroup:None services in
+  let cell = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> `Assoc [] in
+  let argv = Cell_isolation_service.wrap ~cell_id ~cell base in
+  let pid =
+    match env with
+    | Some e -> Host_executor.spawn_detached_env ~argv ~env:e ~log_path:(Filename.concat run "supervisor.out.log") ~pidfile:(Supervisor_contract.supervisor_pid_path ~run_dir:run)
+    | None -> Host_executor.spawn_detached ~argv ~log_path:(Filename.concat run "supervisor.out.log") ~pidfile:(Supervisor_contract.supervisor_pid_path ~run_dir:run)
+  in
   pid
 
 let stop_supervisor ~root ~cell_id =
