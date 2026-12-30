@@ -7,5 +7,5 @@ let () = with_root (fun root ->
   | Ok cell ->
       let cid = Json_util.string_default "id" cell "" in
       let r = Cell_reprovision_service.run ~root ~cell_id:cid in
-      check (match r with Ok j -> Json_util.bool_default "reprovisioned" j false | Error _ -> false) "reprovision";
+      check (match r with Ok (_, j) -> Json_util.bool_default "reprovisioned" j false | Error _ -> false) "reprovision";
       print_endline "ok - cell reprovision service")

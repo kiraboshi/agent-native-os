@@ -342,7 +342,10 @@ let shared_vhost_t = Term.(const shared_vhost $ root_arg_cell $ shared_vhost_mod
 let comms_shared_vhost root mode _cid =
   let j = Shared_vhost_service.run ~root ~mode in
   print_json j;
-  if Json_util.bool_default "ok" j false then 0 else 1
+  (match mode with
+  | "check" -> if Json_util.bool_default "ok" j false then 0 else 1
+  | "status" | "render" | "start" | "stop" -> 0
+  | _ -> 0)
 let comms_name_arg = Arg.(value & opt string "" & info [ "name" ] ~docv:"NAME")
 let comms_shared_mode_arg = Arg.(value & pos 0 string "status" & info [] ~docv:"MODE")
 let comms_shared_cell_arg = Arg.(value & pos 1 (some string) None & info [] ~docv:"CELL_ID")
@@ -420,7 +423,7 @@ let cell_clone_t = Term.(const cell_clone $ root_arg_cell $ cell_id_arg $ cell_t
 
 let cell_reprovision root cid =
   match Cell_reprovision_service.run ~root ~cell_id:cid with
-  | Ok j -> print_json j; 0
+  | Ok (init_j, j) -> print_json init_j; print_json j; 0
   | Error e -> fail "reprovision_error" e
 let cell_reprovision_t = Term.(const cell_reprovision $ root_arg_cell $ cell_id_arg)
 

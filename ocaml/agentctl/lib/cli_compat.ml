@@ -103,11 +103,32 @@ let normalize argv =
         | _ -> [ "cell"; action ]
       in
       let rest_args = if List.mem action pass_through_actions then cleaned else rest_args in
+      (* cell provision flags -> --mode *)
+      let rest_args =
+        if action = "provision" then
+          let mode = ref None in
+          let rec scan = function
+            | [] -> ()
+            | "--check" :: r -> mode := Some "check"; scan r
+            | "--apply" :: r -> mode := Some "apply"; scan r
+            | "--uninstall" :: r -> mode := Some "uninstall"; scan r
+            | _ :: r -> scan r
+          in
+          scan rest_args;
+          match !mode with
+          | Some m -> [ "--mode"; m ] @ List.filter (fun a -> a <> "--check" && a <> "--apply" && a <> "--uninstall") rest_args
+          | None -> rest_args
+        else rest_args
+      in
       let pos, flags = split_positionals_flags rest_args in
       let pos = match !id with Some v -> pos @ [ v ] | None -> pos in
       if action = "bridge" then
         let extra = match !id with Some v -> [ "--cell"; v ] | None -> [] in
         base @ pos @ flags @ extra @ global_args
+      else if action = "exec" then
+        let id_args = match !id with Some v -> [ v ] | None -> [] in
+        let flags = List.filter (fun a -> a <> "--") flags in
+        base @ id_args @ flags @ global_args @ [ "--" ] @ pos
       else base @ pos @ flags @ global_args
   | "exec" :: tail ->
       let id = ref None in

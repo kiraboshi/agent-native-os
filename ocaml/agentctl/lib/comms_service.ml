@@ -140,9 +140,8 @@ let start ~root ~cell_id ~cell =
   if not (List.mem status [ "created"; "provisioned"; "stopped"; "active" ]) then
     Comms_commands_contract.bad_state_error ~status
   else
-    let c2s = port_of_cell cell "xmpp_c2s" 5222 in
-    let mport = port_of_cell cell "msgboard" 8080 in
     let iso = Cell_isolation_service.active ~cell in
+    let c2s, mport = if iso then (5222, 8080) else (port_of_cell cell "xmpp_c2s" 5222, port_of_cell cell "msgboard" 8080) in
     let xmpp = match Json_util.member "xmpp" cell with Some x -> x | None -> `Assoc [] in
     let shared_vhost = Json_util.string_default "mode" xmpp "" = "shared-vhost" in
     let budget =
@@ -203,11 +202,22 @@ let start ~root ~cell_id ~cell =
       if not ok then Json_util.error "comms_failed" (Printf.sprintf "prosody did not open %d in 20s" c2s)
       else (
         ignore (Msgboard_service.start ~root ~cell_id ~cell);
-        ensure_accounts ~root ~cell_id ~cell [ "cell-lead"; "cell-controller" ];
+        let started = ref [] in
+        started := [ ("prosody", `Assoc [ ("c2s_port", `Int c2s); ("domain", `String (domain_of_cell cell)) ]) ];
+        started := !started @ [ ("msgboard", `Assoc [ ("port", `Int mport); ("operator_token", `String (Filename.concat (Msgboard_service.board_data_dir ~root ~cell_id) "operator.token")) ]) ];
+        started := !started @ [ ("supervisor_pid", `Int supervisor_pid) ];
+        let accounts_error = ref None in
+        (try ensure_accounts ~root ~cell_id ~cell [ "cell-lead"; "cell-controller" ];
+             let lead_tok = Msgboard_service.issue_agent_token ~root ~cell_id ~agent_name:"cell-lead" in
+             let ctl_tok = Msgboard_service.issue_agent_token ~root ~cell_id ~agent_name:"cell-controller" in
+             started := !started @ [ ("msgboard_tokens", `Assoc [ ("cell-lead", `Bool (lead_tok <> None)); ("cell-controller", `Bool (ctl_tok <> None)) ]) ]
+         with e -> accounts_error := Some (Printexc.to_string e));
+        (match !accounts_error with Some e -> started := !started @ [ ("accounts_error", `String e) ] | None -> ());
+        let started = `Assoc !started in
         let updated = Comms_commands_contract.active_status_update ~cell ~last_activity:(Json_util.now_iso ()) in
         State_store.write_cell root cell_id updated;
-        ignore (Audit_store.append_cell root cell_id ~action:"comms.start" ~detail:(`Assoc [ ("c2s_port", `Int c2s); ("pid", `Int supervisor_pid) ]));
-        Json_util.with_ok true (Comms_commands_contract.start_ok ~cell_id ~c2s ~msgboard:mport))
+        ignore (Audit_store.append_cell root cell_id ~action:"comms.start" ~detail:started);
+        `Assoc [ ("ok", `Bool true); ("cell", `String cell_id); ("started", started) ])
 
 let stop ~root ~cell_id ~cell =
   let stopped = Supervisor_service.stop_supervisor ~root ~cell_id in

@@ -59,9 +59,26 @@ let stage_msgboard ~root =
 let sandbox_python () =
   let home = Option.value ~default:"/root" (Sys.getenv_opt "HOME") in
   let cands = Msgboard_paths.sandbox_python_candidates home in
-  match List.find_opt (fun p -> Sys.file_exists p) cands with
+  let resolve p =
+    try
+      let real = Unix.realpath p in
+      if String.starts_with ~prefix:"/nix/store/" real && Sys.file_exists real then Some real else None
+    with _ -> None
+  in
+  match List.find_map resolve cands with
   | Some p -> Some p
-  | None -> None
+  | None ->
+      let hits =
+        try
+          Sys.readdir "/nix/store" |> Array.to_list
+          |> List.filter (fun n -> (try ignore (Str.search_forward (Str.regexp "python3-3[.]14") n 0); true with Not_found -> false))
+          |> List.sort String.compare
+          |> List.filter_map (fun n ->
+                 let p = Filename.concat (Filename.concat (Filename.concat "/nix/store" n) "bin") "python3.14" in
+                 if Sys.file_exists p then Some p else None)
+        with _ -> []
+      in
+      match hits with h :: _ -> Some h | [] -> None
 
 let argv_for ~root ~cell =
   if Cell_isolation_service.active ~cell then
