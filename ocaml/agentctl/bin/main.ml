@@ -51,7 +51,9 @@ let cell_audit root cid =
   print_json out;
   if Json_util.bool_default "ok" out false then 0 else 1
 
-let cell_mirror root cid =
+let cell_mirror root cid sub socket timeout =
+  if sub = "listen" then (print_json (Cell_mirror_service.listen ~root ~socket ~timeout); 0)
+  else
   let cell = load_cell root cid in
   let cdir = State_store.cell_dir root cid in
   let spool = Filename.concat (Filename.concat cdir "mirror") "spool" in
@@ -318,7 +320,10 @@ let cell_dsh_cmd =
 let cell_list_t = Term.(const cell_list $ root_arg_cell)
 let cell_show_t = Term.(const cell_show $ root_arg_cell $ cell_id_arg)
 let cell_audit_t = Term.(const cell_audit $ root_arg_cell $ cell_id_arg)
-let cell_mirror_t = Term.(const cell_mirror $ root_arg_cell $ cell_id_arg)
+let cell_mirror_sub_arg = Arg.(value & opt string "status" & info [] ~docv:"ACTION")
+let cell_mirror_socket_arg = Arg.(value & opt (some string) None & info [ "mirror-socket" ] ~docv:"PATH")
+let cell_mirror_timeout_arg = Arg.(value & opt float 0.0 & info [ "timeout" ] ~docv:"SECONDS")
+let cell_mirror_t = Term.(const cell_mirror $ root_arg_cell $ cell_id_arg $ cell_mirror_sub_arg $ cell_mirror_socket_arg $ cell_mirror_timeout_arg)
 let cell_quota_t = Term.(const cell_quota_show $ root_arg_cell $ cell_id_arg)
 let cell_quota_proxy_t = Term.(const cell_quota_proxy $ root_arg_cell $ cell_id_arg)
 let cell_quota_stop_t = Term.(const cell_quota_stop $ root_arg_cell $ cell_id_arg)
