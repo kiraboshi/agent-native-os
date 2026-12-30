@@ -51,6 +51,7 @@ let run ~root ~sid =
          let xvfb = Option.value ~default:"Xvfb" (find_binary "Xvfb") in
          let dbus_bin = Option.value ~default:"dbus-daemon" (find_binary "dbus-daemon") in
          let dbus_sock = Printf.sprintf "/tmp/agentctl-%s-dbus.sock" sid in
+         let data = match Session_netns_service.start ~runtime ~sid data with Some npid -> update_pid runtime sid data "netns" npid | None -> data in
          let data = update_pid runtime sid data "dbus" (spawn ~runtime ~sid ~name:"dbus" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ]) ~env ~wait_port:None) in
          let xvfb_cmd = [ xvfb; Printf.sprintf ":%d" display; "-screen"; "0"; "1280x800x24"; "-auth"; xauth; "-nolisten"; "tcp"; "-noreset" ] in
          let data = update_pid runtime sid data "xvfb" (spawn ~runtime ~sid ~name:"xvfb" ~argv:(Session_isolation_service.wrap ~data ~cmd:xvfb_cmd) ~env ~wait_port:None) in
