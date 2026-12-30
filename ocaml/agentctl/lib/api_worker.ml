@@ -131,7 +131,7 @@ let handle_line ~root line =
              && List.for_all
                   (function
                     | `String s -> String.length s = 2
-                    | `List [ `String _; (`Int _ | `Float _ | `Bool _ | `String _ | `Null) ] -> true
+                    | `List [ `String _; _ ] -> true
                     | _ -> false)
                   xs ->
           let params =
