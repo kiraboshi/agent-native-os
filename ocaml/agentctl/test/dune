@@ -1107,3 +1107,9 @@
  (name test_cell_reprovision_service)
  (modules test_cell_reprovision_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_service)
+ (modules test_cell_bridge_service)
+ (libraries agentctl_core yojson unix str))
