@@ -14,7 +14,21 @@ let read_all fd =
 let request ~host ~port ~method_ ~path ~headers ~body ~timeout =
   let addr = Unix.ADDR_INET (Unix.inet_addr_of_string host, port) in
   let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
-  (try Unix.connect fd addr with e -> Unix.close fd; raise e);
+  (try
+     Unix.set_nonblock fd;
+     (try Unix.connect fd addr
+      with Unix.Unix_error (Unix.EINPROGRESS, _, _) | Unix.Unix_error (Unix.EWOULDBLOCK, _, _) -> ());
+     let wait () =
+       let r, w, _ = Unix.select [] [ fd ] [] timeout in
+       if w = [] && r = [] then raise (Unix.Unix_error (Unix.ETIMEDOUT, "connect", ""))
+       else
+         match Unix.getsockopt_error fd with
+         | Some e -> raise (Unix.Unix_error (e, "connect", ""))
+         | None -> ()
+     in
+     wait ();
+     Unix.clear_nonblock fd
+   with e -> Unix.close fd; raise e);
   (try Unix.setsockopt_float fd Unix.SO_RCVTIMEO timeout with Unix.Unix_error _ -> ());
   (try Unix.setsockopt_float fd Unix.SO_SNDTIMEO timeout with Unix.Unix_error _ -> ());
   let body = Option.value ~default:"" body in

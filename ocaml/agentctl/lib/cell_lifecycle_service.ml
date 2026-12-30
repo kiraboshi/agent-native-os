@@ -18,12 +18,7 @@ let port_of_cell cell name default =
   | Some (`Assoc f) -> (match List.assoc_opt name f with Some (`Int i) -> i | _ -> default)
   | _ -> default
 
-let port_open ~port =
-  try
-    let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
-    (try Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port)); Unix.close fd; true
-     with e -> Unix.close fd; raise e)
-  with _ -> false
+let port_open ~port = Net_probe.tcp_open ~host:"127.0.0.1" ~port ~timeout:0.5
 
 let comms_ports ~cell =
   (port_of_cell cell "xmpp_c2s" 5222, port_of_cell cell "msgboard" 8080)

@@ -139,7 +139,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'dsh_session' needs cell_id"
           | Some cid -> Json_util.with_ok true (Dsh_service.session ~root ~cell_id:cid))
-      | "doctor" -> Json_util.with_ok true (Cell_bootstrap.doctor_checks ~checks:[])
+      | "doctor" -> Json_util.with_ok true (Cell_doctor_service.run ~root ())
       | _ -> Json_util.error "unknown_action" ("unknown cell action: " ^ r.action))
 
 let handle_line ~root line =

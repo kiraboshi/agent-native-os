@@ -3,15 +3,7 @@
 let runtime root = Filename.concat root "runtime"
 let cells_root root = Filename.concat root "cells"
 
-let tcp_probe ~host ~port =
-  if host = "" || port <= 0 then false
-  else
-    try
-      let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
-      Unix.setsockopt_float fd Unix.SO_RCVTIMEO 0.5;
-      Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_of_string host, port));
-      Unix.close fd; true
-    with _ -> false
+let tcp_probe ~host ~port = Net_probe.tcp_open ~host ~port ~timeout:0.5
 
 let bridge_interface_present () =
   let rc, _, _ = Cell_provision_service.run_command [| "/usr/bin/env"; "sh"; "-c"; "ip link show agentctl-cells0 >/dev/null 2>&1" |] in

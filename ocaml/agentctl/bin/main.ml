@@ -175,8 +175,8 @@ let bootstrap_online_timeout_arg = Arg.(value & opt float 60.0 & info [ "online-
 let bootstrap_skip_online_wait_arg = Arg.(value & flag & info [ "skip-online-wait" ] ~doc:"Skip waiting for cell.online")
 let cell_bootstrap_t = Term.(const cell_bootstrap $ root_arg_cell $ cell_id_arg $ bootstrap_only_arg $ bootstrap_online_timeout_arg $ bootstrap_skip_online_wait_arg)
 
-let cell_doctor _root =
-  let j = Cell_doctor_service.run () in
+let cell_doctor root =
+  let j = Cell_doctor_service.run ~root () in
   print_json j;
   if Json_util.bool_default "ok" j false then 0 else 1
 
@@ -308,11 +308,11 @@ let cell_dsh_cmd =
 let cell_list_t = Term.(const cell_list $ root_arg_cell)
 let cell_show_t = Term.(const cell_show $ root_arg_cell $ cell_id_arg)
 let cell_audit_t = Term.(const cell_audit $ root_arg_cell $ cell_id_arg)
-let cell_mirror_sub_arg = Arg.(value & opt string "status" & info [] ~docv:"ACTION")
+let cell_mirror_sub_arg = Arg.(value & pos 0 string "status" & info [] ~docv:"ACTION")
 let cell_mirror_socket_arg = Arg.(value & opt (some string) None & info [ "mirror-socket" ] ~docv:"PATH")
 let cell_mirror_timeout_arg = Arg.(value & opt float 0.0 & info [ "timeout" ] ~docv:"SECONDS")
 let cell_mirror_t = Term.(const cell_mirror $ root_arg_cell $ cell_id_arg $ cell_mirror_sub_arg $ cell_mirror_socket_arg $ cell_mirror_timeout_arg)
-let cell_quota_sub_arg = Arg.(value & opt string "show" & info [] ~docv:"ACTION")
+let cell_quota_sub_arg = Arg.(value & pos 0 string "show" & info [] ~docv:"ACTION")
 let cell_quota_t = Term.(const cell_quota_show $ root_arg_cell $ cell_id_arg $ cell_quota_sub_arg)
 let cell_quota_proxy_t = Term.(const cell_quota_proxy $ root_arg_cell $ cell_id_arg)
 let cell_quota_stop_t = Term.(const cell_quota_stop $ root_arg_cell $ cell_id_arg)
@@ -801,5 +801,22 @@ let registry_cmd =
       Cmd.v (Cmd.info "apply" ~doc:"Create missing identities, wake paths and bundle installs.") registry_apply_t;
     ]
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd; demo_cmd; dsl_cmd; registry_cmd ]
+let api_worker root =
+  let root = if root = "" then Sys.getcwd () else root in
+  (try
+     while true do
+       let line = input_line stdin in
+       if String.trim line <> "" then (
+         let out = Api_worker.handle_line ~root line in
+         print_endline (Yojson.Safe.to_string out);
+         flush stdout)
+     done
+   with End_of_file -> ());
+  0
+
+let api_worker_root_arg = Arg.(value & opt string "" & info [ "root" ] ~docv:"DIR" ~doc:"State root (default: cwd).")
+let api_worker_t = Term.(const api_worker $ api_worker_root_arg)
+let api_worker_cmd = Cmd.v (Cmd.info "api-worker" ~doc:"Run the JSON-lines cell API worker.") api_worker_t
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd; demo_cmd; dsl_cmd; registry_cmd; api_worker_cmd ]
 let () = exit (Cmd.eval' main_cmd)

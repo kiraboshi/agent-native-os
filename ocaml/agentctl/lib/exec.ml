@@ -78,11 +78,4 @@ let pid_alive pid =
   if pid <= 0 then false
   else try Unix.kill pid 0; true with Unix.Unix_error _ -> false
 
-let port_open ~host ~port =
-  try
-    let addr = Unix.ADDR_INET (Unix.inet_addr_of_string host, port) in
-    let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
-    Unix.connect fd addr;
-    Unix.close fd;
-    true
-  with Unix.Unix_error _ -> false
+let port_open ~host ~port = Net_probe.tcp_open ~host ~port ~timeout:0.5
