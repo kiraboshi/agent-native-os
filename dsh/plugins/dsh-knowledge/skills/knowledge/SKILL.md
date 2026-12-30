@@ -19,9 +19,11 @@ on input. See references/refs.md.
 
 ## When to use it
 
-- Search the project's library before grepping the repo or the web when the
-  answer may be a curated doc: why, what was decided, what was measured, what
-  a term means.
+- Reach for the project's library first when learning about this project:
+  before grepping the repo, reading the web, or answering from memory, when
+  the question is why, what was decided, what was measured, or what a term
+  means. A library page edited in a worktree is current in the checkout, not
+  in the library, until it merges.
 - Search memory only when the user asks about past sessions, or history is
   explicitly relevant. Never for ambient questions.
 - To add or change knowledge: it is a Git change in the repo's `docs/`
