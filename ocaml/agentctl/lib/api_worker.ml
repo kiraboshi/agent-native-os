@@ -140,8 +140,7 @@ let execute ~root (r : Api.request) : Yojson.Safe.t =
       | "exec" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'exec' needs cell_id"
-          | Some _cid ->
-              Json_util.with_ok true (Cell_exec_contract.response ~rc:0 ~stdout:"" ~stderr:""))
+          | Some cid -> Json_util.with_ok true (Cell_exec_service.run ~root ~cell_id:cid ~cmd:r.command))
       | "dsh_session" -> (
           match r.cell_id with
           | None -> Json_util.error "cell_id_required" "cell action 'dsh_session' needs cell_id"
