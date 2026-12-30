@@ -364,7 +364,30 @@ class Meter:
         self.lock = threading.Lock()
         self.inflight: dict[str, int] = {}
         self._events: list[dict[str, Any]] = []   # recent usage events
+        # SSE subscribers: each is a queue.Queue of usage records
+        self._subscribers: list[Any] = []
+        self._sub_lock = threading.Lock()
         self._load()
+
+    def subscribe(self):
+        """Register an SSE subscriber; returns a queue of usage records."""
+        import queue as _queue
+        q: _queue.Queue = _queue.Queue(maxsize=256)
+        with self._sub_lock:
+            self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q) -> None:
+        with self._sub_lock:
+            with contextlib.suppress(ValueError):
+                self._subscribers.remove(q)
+
+    def _publish(self, rec: dict[str, Any]) -> None:
+        with self._sub_lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            with contextlib.suppress(Exception):
+                q.put_nowait(rec)
 
     def _load(self) -> None:
         cutoff = time.time() - 2 * 86400
@@ -411,7 +434,10 @@ class Meter:
     def charge(self, key: dict[str, Any], provider: str, model: str,
                usage: dict[str, Any], price: dict[str, Any] | None,
                request_id: str, status: int, streamed: bool,
-               disconnected: bool = False) -> dict[str, Any]:
+               disconnected: bool = False,
+               duration_ms: float | None = None,
+               session_id: str | None = None,
+               agent_id: str | None = None) -> dict[str, Any]:
         principal = key["principal"]
         total = int(usage.get("total_tokens") or
                     (int(usage.get("prompt_tokens") or 0) +
@@ -458,9 +484,12 @@ class Meter:
             priced=bool(price) or isinstance(reported, (int, float)),
             cost_source=("reported" if isinstance(reported, (int, float))
                          else "table" if price else "none"),
+            duration_ms=(round(duration_ms, 1) if duration_ms is not None else None),
+            session_id=session_id, agent_id=agent_id,
             ts_epoch=time.time())
         with self.lock:
             self._events.append(rec)
+        self._publish(rec)
         return rec
 
 
@@ -543,13 +572,45 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self._json(status, {"error": {"message": message, "type": "proxy_error",
                                       "code": reason}})
 
-    # ---- GET /health and local management
+    # ---- GET /health, the dashboard UI, and local management
     def do_GET(self):
-        if self.path == "/health":
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/health":
             v = self.store.ledger.verify()
             self._json(200, {"ok": True, "version": PROXY_VERSION,
                              "ledger": {"ok": v["ok"], "records": v["records"]},
                              "providers": list(self.store.load_providers()["providers"])})
+            return
+        if path in ("/ui", "/ui/"):
+            body = _ui_html()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/ui/api/events":
+            self._sse_events()
+            return
+        if path == "/ui/api/summary":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            def one(name: str) -> str | None:
+                v = (q.get(name) or [None])[0]
+                return v if v else None
+            filters = {k: v for k in ("provider", "model", "principal", "key_id")
+                       if (v := one(k))}
+            group_by = one("group_by") or "model"
+            if group_by not in ("model", "provider", "principal", "key_id",
+                                "session_id", "agent_id"):
+                group_by = "model"
+            bucket_s = None
+            try:
+                if one("bucket_s"):
+                    bucket_s = float(one("bucket_s"))
+            except ValueError:
+                bucket_s = None
+            self._json(200, _ui_summary(self.store, one("window"), filters,
+                                        group_by, bucket_s))
             return
         self._proxy()
 
@@ -598,6 +659,43 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if n > MAX_BODY:
             raise ValueError("body_too_large")
         return self.rfile.read(n) if n > 0 else b""
+
+    def _sse_events(self):
+        """Server-Sent Events stream of usage records as they complete.
+
+        Each `usage` record is sent as `data: {json}`; a keep-alive comment
+        is sent every 15s so proxies and browsers keep the connection open.
+        """
+        import queue as _queue
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        q = self.meter.subscribe()
+        try:
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    rec = q.get(timeout=15.0)
+                except _queue.Empty:
+                    self.wfile.write(b": keep-alive\n\n")
+                    self.wfile.flush()
+                    continue
+                payload = json.dumps({k: rec.get(k) for k in (
+                    "ts", "ts_epoch", "principal", "provider", "model",
+                    "key_id", "session_id", "agent_id", "request_id",
+                    "prompt_tokens", "completion_tokens", "cached_tokens",
+                    "total_tokens", "cost_usd", "duration_ms", "status",
+                    "streamed")})
+                self.wfile.write(b"data: " + payload.encode() + b"\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.meter.unsubscribe(q)
 
     def _proxy(self):
         key, err = self._authenticate()
@@ -672,14 +770,20 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
         self.meter.enter(key["principal"])
         req_id = secrets.token_hex(8)
+        t_start = time.time()
+        attribution = _request_attribution(self.headers)
         try:
             self._forward(key, provider, p, base, target, api_key, body, model,
-                          streamed, req_id)
+                          streamed, req_id, t_start, attribution)
         finally:
             self.meter.leave(key["principal"])
 
     def _forward(self, key, provider, p, base, target, api_key, body, model,
-                 streamed, req_id):
+                 streamed, req_id, t_start=None, attribution=None):
+        attribution = attribution or {}
+        session_id = (attribution.get("x-session-id")
+                      or attribution.get("x-dsh-session"))
+        agent_id = attribution.get("x-agent-id") or attribution.get("x-agent")
         headers = {}
         for k, v in self.headers.items():
             if k.lower() in HOP_BY_HOP or k.lower() == "authorization":
@@ -760,9 +864,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # price is resolved at completion so a table edited while a request
         # is in flight (pricing set/import/refresh) applies to it
         price = self._price(provider, model)
+        duration_ms = ((time.time() - t_start) * 1000.0) if t_start else None
         if usage is not None:
             self.meter.charge(key, provider, model, usage, price, req_id, status,
-                              is_sse, disconnected)
+                              is_sse, disconnected, duration_ms=duration_ms,
+                              session_id=session_id, agent_id=agent_id)
         else:
             # Unknown usage (e.g. upstream error or a non-metered endpoint):
             # still record the request so concurrency/denial accounting is
@@ -773,7 +879,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 status=status, streamed=is_sse, disconnected=disconnected,
                 prompt_tokens=0, completion_tokens=0, cached_tokens=0,
                 total_tokens=0, cost_usd=0.0, priced=bool(price),
-                usage_missing=True, ts_epoch=time.time())
+                usage_missing=True,
+                duration_ms=(round(duration_ms, 1) if duration_ms is not None else None),
+                session_id=session_id, agent_id=agent_id,
+                ts_epoch=time.time())
 
     def _price(self, provider: str, model: str) -> dict[str, Any] | None:
         pr = self.store.load_pricing()["providers"].get(provider, {})
@@ -783,6 +892,233 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # fall back to the provider registry's own pricing snapshot
         p = self.store.load_providers()["providers"].get(provider, {})
         return (p.get("pricing") or {}).get(model)
+
+
+
+# --------------------------------------------------------------------------
+# dashboard UI (GET /ui, GET /ui/api/summary)
+# --------------------------------------------------------------------------
+_UI_PATH = Path(__file__).with_name("llmproxy_ui.html")
+
+
+def _ui_html() -> bytes:
+    return _UI_PATH.read_bytes()
+
+
+def _recent_usage(store: Store, limit: int = 50) -> list[dict[str, Any]]:
+    """The most recent usage records (newest first), for the UI's table."""
+    out: list[dict[str, Any]] = []
+    for _, rec in (store.ledger.records() or []):
+        if rec.get("event") == "usage":
+            out.append({k: rec.get(k) for k in
+                        ("ts", "principal", "provider", "model",
+                         "total_tokens", "completion_tokens", "cost_usd",
+                         "status", "streamed", "duration_ms",
+                         "session_id", "agent_id")})
+    out.reverse()
+    return out[:limit]
+
+
+
+
+# Request attribution headers a client may send so usage can be split by
+# session/agent. DSH sends none by default; a header-contributing plugin or
+# any other client can set them.
+_SESSION_HEADERS = ("x-session-id", "x-dsh-session", "x-agent-id", "x-agent")
+
+
+def _request_attribution(headers) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for name in _SESSION_HEADERS:
+        v = headers.get(name)
+        if v:
+            out[name] = v.strip()[:200]
+    return out
+
+
+def _usage_matches(rec: dict[str, Any], filters: dict[str, str]) -> bool:
+    """Apply equality filters over a usage record (provider/model/principal/key)."""
+    if filters.get("provider") and rec.get("provider") != filters["provider"]:
+        return False
+    if filters.get("model") and rec.get("model") != filters["model"]:
+        return False
+    if filters.get("principal") and rec.get("principal") != filters["principal"]:
+        return False
+    if filters.get("key_id") and rec.get("key_id") != filters["key_id"]:
+        return False
+    return True
+
+
+def throughput_series(store: Store, window_s: float, buckets: int = 60,
+                      filters: dict[str, str] | None = None,
+                      group_by: str = "model",
+                      bucket_s: float | None = None) -> dict[str, Any]:
+    """Token throughput over the window, as fixed-width time buckets.
+
+    `filters` is an equality filter over provider/model/principal/key_id.
+    `group_by` picks the per-bucket breakdown dimension ("model", "provider",
+    "principal", "key_id", "session"); the breakdown is returned under
+    `groups` (and `models` is kept as an alias for the model dimension).
+    `bucket_s` fixes the bucket width (e.g. 1 for a per-second view); when
+    omitted the window is split into `buckets` equal slices.
+
+    Returns {"bucket_s", "buckets": [{t, completion, prompt, total, requests,
+    tok_s, groups}], "summary": {...}} where tok_s is completion tokens per
+    second of request wall time when durations are known.
+    """
+    filters = filters or {}
+    now = time.time()
+    start = now - window_s
+    if bucket_s is not None and bucket_s > 0:
+        # Fixed width: round up so the newest request still lands in range.
+        bucket_s = float(bucket_s)
+        buckets = max(1, int(window_s / bucket_s) + 1)
+    else:
+        # "auto": 5s buckets for short windows (a live view), falling back to
+        # 60 equal slices for long ones so the payload stays bounded.
+        bucket_s = 5.0 if window_s <= 3600 else max(1.0, window_s / max(1, buckets))
+        buckets = max(1, int(window_s / bucket_s) + 1)
+    series = [{"t": start + i * bucket_s, "completion": 0, "prompt": 0,
+               "total": 0, "requests": 0, "duration_s": 0.0,
+               "models": {}, "groups": {}}
+              for i in range(buckets)]
+    tot_comp = tot_prompt = tot_total = tot_req = 0
+    tot_dur = 0.0
+    dur_known = 0
+    seen: set[str] = set()
+    for _, rec in (store.ledger.records() or []):
+        if rec.get("event") != "usage":
+            continue
+        if not _usage_matches(rec, filters):
+            continue
+        ts = float(rec.get("ts_epoch") or 0)
+        if ts < start:
+            continue
+        i = int((ts - start) / bucket_s)
+        if i < 0:
+            i = 0
+        elif i >= buckets:
+            i = buckets - 1
+        b = series[i]
+        comp = int(rec.get("completion_tokens") or 0)
+        prompt = int(rec.get("prompt_tokens") or 0)
+        total = int(rec.get("total_tokens") or 0)
+        b["completion"] += comp
+        b["prompt"] += prompt
+        b["total"] += total
+        b["requests"] += 1
+        d = rec.get("duration_ms")
+        d_s = d / 1000.0 if isinstance(d, (int, float)) and d > 0 else 0.0
+        if d_s:
+            b["duration_s"] += d_s
+            tot_dur += d_s
+            dur_known += 1
+        model = str(rec.get("model") or "unknown")
+        mb = b["models"].setdefault(model, {"completion": 0, "prompt": 0,
+                                            "total": 0, "requests": 0,
+                                            "duration_s": 0.0})
+        mb["completion"] += comp
+        mb["prompt"] += prompt
+        mb["total"] += total
+        mb["requests"] += 1
+        mb["duration_s"] += d_s
+        gkey = str(rec.get(group_by) or "unknown")
+        gb = b["groups"].setdefault(gkey, {"completion": 0, "prompt": 0,
+                                           "total": 0, "requests": 0,
+                                           "duration_s": 0.0})
+        gb["completion"] += comp
+        gb["prompt"] += prompt
+        gb["total"] += total
+        gb["requests"] += 1
+        gb["duration_s"] += d_s
+        for f in ("provider", "model", "principal", "key_id", "session_id",
+                  "agent_id"):
+            if rec.get(f) is not None:
+                seen.add(f"{f}={rec[f]}")
+        tot_comp += comp
+        tot_prompt += prompt
+        tot_total += total
+        tot_req += 1
+    for b in series:
+        b["tok_s"] = round(b["completion"] / b["duration_s"], 1) if b["duration_s"] > 0 else 0.0
+        b["duration_s"] = round(b["duration_s"], 2)
+        for mb in b["models"].values():
+            mb["tok_s"] = (round(mb["completion"] / mb["duration_s"], 1)
+                           if mb["duration_s"] > 0 else 0.0)
+            mb["duration_s"] = round(mb["duration_s"], 2)
+        for gb in b["groups"].values():
+            gb["tok_s"] = (round(gb["completion"] / gb["duration_s"], 1)
+                           if gb["duration_s"] > 0 else 0.0)
+            gb["duration_s"] = round(gb["duration_s"], 2)
+        # keep the per-model list bounded and deterministic
+        b["models"] = dict(sorted(b["models"].items(),
+                                  key=lambda kv: kv[1]["completion"],
+                                  reverse=True)[:8])
+        b["groups"] = dict(sorted(b["groups"].items(),
+                                  key=lambda kv: kv[1]["completion"],
+                                  reverse=True)[:8])
+    # overall: completion tokens per second of request wall time, and a
+    # wall-clock average over the window for comparison.
+    avg_tok_s = round(tot_comp / tot_dur, 1) if tot_dur > 0 else 0.0
+    return {
+        "bucket_s": bucket_s,
+        "buckets": series,
+        "filters": {k: v for k, v in filters.items() if v},
+        "group_by": group_by,
+        "facets": sorted(seen),
+        "summary": {
+            "requests": tot_req,
+            "completion_tokens": tot_comp,
+            "prompt_tokens": tot_prompt,
+            "total_tokens": tot_total,
+            "duration_s": round(tot_dur, 2),
+            "avg_tok_s": avg_tok_s,
+            "wall_tok_s": round(tot_comp / window_s, 2) if window_s else 0.0,
+            "requests_with_duration": dur_known,
+        },
+    }
+
+
+def _ui_summary(store: Store, window: str | None,
+                filters: dict[str, str] | None = None,
+                group_by: str = "model",
+                bucket_s: float | None = None) -> dict[str, Any]:
+    since_s = parse_duration(window) if window else 86400
+    filters = filters or {}
+    providers = []
+    for name, p in store.load_providers()["providers"].items():
+        providers.append({
+            "name": name,
+            "base_url": p.get("base_url"),
+            "refreshed_at": p.get("models_refreshed_at"),
+            "models": [{"id": m.get("id"),
+                        "context_length": m.get("context_length"),
+                        "max_output_tokens": m.get("max_output_tokens"),
+                        "input": (p.get("pricing") or {}).get(m.get("id"), {}).get("input"),
+                        "output": (p.get("pricing") or {}).get(m.get("id"), {}).get("output")}
+                       for m in (p.get("models") or [])],
+        })
+    providers.sort(key=lambda p: p["name"])
+    with FileLock(store.keys):
+        keys = [{k: v for k, v in rec.items() if k != "key_hash"}
+                for rec in store.load_keys()["keys"].values()]
+    keys.sort(key=lambda k: k.get("created_at", ""), reverse=True)
+    v = store.ledger.verify()
+    return {
+        "version": PROXY_VERSION,
+        "window": window or "24h",
+        "filters": {k: v for k, v in filters.items() if v},
+        "group_by": group_by,
+        "providers": providers,
+        "keys": keys,
+        "usage": usage_summary(store, since_s),
+        "throughput": throughput_series(store, since_s, filters=filters,
+                                        group_by=group_by, bucket_s=bucket_s),
+        "recent": _recent_usage(store),
+        "ledger": {"ok": v["ok"], "records": v["records"],
+                   "first_bad_seq": v["first_bad_seq"],
+                   "reason": v["reason"], "head_hash": v.get("head_hash")},
+    }
 
 
 def make_server(store: Store, host: str, port: int) -> ThreadingHTTPServer:
@@ -1035,14 +1371,20 @@ def cmd_key(args, store: Store) -> int:
     return 2
 
 
-def cmd_usage(args, store: Store) -> int:
-    since = time.time() - (parse_duration(args.since) if args.since else 86400)
+
+def usage_summary(store: Store, since_s: float | None = None,
+                  principal: str | None = None) -> dict[str, dict[str, Any]]:
+    """Aggregate ledger usage records into per-principal totals.
+
+    Shared by `llmproxy usage` and the UI's JSON endpoint.
+    """
+    cutoff = time.time() - (since_s if since_s else 86400)
     agg: dict[str, dict[str, Any]] = {}
     for _, rec in (store.ledger.records() or []):
-        if rec.get("event") != "usage" or rec.get("ts_epoch", 0) < since:
+        if rec.get("event") != "usage" or rec.get("ts_epoch", 0) < cutoff:
             continue
         p = rec.get("principal", "?")
-        if args.principal and p != args.principal:
+        if principal and p != principal:
             continue
         a = agg.setdefault(p, {"requests": 0, "prompt_tokens": 0,
                                "completion_tokens": 0, "total_tokens": 0,
@@ -1066,6 +1408,12 @@ def cmd_usage(args, store: Store) -> int:
             a["computed_cost_usd"] + rec.get("computed_cost_usd", 0.0), 10)
         if not rec.get("priced") and rec.get("total_tokens"):
             a["unpriced"] += 1
+    return agg
+
+
+def cmd_usage(args, store: Store) -> int:
+    since_s = parse_duration(args.since) if args.since else None
+    agg = usage_summary(store, since_s, args.principal)
     print(json.dumps({"since": args.since or "24h", "usage": agg}, indent=2))
     return 0
 

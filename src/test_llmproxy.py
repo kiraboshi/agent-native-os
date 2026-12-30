@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -149,6 +150,136 @@ class ProxyTests(unittest.TestCase):
         time.sleep(0.3)   # the ledger append happens just after the last body byte
         rc, out = self.cli("usage", "--principal", principal, "--since", "1h")
         return json.loads(out)["usage"].get(principal, {})
+
+    def test_ui_dashboard(self):
+        # /ui serves the self-contained HTML dashboard (no auth: it is a
+        # local read-only view, like /health).
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/ui", timeout=10) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("text/html", r.headers.get("Content-Type", ""))
+            html = r.read().decode()
+        self.assertIn("llmproxy", html)
+        self.assertIn("/ui/api/summary", html)
+
+        # /ui/api/summary returns providers, keys (without hashes), usage,
+        # recent requests and ledger state.
+        key = self.issue("cell-ui", max_tokens_per_hour=5000)
+        self.call(key, {"model": "acme/one", "messages": [{"role": "user", "content": "hi"}]})
+        time.sleep(0.3)
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{self.port}/ui/api/summary?window=1h", timeout=10) as r:
+            self.assertEqual(r.status, 200)
+            d = json.loads(r.read())
+        self.assertEqual(d["version"], LP.PROXY_VERSION)
+        self.assertEqual(d["window"], "1h")
+        self.assertEqual([p["name"] for p in d["providers"]], ["acme"])
+        self.assertEqual([m["id"] for m in d["providers"][0]["models"]],
+                         ["acme/one", "acme/two"])
+        self.assertTrue(d["ledger"]["ok"])
+        self.assertTrue(all("key_hash" not in k for k in d["keys"]))
+        self.assertTrue(any(k["principal"] == "cell-ui" for k in d["keys"]))
+        self.assertEqual(d["usage"]["cell-ui"]["requests"], 1)
+        self.assertTrue(any(r.get("principal") == "cell-ui" for r in d["recent"]))
+        self.assertEqual(d["recent"][0]["model"], "acme/one")
+        # throughput series + summary (duration_ms is recorded per request)
+        tp = d["throughput"]
+        self.assertGreater(tp["bucket_s"], 0)
+        # auto buckets: 5s for a short window (1h), so ~721 slices
+        self.assertEqual(tp["bucket_s"], 5.0)
+        self.assertGreaterEqual(len(tp["buckets"]), 720)
+        self.assertGreaterEqual(tp["summary"]["requests"], 1)
+        self.assertGreaterEqual(tp["summary"]["completion_tokens"], 500)
+        self.assertGreater(tp["summary"]["duration_s"], 0)
+        self.assertGreater(tp["summary"]["avg_tok_s"], 0)
+        self.assertGreaterEqual(tp["summary"]["requests_with_duration"], 1)
+        self.assertIsInstance(d["recent"][0].get("duration_ms"), (int, float))
+
+    def test_ui_query_filters_and_group_by(self):
+        key = self.issue("cell-q", max_tokens_per_hour=100000)
+        # a request with session/agent attribution headers
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/completions",
+            data=json.dumps({"model": "acme/one",
+                             "messages": [{"role": "user", "content": "hi"}]}).encode(),
+            method="POST",
+            headers={"Authorization": f"Bearer {key}",
+                     "Content-Type": "application/json",
+                     "X-Session-Id": "sess-abc",
+                     "X-Agent-Id": "agent-7"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.status, 200)
+        time.sleep(0.3)
+
+        def summary(**qs):
+            q = "&".join(f"{k}={urllib.parse.quote(str(v))}" for k, v in qs.items())
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}/ui/api/summary?{q}", timeout=10) as r:
+                return json.loads(r.read())
+
+        d = summary(window="1h")
+        tp = d["throughput"]
+        self.assertEqual(tp["group_by"], "model")
+        self.assertTrue(any("provider=acme" in f for f in tp["facets"]))
+        self.assertTrue(any("session_id=sess-abc" in f for f in tp["facets"]))
+        self.assertTrue(any("agent_id=agent-7" in f for f in tp["facets"]))
+        self.assertGreaterEqual(tp["summary"]["requests"], 1)
+
+        # group by provider
+        d2 = summary(window="1h", group_by="provider")
+        self.assertEqual(d2["throughput"]["group_by"], "provider")
+        nonempty = [b for b in d2["throughput"]["buckets"] if b["requests"]]
+        self.assertTrue(any("acme" in b["groups"] for b in nonempty))
+        # filter by a provider that has no traffic
+        d3 = summary(window="1h", provider="nope")
+        self.assertEqual(d3["throughput"]["summary"]["requests"], 0)
+        self.assertEqual(d3["throughput"]["filters"], {"provider": "nope"})
+        # filter by provider that does
+        d4 = summary(window="1h", provider="acme")
+        self.assertGreaterEqual(d4["throughput"]["summary"]["requests"], 1)
+        # group by session
+        d5 = summary(window="1h", group_by="session_id")
+        nonempty5 = [b for b in d5["throughput"]["buckets"] if b["requests"]]
+        self.assertTrue(any("sess-abc" in b["groups"] for b in nonempty5))
+        # invalid group_by falls back to model
+        d6 = summary(window="1h", group_by="bogus")
+        self.assertEqual(d6["throughput"]["group_by"], "model")
+        # fixed 1s buckets: 5m window -> ~301 buckets, and the request lands
+        d7 = summary(window="5m", bucket_s="1")
+        tp7 = d7["throughput"]
+        self.assertEqual(tp7["bucket_s"], 1.0)
+        self.assertGreaterEqual(len(tp7["buckets"]), 300)
+        self.assertGreaterEqual(tp7["summary"]["requests"], 1)
+
+    def test_ui_sse_events(self):
+        # Open the SSE stream, then issue a request; the stream should
+        # deliver a usage event for it.
+        import threading as _threading
+        key = self.issue("cell-sse", max_tokens_per_hour=100000)
+        got = []
+
+        def reader():
+            try:
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{self.port}/ui/api/events", timeout=10) as r:
+                    for raw in r:
+                        line = raw.decode("utf-8", "replace").strip()
+                        if line.startswith("data:"):
+                            got.append(json.loads(line[5:].strip()))
+                            if len(got) >= 1:
+                                break
+            except Exception:
+                pass
+
+        t = _threading.Thread(target=reader, daemon=True)
+        t.start()
+        time.sleep(0.3)
+        self.call(key, {"model": "acme/one", "messages": [{"role": "user", "content": "hi"}]})
+        t.join(timeout=8)
+        self.assertTrue(got, "no SSE usage event received")
+        ev = got[0]
+        self.assertEqual(ev.get("principal"), "cell-sse")
+        self.assertEqual(ev.get("model"), "acme/one")
+        self.assertGreaterEqual(ev.get("total_tokens", 0), 1)
 
     def test_discovery_and_pricing(self):
         rc, out = self.cli("provider", "show", "acme")

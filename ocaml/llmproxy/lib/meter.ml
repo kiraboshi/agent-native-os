@@ -32,6 +32,13 @@ type t = {
   store : Store.t;
   writer : Ledger.Writer.t;
   shards : shard array;
+  (* SSE subscribers. Each is an [Eio.Stream] of the JSON object for one
+     completed request. [Eio.Stream] is thread-safe and cross-domain, which
+     matters because charge() runs on whichever worker domain served the
+     request while the subscriber is suspended on the domain that accepted
+     the /ui/api/events connection. *)
+  mutable subscribers : (string, Yojson.Basic.t Eio.Stream.t) Hashtbl.t;
+  sub_mutex : Mutex.t;
 }
 
 let shard_of (m : t) principal =
@@ -98,7 +105,8 @@ let create store =
     Array.init shard_count (fun _ ->
         { smutex = Mutex.create (); inflight = []; principals = Hashtbl.create 8 })
   in
-  let t0 = { store; writer = Ledger.Writer.create ledger; shards } in
+  let t0 = { store; writer = Ledger.Writer.create ledger; shards;
+             subscribers = Hashtbl.create 4; sub_mutex = Mutex.create () } in
   (* Rebuild the rolling windows from the last two days of ledger records. *)
   List.iter
     (fun rec_ ->
@@ -118,6 +126,41 @@ let create store =
          | _ -> ())
     (Ledger.records ledger);
   t0
+
+(* ---- live usage events (SSE) ------------------------------------------ *)
+
+(* Register a subscriber. Returns a fresh id and its stream. The stream is
+   bounded so a stalled reader cannot grow memory without limit; when full,
+   [Eio.Stream.add] blocks the publishing domain, so the publisher uses
+   [take_nonblocking] first to drop the oldest event for that subscriber. *)
+let subscribe (m : t) : string * Yojson.Basic.t Eio.Stream.t =
+  let id = Printf.sprintf "s-%d-%d" (Unix.getpid ()) (Random.bits ()) in
+  let q = Eio.Stream.create 256 in
+  Mutex.lock m.sub_mutex;
+  Fun.protect ~finally:(fun () -> Mutex.unlock m.sub_mutex)
+    (fun () -> Hashtbl.replace m.subscribers id q);
+  (id, q)
+
+let unsubscribe (m : t) id : unit =
+  Mutex.lock m.sub_mutex;
+  Fun.protect ~finally:(fun () -> Mutex.unlock m.sub_mutex)
+    (fun () -> Hashtbl.remove m.subscribers id)
+
+(* Push one usage event to every subscriber, dropping the oldest queued
+   event for a subscriber whose buffer is full. *)
+let publish (m : t) (ev : Yojson.Basic.t) : unit =
+  Mutex.lock m.sub_mutex;
+  let subs = Hashtbl.fold (fun _ q acc -> q :: acc) m.subscribers [] in
+  Mutex.unlock m.sub_mutex;
+  List.iter
+    (fun q ->
+       (* A subscriber that has fallen behind keeps the newest events: drop
+          the oldest only when the buffer is full, so [add] cannot block the
+          request domain. *)
+       if Eio.Stream.length q >= 256 then
+         ignore (Eio.Stream.take_nonblocking q);
+       Eio.Stream.add q ev)
+    subs
 
 let inflight_unlocked (sh : shard) p =
   match List.assoc_opt p sh.inflight with Some n -> n | None -> 0
@@ -165,7 +208,7 @@ let check (m : t) (k : Store.key) : string option =
    request remains auditable). *)
 let charge (m : t) ~(key : Store.key) ~provider ~model ~(usage : Yojson.Basic.t option)
     ~(price : Pricing.price option) ~request_id ~status ~streamed ~disconnected
-    : unit =
+    ?duration_ms ?session_id ?agent_id () : unit =
   let open Util in
   let usage = match usage with Some u -> u | None -> `Assoc [] in
   let usage_present = usage <> `Assoc [] in
@@ -228,10 +271,16 @@ let charge (m : t) ~(key : Store.key) ~provider ~model ~(usage : Yojson.Basic.t 
       ("computed_cost_usd", `Float table_cost);
       ("priced", `Bool (price <> None || reported <> None));
       ("cost_source", `String cost_source);
+      ("duration_ms", (match duration_ms with Some d -> `Float d | None -> `Null));
+      ("session_id", (match session_id with Some v -> `String v | None -> `Null));
+      ("agent_id", (match agent_id with Some v -> `String v | None -> `Null));
       ("ts_epoch", `Float now) ]
     @ (if usage_present then [] else [("usage_missing", `Bool true)])
   in
   Ledger.Writer.append_async m.writer "usage" fields;
+  (* Push the same record to SSE subscribers. Reuse the ledger fields so the
+     stream and the ledger cannot drift apart. *)
+  publish m (`Assoc fields);
   let sh = shard_of m key.principal in
   with_shard sh (fun () ->
       let minute = int_of_float (now /. 60.0) in

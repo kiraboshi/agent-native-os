@@ -1,0 +1,783 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llmproxy — dashboard</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f7f8fa;
+    --panel: #ffffff;
+    --ink: #1c2330;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #2563eb;
+    --accent-soft: #dbeafe;
+    --ok: #15803d;
+    --ok-soft: #dcfce7;
+    --warn: #b45309;
+    --warn-soft: #fef3c7;
+    --bad: #b91c1c;
+    --bad-soft: #fee2e2;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1218;
+      --panel: #171b23;
+      --ink: #e5e7eb;
+      --muted: #9ca3af;
+      --line: #2a3140;
+      --accent: #60a5fa;
+      --accent-soft: #1e3a5f;
+      --ok: #4ade80;
+      --ok-soft: #14351f;
+      --warn: #fbbf24;
+      --warn-soft: #3a2c0a;
+      --bad: #f87171;
+      --bad-soft: #3b1414;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 22px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: .2px; }
+  header .ver { color: var(--muted); font-size: 12px; font-family: var(--mono); }
+  header .spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 600;
+    background: var(--ok-soft); color: var(--ok);
+  }
+  .pill.bad { background: var(--bad-soft); color: var(--bad); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); }
+  button.refresh {
+    background: var(--panel); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px 12px; cursor: pointer; font-size: 13px;
+  }
+  button.refresh:hover { border-color: var(--accent); color: var(--accent); }
+  select {
+    background: var(--panel); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 4px 8px; font-size: 12px; cursor: pointer;
+  }
+  select:hover { border-color: var(--accent); }
+  main { padding: 20px 22px 40px; max-width: 1200px; margin: 0 auto; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  section.card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 16px 18px;
+    min-width: 0;
+  }
+  section.card h2 {
+    margin: 0 0 12px;
+    font-size: 12px; text-transform: uppercase; letter-spacing: .6px;
+    color: var(--muted); font-weight: 700;
+  }
+  .stats { display: flex-wrap; display: flex; flex-wrap: wrap; gap: 18px; }
+  .stat .n { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat .l { font-size: 12px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  code, .mono { font-family: var(--mono); font-size: 12px; }
+  .muted { color: var(--muted); }
+  .tag {
+    display: inline-block; padding: 1px 7px; border-radius: 6px;
+    background: var(--accent-soft); color: var(--accent);
+    font-size: 11px; font-weight: 600; font-family: var(--mono);
+  }
+  .tag.revoked { background: var(--bad-soft); color: var(--bad); }
+  .provider-list { display: flex; flex-direction: column; gap: 14px; }
+  .provider { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .provider .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .provider .head .name { font-weight: 700; font-size: 14px; }
+  .provider .meta { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+  .models { margin-top: 6px; max-height: 260px; overflow: auto; }
+  .model { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+  .model:last-child { border-bottom: none; }
+  .model .id { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+  .model .cap { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .empty { color: var(--muted); font-size: 13px; padding: 4px 0; }
+  footer { color: var(--muted); font-size: 12px; padding: 0 22px 30px; max-width: 1200px; margin: 0 auto; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { background: transparent; border: none; padding: 4px 10px; cursor: pointer; color: var(--muted); font-size: 12px; }
+  .seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .tip {
+    position: absolute;
+    pointer-events: none;
+    z-index: 10;
+    min-width: 170px;
+    max-width: 320px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--ink);
+    font-size: 12px;
+    box-shadow: 0 4px 14px rgba(0,0,0,.18);
+  }
+  .tip .t { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+  .tip table { font-size: 12px; }
+  .tip th, .tip td { padding: 2px 4px; border-bottom: 1px dashed var(--line); }
+  .tip tr:last-child td { border-bottom: none; }
+  .tip .mid { font-family: var(--mono); font-size: 11px; word-break: break-all; }
+</style>
+</head>
+<body>
+<header>
+  <h1>llmproxy</h1>
+  <span class="ver" id="version"></span>
+  <span class="pill" id="ledger-pill">ledger …</span>
+  <span class="spacer"></span>
+  <button class="refresh" id="live-btn" onclick="toggleLive()" title="Live updates over Server-Sent Events">Live: off</button>
+  <button class="refresh" onclick="load()">Refresh</button>
+</header>
+
+<main>
+  <div class="grid">
+    <section class="card">
+      <h2>Overview</h2>
+      <div class="stats">
+        <div class="stat"><div class="n" id="st-providers">–</div><div class="l">providers</div></div>
+        <div class="stat"><div class="n" id="st-models">–</div><div class="l">models</div></div>
+        <div class="stat"><div class="n" id="st-requests">–</div><div class="l">requests (24h)</div></div>
+        <div class="stat"><div class="n" id="st-tokens">–</div><div class="l">tokens (24h)</div></div>
+        <div class="stat"><div class="n" id="st-cost">–</div><div class="l">cost (24h)</div></div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <span class="muted">window</span>
+        <span class="seg" id="window-seg">
+          <button data-w="5m" class="on" onclick="setWindow('5m')">5m</button>
+          <button data-w="1h" onclick="setWindow('1h')">1h</button>
+          <button data-w="24h" onclick="setWindow('24h')">24h</button>
+          <button data-w="7d" onclick="setWindow('7d')">7d</button>
+          <button data-w="30d" onclick="setWindow('30d')">30d</button>
+        </span>
+        <span class="muted">bucket</span>
+        <span class="seg" id="bucket-seg">
+          <button data-b="1" onclick="setBucket(1)">1s</button>
+          <button data-b="5" onclick="setBucket(5)">5s</button>
+          <button data-b="60" onclick="setBucket(60)">60s</button>
+          <button data-b="" class="on" onclick="setBucket('')">auto</button>
+        </span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Ledger</h2>
+      <div id="ledger-body" class="muted">–</div>
+    </section>
+  </div>
+
+  <div class="grid" style="margin-top:16px">
+    <section class="card" style="grid-column: span 2; min-width: 0;">
+      <h2>Throughput</h2>
+      <div class="row" id="query-bar">
+        <span class="muted">group by</span>
+        <select id="q-group" onchange="setGroup(this.value)">
+          <option value="model">model</option>
+          <option value="provider">provider</option>
+          <option value="principal">principal</option>
+          <option value="key_id">key</option>
+          <option value="session_id">session</option>
+          <option value="agent_id">agent</option>
+        </select>
+        <span class="muted" style="margin-left:6px">provider</span>
+        <select id="q-provider" onchange="setFilter('provider', this.value)"></select>
+        <span class="muted">model</span>
+        <select id="q-model" onchange="setFilter('model', this.value)"></select>
+        <span class="muted">principal</span>
+        <select id="q-principal" onchange="setFilter('principal', this.value)"></select>
+        <button class="refresh" id="q-clear" onclick="clearFilters()">Clear</button>
+      </div>
+      <div class="stats" id="tp-stats" style="margin-bottom:10px"></div>
+      <div id="tp-wrap" style="position:relative">
+        <canvas id="tp-graph" height="140" style="width:100%;height:140px;display:block"></canvas>
+        <div id="tp-tip" class="tip" style="display:none"></div>
+      </div>
+      <div class="muted" id="tp-note" style="font-size:11px;margin-top:6px"></div>
+    </section>
+  </div>
+
+  <div class="grid" style="margin-top:16px">
+    <section class="card" style="grid-column: span 2; min-width: 0;">
+      <h2>Providers &amp; models</h2>
+      <div class="provider-list" id="providers"></div>
+    </section>
+  </div>
+
+  <div class="grid" style="margin-top:16px">
+    <section class="card" style="grid-column: span 2; min-width: 0;">
+      <h2>Keys</h2>
+      <div id="keys"></div>
+    </section>
+  </div>
+
+  <div class="grid" style="margin-top:16px">
+    <section class="card" style="grid-column: span 2; min-width: 0;">
+      <h2>Usage by principal</h2>
+      <div id="usage"></div>
+    </section>
+  </div>
+
+  <div class="grid" style="margin-top:16px">
+    <section class="card" style="grid-column: span 2; min-width: 0;">
+      <h2>Recent requests</h2>
+      <div id="recent"></div>
+    </section>
+  </div>
+</main>
+<footer>llmproxy dashboard · read-only view of the controller-owned state dir</footer>
+
+<script>
+let WINDOW = '5m';
+let GROUP_BY = 'model';
+let BUCKET_S = '';
+let FILTERS = {provider: '', model: '', principal: ''};
+let LAST = null;
+
+function queryString() {
+  const p = new URLSearchParams();
+  p.set('window', WINDOW);
+  p.set('group_by', GROUP_BY);
+  if (BUCKET_S !== '') p.set('bucket_s', BUCKET_S);
+  Object.keys(FILTERS).forEach(k => { if (FILTERS[k]) p.set(k, FILTERS[k]); });
+  return p.toString();
+}
+
+function setGroup(g) {
+  GROUP_BY = g;
+  load();
+}
+
+function setBucket(b) {
+  BUCKET_S = b;
+  document.querySelectorAll('#bucket-seg button').forEach(x => {
+    x.classList.toggle('on', x.getAttribute('data-b') === String(b));
+  });
+  load();
+}
+
+function setFilter(name, value) {
+  FILTERS[name] = value || '';
+  load();
+}
+
+function clearFilters() {
+  FILTERS = {provider: '', model: '', principal: ''};
+  document.getElementById('q-provider').value = '';
+  document.getElementById('q-model').value = '';
+  document.getElementById('q-principal').value = '';
+  load();
+}
+
+function fillSelect(id, values, current) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const opts = [''].concat(values);
+  el.innerHTML = opts.map(v =>
+    '<option value="' + esc(v) + '"' + (v === current ? ' selected' : '') + '>' +
+    (v === '' ? 'all' : esc(v)) + '</option>').join('');
+}
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+function fmtNum(n) {
+  if (n == null) return '–';
+  return Number(n).toLocaleString('en-US');
+}
+function fmtCost(n) {
+  if (n == null) return '–';
+  const v = Number(n);
+  if (v === 0) return '$0';
+  if (v < 0.0001) return '$' + v.toExponential(2);
+  return '$' + v.toFixed(v < 1 ? 5 : 2);
+}
+
+function fmtPerMtok(perToken) {
+  const v = Number(perToken) * 1e6;
+  if (!isFinite(v)) return '?';
+  return v >= 1 ? v.toFixed(2) : v.toFixed(3);
+}
+
+let LIVE = false;
+let LIVE_ES = null;
+let LIVE_TICK = null;
+let LOADING = false;
+let RELOAD_QUEUED = false;
+
+function toggleLive() {
+  LIVE = !LIVE;
+  const btn = document.getElementById('live-btn');
+  if (btn) {
+    btn.textContent = 'Live: ' + (LIVE ? 'on' : 'off');
+    btn.style.borderColor = LIVE ? 'var(--accent)' : '';
+    btn.style.color = LIVE ? 'var(--accent)' : '';
+  }
+  if (LIVE) {
+    openEvents();
+    startTick();
+  } else {
+    closeEvents();
+    stopTick();
+  }
+}
+
+/* While Live is on, re-fetch on a short tick so the graph's right edge is
+   always "now": the window slides forward even when no request arrives,
+   which is what makes the newest second visible instead of the chart
+   freezing at the time it was first drawn. SSE events still trigger their
+   own refresh; the tick is the floor. */
+function startTick() {
+  if (LIVE_TICK) return;
+  LIVE_TICK = setInterval(() => { if (!document.hidden) load(); }, 1000);
+}
+
+function stopTick() {
+  if (!LIVE_TICK) return;
+  clearInterval(LIVE_TICK);
+  LIVE_TICK = null;
+}
+
+function openEvents() {
+  if (LIVE_ES) return;
+  if (typeof EventSource === 'undefined') {
+    // no SSE support: fall back to polling
+    LIVE_ES = setInterval(() => { if (!document.hidden) load(); }, 5000);
+    return;
+  }
+  LIVE_ES = new EventSource('/ui/api/events');
+  LIVE_ES.onmessage = () => queueReload();
+  LIVE_ES.onerror = () => {
+    // EventSource reconnects on its own; surface the state on the button.
+    const btn = document.getElementById('live-btn');
+    if (btn) btn.textContent = 'Live: reconnecting…';
+  };
+  LIVE_ES.onopen = () => {
+    const btn = document.getElementById('live-btn');
+    if (btn) btn.textContent = 'Live: on';
+  };
+}
+
+function closeEvents() {
+  if (!LIVE_ES) return;
+  if (typeof EventSource !== 'undefined' && LIVE_ES instanceof EventSource) {
+    LIVE_ES.close();
+  } else {
+    clearInterval(LIVE_ES);
+  }
+  LIVE_ES = null;
+}
+
+function queueReload() {
+  // Coalesce a burst of usage events into one summary refresh.
+  if (RELOAD_QUEUED) return;
+  RELOAD_QUEUED = true;
+  setTimeout(() => { RELOAD_QUEUED = false; load(); }, 300);
+}
+
+function setWindow(w) {
+  WINDOW = w;
+  document.querySelectorAll('#window-seg button').forEach(b => {
+    b.classList.toggle('on', b.dataset.w === w);
+  });
+  load();
+}
+
+async function load() {
+  if (LOADING) return;
+  LOADING = true;
+  try {
+    const r = await fetch('/ui/api/summary?' + queryString());
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    render(await r.json());
+  } catch (e) {
+    document.getElementById('ledger-pill').textContent = 'error: ' + e.message;
+    document.getElementById('ledger-pill').className = 'pill bad';
+  } finally {
+    LOADING = false;
+  }
+}
+
+function render(d) {
+  LAST = d;
+  document.getElementById('version').textContent = 'v' + (d.version || '?');
+  // facet values for the filter selects (kept in the response)
+  const facets = (d.throughput && d.throughput.facets) || [];
+  const vals = {};
+  facets.forEach(f => {
+    const i = f.indexOf('=');
+    if (i > 0) (vals[f.slice(0, i)] = vals[f.slice(0, i)] || []).push(f.slice(i + 1));
+  });
+  fillSelect('q-provider', vals.provider || [], FILTERS.provider);
+  fillSelect('q-model', vals.model || [], FILTERS.model);
+  fillSelect('q-principal', vals.principal || [], FILTERS.principal);
+  document.getElementById('q-group').value = GROUP_BY;
+
+  const lp = document.getElementById('ledger-pill');
+  if (d.ledger.ok) {
+    lp.textContent = 'ledger ok · ' + fmtNum(d.ledger.records) + ' records';
+    lp.className = 'pill';
+  } else {
+    lp.textContent = 'ledger BROKEN at seq ' + d.ledger.first_bad_seq;
+    lp.className = 'pill bad';
+  }
+
+  const providers = d.providers || [];
+  const modelCount = providers.reduce((n, p) => n + (p.models ? p.models.length : 0), 0);
+  document.getElementById('st-providers').textContent = fmtNum(providers.length);
+  document.getElementById('st-models').textContent = fmtNum(modelCount);
+
+  const u = d.usage || {};
+  let req = 0, tok = 0, cost = 0;
+  Object.values(u).forEach(p => {
+    req += p.requests || 0; tok += p.total_tokens || 0; cost += p.cost_usd || 0;
+  });
+  document.getElementById('st-requests').textContent = fmtNum(req);
+  document.getElementById('st-tokens').textContent = fmtNum(tok);
+  document.getElementById('st-cost').textContent = fmtCost(cost);
+
+  // ledger
+  const lb = document.getElementById('ledger-body');
+  if (d.ledger.ok) {
+    lb.innerHTML =
+      '<table><tbody>' +
+      '<tr><td class="muted">status</td><td><span class="pill">ok</span></td></tr>' +
+      '<tr><td class="muted">records</td><td class="num">' + fmtNum(d.ledger.records) + '</td></tr>' +
+      '<tr><td class="muted">head</td><td class="mono" style="word-break:break-all">' +
+        esc((d.ledger.head_hash || '').slice(0, 16)) + '…</td></tr>' +
+      '</tbody></table>';
+  } else {
+    lb.innerHTML = '<div class="empty" style="color:var(--bad)">' + esc(d.ledger.reason || 'broken') + '</div>';
+  }
+
+  // providers
+  const pe = document.getElementById('providers');
+  if (!providers.length) {
+    pe.innerHTML = '<div class="empty">No providers registered. Add one with <code>llmproxy provider add …</code>.</div>';
+  } else {
+    pe.innerHTML = providers.map(p => {
+      const models = p.models || [];
+      const head =
+        '<div class="head">' +
+          '<span class="name">' + esc(p.name) + '</span>' +
+          '<span class="tag">' + fmtNum(models.length) + ' models</span>' +
+          (p.refreshed_at ? '<span class="muted" style="font-size:11px">refreshed ' + esc(p.refreshed_at) + '</span>' : '') +
+        '</div>' +
+        '<div class="meta">' + esc(p.base_url || '') + '</div>';
+      const list = models.length
+        ? '<details><summary>show models</summary><div class="models">' +
+            models.map(m =>
+              '<div class="model"><span class="id">' + esc(m.id) + '</span>' +
+              '<span class="cap">' +
+                (m.context_length ? 'ctx ' + fmtNum(m.context_length) : '') +
+                (m.max_output_tokens ? ' · out ' + fmtNum(m.max_output_tokens) : '') +
+                (m.input != null ? ' · $' + fmtPerMtok(m.input) + '/M in' : '') +
+                (m.output != null ? ' / $' + fmtPerMtok(m.output) + '/M out' : '') +
+              '</span></div>').join('') +
+          '</div></details>'
+        : '';
+      return '<div class="provider">' + head + list + '</div>';
+    }).join('');
+  }
+
+  // keys
+  const ke = document.getElementById('keys');
+  const keys = d.keys || [];
+  if (!keys.length) {
+    ke.innerHTML = '<div class="empty">No keys issued.</div>';
+  } else {
+    ke.innerHTML =
+      '<table><thead><tr><th>id</th><th>principal</th><th>provider</th>' +
+      '<th class="num">max tok/h</th><th class="num">max $/day</th><th>state</th></tr></thead><tbody>' +
+      keys.map(k =>
+        '<tr><td class="mono">' + esc(k.id) + '</td>' +
+        '<td>' + esc(k.principal) + '</td>' +
+        '<td>' + (k.provider ? '<span class="tag">' + esc(k.provider) + '</span>' : '<span class="muted">any</span>') + '</td>' +
+        '<td class="num">' + (k.max_tokens_per_hour == null ? '–' : fmtNum(k.max_tokens_per_hour)) + '</td>' +
+        '<td class="num">' + (k.max_cost_per_day == null ? '–' : fmtCost(k.max_cost_per_day)) + '</td>' +
+        '<td>' + (k.revoked_at ? '<span class="tag revoked">revoked</span>' : '<span class="pill">active</span>') + '</td></tr>'
+      ).join('') +
+      '</tbody></table>';
+  }
+
+  // throughput
+  renderThroughput(d.throughput);
+
+  // usage
+  const ue = document.getElementById('usage');
+  const principals = Object.entries(u);
+  if (!principals.length) {
+    ue.innerHTML = '<div class="empty">No usage in this window.</div>';
+  } else {
+    ue.innerHTML =
+      '<table><thead><tr><th>principal</th><th class="num">requests</th>' +
+      '<th class="num">prompt</th><th class="num">completion</th><th class="num">cached</th>' +
+      '<th class="num">total</th><th class="num">cost</th></tr></thead><tbody>' +
+      principals.map(([name, p]) =>
+        '<tr><td>' + esc(name) + '</td>' +
+        '<td class="num">' + fmtNum(p.requests) + '</td>' +
+        '<td class="num">' + fmtNum(p.prompt_tokens) + '</td>' +
+        '<td class="num">' + fmtNum(p.completion_tokens) + '</td>' +
+        '<td class="num">' + fmtNum(p.cached_tokens) + '</td>' +
+        '<td class="num">' + fmtNum(p.total_tokens) + '</td>' +
+        '<td class="num">' + fmtCost(p.cost_usd) + '</td></tr>'
+      ).join('') +
+      '</tbody></table>';
+  }
+
+  // recent requests
+  const re = document.getElementById('recent');
+  const recent = d.recent || [];
+  if (!recent.length) {
+    re.innerHTML = '<div class="empty">No requests recorded yet.</div>';
+  } else {
+    re.innerHTML =
+      '<table><thead><tr><th>time</th><th>principal</th><th>provider</th><th>model</th>' +
+      '<th class="num">tokens</th><th class="num">cost</th><th class="num">status</th></tr></thead><tbody>' +
+      recent.map(r =>
+        '<tr><td class="muted" style="white-space:nowrap">' + esc((r.ts || '').slice(11, 19)) + '</td>' +
+        '<td>' + esc(r.principal || '?') + '</td>' +
+        '<td>' + esc(r.provider || '?') + '</td>' +
+        '<td class="mono">' + esc(r.model || '') + '</td>' +
+        '<td class="num">' + fmtNum(r.total_tokens) + '</td>' +
+        '<td class="num">' + fmtCost(r.cost_usd) + '</td>' +
+        '<td class="num">' + esc(r.status) + '</td></tr>'
+      ).join('') +
+      '</tbody></table>';
+  }
+}
+
+function renderThroughput(tp) {
+  const statsEl = document.getElementById('tp-stats');
+  const noteEl = document.getElementById('tp-note');
+  const canvas = document.getElementById('tp-graph');
+  if (!tp || !tp.buckets) { statsEl.innerHTML = ''; noteEl.textContent = ''; return; }
+  // Don't redraw under the pointer: a live tick would move the slice the
+  // tooltip describes. The next mousemove picks up the fresh data.
+  if (TP_HOVERING) return;
+  const sm = tp.summary || {};
+  statsEl.innerHTML =
+    '<div class="stat"><div class="n">' + fmtNum(sm.completion_tokens) + '</div><div class="l">completion tokens</div></div>' +
+    '<div class="stat"><div class="n">' + (sm.avg_tok_s != null ? Number(sm.avg_tok_s).toFixed(1) : '–') + '</div><div class="l">avg tok/s (per request)</div></div>' +
+    '<div class="stat"><div class="n">' + (sm.wall_tok_s != null ? Number(sm.wall_tok_s).toFixed(2) : '–') + '</div><div class="l">tok/s (window avg)</div></div>' +
+    '<div class="stat"><div class="n">' + fmtNum(sm.requests) + '</div><div class="l">requests</div></div>';
+
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 600, h = canvas.clientHeight || 140;
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const cs = getComputedStyle(document.documentElement);
+  const line = cs.getPropertyValue('--line') || '#e5e7eb';
+  const accent = cs.getPropertyValue('--accent') || '#2563eb';
+  const muted = cs.getPropertyValue('--muted') || '#6b7280';
+  const buckets = tp.buckets;
+  const vals = buckets.map(b => b.completion || 0);
+  const maxV = Math.max(1, ...vals);
+  const padL = 34, padB = 18, padT = 6, padR = 6;
+  const gw = w - padL - padR, gh = h - padT - padB;
+  // gridlines + labels
+  ctx.strokeStyle = line; ctx.lineWidth = 1;
+  ctx.fillStyle = muted; ctx.font = '10px ui-monospace, monospace';
+  for (let g = 0; g <= 2; g++) {
+    const y = padT + gh * g / 2;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillText(fmtNum(Math.round(maxV * (1 - g / 2))), 2, y + 3);
+  }
+  // area + line of completion tokens per bucket
+  const n = buckets.length;
+  const xOf = i => padL + (n <= 1 ? gw / 2 : gw * i / (n - 1));
+  const yOf = v => padT + gh * (1 - v / maxV);
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), yOf(vals[0]));
+  for (let i = 1; i < n; i++) ctx.lineTo(xOf(i), yOf(vals[i]));
+  ctx.lineTo(xOf(n - 1), padT + gh); ctx.lineTo(xOf(0), padT + gh); ctx.closePath();
+  ctx.fillStyle = accent + '22'; ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), yOf(vals[0]));
+  for (let i = 1; i < n; i++) ctx.lineTo(xOf(i), yOf(vals[i]));
+  ctx.strokeStyle = accent; ctx.lineWidth = 1.5; ctx.stroke();
+  // time labels
+  ctx.fillStyle = muted;
+  ctx.fillText('now', w - padR - 22, h - 4);
+  const spanS = Math.round(n * (tp.bucket_s || 1));
+  const spanLabel = spanS >= 3600 ? Math.round(spanS / 3600) + 'h ago'
+    : spanS >= 60 ? Math.round(spanS / 60) + 'm ago' : spanS + 's ago';
+  ctx.fillText(spanLabel, padL, h - 4);
+  const bw = tp.bucket_s || 1;
+  noteEl.textContent = 'completion tokens per ' +
+    (bw < 1 ? bw.toFixed(1) : Math.round(bw)) + 's bucket · avg tok/s uses request wall time where recorded (' +
+    fmtNum(sm.requests_with_duration) + '/' + fmtNum(sm.requests) + ' requests)' +
+    ' · session/agent split needs X-Session-Id / X-Agent-Id request headers';
+
+  // remember the geometry for the hover card
+  TP_GEO = {w, h, padL, padT, padR, padB, gw, gh, maxV, n, xOf, yOf, buckets,
+            bucket_s: tp.bucket_s || 1, accent, line, muted,
+            group_by: tp.group_by || 'model'};
+  if (!TP_HOVER_BOUND) { bindThroughputHover(canvas); TP_HOVER_BOUND = true; }
+}
+
+let TP_GEO = null;
+let TP_HOVER_BOUND = false;
+let TP_HOVERING = false;
+
+function bindThroughputHover(canvas) {
+  const tip = document.getElementById('tp-tip');
+  canvas.addEventListener('mousemove', ev => {
+    if (!TP_GEO) return;
+    TP_HOVERING = true;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const g = TP_GEO;
+    // nearest bucket index
+    let i = 0;
+    let best = Infinity;
+    for (let k = 0; k < g.n; k++) {
+      const d = Math.abs(g.xOf(k) - mx);
+      if (d < best) { best = d; i = k; }
+    }
+    if (mx < g.padL - 6 || mx > g.w - g.padR + 6 || my < 0 || my > g.h) {
+      tip.style.display = 'none';
+      return;
+    }
+    const b = g.buckets[i];
+    showTip(tip, b, i, g, mx, my, rect);
+    drawHoverOverlay(canvas, i, g);
+  });
+  canvas.addEventListener('mouseleave', () => {
+    TP_HOVERING = false;
+    tip.style.display = 'none';
+    redrawThroughputCanvas();
+  });
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  return d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+}
+
+function showTip(tip, b, i, g, mx, my, rect) {
+  const dim = (TP_GEO && TP_GEO.group_by) || 'model';
+  const groups = Object.entries(b.groups || b.models || {});
+  let html = '<div class="t">' + esc(fmtTime(b.t)) + ' · ' +
+    (g.bucket_s < 1 ? g.bucket_s.toFixed(1) : Math.round(g.bucket_s)) + 's bucket</div>';
+  html += '<table><tbody>' +
+    '<tr><td class="muted">requests</td><td class="num">' + fmtNum(b.requests) + '</td></tr>' +
+    '<tr><td class="muted">completion</td><td class="num">' + fmtNum(b.completion) + '</td></tr>' +
+    '<tr><td class="muted">prompt</td><td class="num">' + fmtNum(b.prompt) + '</td></tr>' +
+    '<tr><td class="muted">total</td><td class="num">' + fmtNum(b.total) + '</td></tr>' +
+    '<tr><td class="muted">tok/s</td><td class="num">' +
+      (b.tok_s ? Number(b.tok_s).toFixed(1) : '–') + '</td></tr>';
+  if (b.duration_s) {
+    html += '<tr><td class="muted">wall time</td><td class="num">' +
+      Number(b.duration_s).toFixed(2) + 's</td></tr>';
+  }
+  html += '</tbody></table>';
+  if (groups.length) {
+    html += '<div class="t" style="margin-top:6px">' + esc(dim) + '</div>' +
+      '<table><thead><tr><th>' + esc(dim) + '</th><th class="num">tok</th><th class="num">req</th></tr></thead><tbody>' +
+      groups.map(([name, m]) =>
+        '<tr><td class="mid">' + esc(name) + '</td>' +
+        '<td class="num">' + fmtNum(m.completion) + '</td>' +
+        '<td class="num">' + fmtNum(m.requests) + '</td></tr>'
+      ).join('') +
+      '</tbody></table>';
+  }
+  tip.innerHTML = html;
+  tip.style.display = 'block';
+  // position: prefer right of cursor, flip when it would overflow
+  const tipW = tip.offsetWidth || 200;
+  const tipH = tip.offsetHeight || 120;
+  let left = mx + 14;
+  if (left + tipW > rect.width) left = Math.max(0, mx - tipW - 14);
+  let top = my - tipH / 2;
+  top = Math.max(0, Math.min(top, rect.height - tipH));
+  tip.style.left = left + 'px';
+  tip.style.top = top + 'px';
+}
+
+function drawHoverOverlay(canvas, i, g) {
+  const ctx = canvas.getContext('2d');
+  redrawThroughputCanvas();
+  const x = g.xOf(i);
+  ctx.save();
+  ctx.strokeStyle = g.muted;
+  ctx.globalAlpha = 0.5;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.moveTo(x, g.padT); ctx.lineTo(x, g.padT + g.gh); ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = g.accent;
+  ctx.beginPath(); ctx.arc(x, g.yOf(g.buckets[i].completion || 0), 3.5, 0, Math.PI * 2); ctx.fill();
+}
+
+function redrawThroughputCanvas() {
+  const canvas = document.getElementById('tp-graph');
+  const g = TP_GEO;
+  if (!canvas || !g) return;
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, g.w, g.h);
+  const buckets = g.buckets;
+  const vals = buckets.map(b => b.completion || 0);
+  ctx.strokeStyle = g.line; ctx.lineWidth = 1;
+  ctx.fillStyle = g.muted; ctx.font = '10px ui-monospace, monospace';
+  for (let k = 0; k <= 2; k++) {
+    const y = g.padT + g.gh * k / 2;
+    ctx.beginPath(); ctx.moveTo(g.padL, y); ctx.lineTo(g.w - g.padR, y); ctx.stroke();
+    ctx.fillText(fmtNum(Math.round(g.maxV * (1 - k / 2))), 2, y + 3);
+  }
+  ctx.beginPath();
+  ctx.moveTo(g.xOf(0), g.yOf(vals[0]));
+  for (let k = 1; k < g.n; k++) ctx.lineTo(g.xOf(k), g.yOf(vals[k]));
+  ctx.lineTo(g.xOf(g.n - 1), g.padT + g.gh); ctx.lineTo(g.xOf(0), g.padT + g.gh); ctx.closePath();
+  ctx.fillStyle = g.accent + '22'; ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(g.xOf(0), g.yOf(vals[0]));
+  for (let k = 1; k < g.n; k++) ctx.lineTo(g.xOf(k), g.yOf(vals[k]));
+  ctx.strokeStyle = g.accent; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = g.muted;
+  ctx.fillText('now', g.w - g.padR - 22, g.h - 4);
+  const spanMin = Math.round((g.n * g.bucket_s) / 60);
+  ctx.fillText(spanMin >= 60 ? Math.round(spanMin / 60) + 'h ago' : spanMin + 'm ago', g.padL, g.h - 4);
+}
+
+load();
+</script>
+</body>
+</html>

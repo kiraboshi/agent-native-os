@@ -54,6 +54,35 @@ side-effect broker or a secrets custodian later.
 - `POST /p/<provider>/<rest>` → explicit provider; prefix stripped and
   `<rest>` appended to the base URL path.
 - `GET /health` → proxy status and ledger verification (no auth).
+- `GET /ui` → the dashboard (no auth; a read-only view of the state dir, like
+  `/health`). `GET /ui/api/summary?window=24h` is the JSON it reads:
+  providers with their models and prices, keys (hashes omitted), usage
+  totals per principal, the most recent requests, and the ledger state.
+  The dashboard is a single self-contained HTML file (`src/llmproxy_ui.html`)
+  served by the proxy — no build step, no external assets.
+  It also reports token throughput: usage records carry `duration_ms`
+  (request wall time), and the summary includes a `throughput` series of
+  fixed-width buckets (completion tokens per bucket) plus `avg_tok_s`
+  (completion tokens per second of request wall time) and `wall_tok_s`
+  (completion tokens per second over the window).
+  The series can be queried: `provider=`, `model=`, `principal=`, `key_id=`
+  filter it, `group_by=` (`model`, `provider`, `principal`, `key_id`,
+  `session_id`, `agent_id`) chooses the per-bucket breakdown returned under
+  `groups` (with `facets` listing the filterable values seen in the window),
+  and `bucket_s=` fixes the bucket width — `window=5m&bucket_s=1` is a
+  per-second view (~301 buckets), while omitting it keeps the 60-slice
+  default. The dashboard exposes both as a 5m window and a bucket selector.
+  Session and agent identity come from optional `X-Session-Id` /
+  `X-Agent-Id` request headers, which a client (or a DSH header-contributing
+  plugin) can send; DSH sends neither by default, so those dimensions are
+  empty until a client supplies them.
+- `GET /ui/api/events` → Server-Sent Events stream: each completed request is
+  pushed as `data: {usage record}` (the same fields the ledger records), with
+  a `: keep-alive` comment every 15s. The dashboard's Live button subscribes
+  to it and refreshes the summary on each event, falling back to polling if
+  EventSource is unavailable. Both the Python and OCaml servers serve this
+  stream (the OCaml one via Cohttp_eio's `Expert response action, writing
+  chunked framing and flushing per event).
 
 Clients (DSH cell profiles) point `baseURL` at `http://127.0.0.1:<port>` and
 use a proxy key as the API key. The real provider key stays in the state
