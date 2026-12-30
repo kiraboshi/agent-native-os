@@ -1,0 +1,51 @@
+(** Pure fleet registration and bootstrap contracts. *)
+
+let fleet_path ~runtime = Filename.concat (Filename.concat runtime "cells") "fleet.json"
+let fleet_default = `Assoc [ ("version", `Int 1); ("cells", `Assoc []) ]
+let register_record ~cell_id ~tier ~domain ~port_base ~display_base ~registered_at = `Assoc [ ("id", `String cell_id); ("tier", `String tier); ("domain", `String domain); ("port_base", `Int port_base); ("display_base", `Int display_base); ("registered_at", `String registered_at) ]
+let register ~fleet ~cell_id ~record = let cells = match Json_util.member "cells" fleet with Some (`Assoc xs) -> List.remove_assoc cell_id xs @ [ (cell_id, record) ] | _ -> [ (cell_id, record) ] in `Assoc [ ("version", `Int 1); ("cells", `Assoc cells) ]
+let bootstrap_steps = [ "quota"; "comms"; "dsh"; "engine"; "seed"; "register" ]
+let bootstrap_only ~only = match only with None -> fun _ -> true | Some s -> let wanted = String.split_on_char ',' s in fun step -> List.mem step wanted
+let bootstrap_failed_action = "cell.bootstrap_failed"
+let bootstrap_step_action = "cell.bootstrap_step"
+let bootstrap_ok_action = "cell.bootstrap_ok"
+let bootstrap_failed_status = "bootstrap_failed"
+let bootstrap_quarantined_error = Json_util.error "quarantined" "cell is QUARANTINED; cannot bootstrap"
+let bootstrap_fail_error ~step ~message ~code = Json_util.error code (Printf.sprintf "bootstrap failed at step %s: %s" step message)
+let bootstrap_step_audit ~step ~detail = `Assoc (("step", `String step) :: detail)
+let bootstrap_failed_audit ~step ~error = `Assoc [ ("step", `String step); ("error", `String error) ]
+let bootstrap_ok_response ~cell_id = `Assoc [ ("ok", `Bool true); ("cell", `String cell_id) ]
+let bootstrap_expires_at ~ttl_seconds ~now = now +. ttl_seconds
+let bootstrap_default_ttl = 0.0
+let bootstrap_steps_count = 6
+let bootstrap_fail_closed = true
+let bootstrap_registers_fleet = true
+let bootstrap_starts_ttl = true
+let bootstrap_audit_each_step = true
+let bootstrap_quota_step = "quota"
+let bootstrap_comms_step = "comms"
+let bootstrap_dsh_step = "dsh"
+let bootstrap_engine_step = "engine"
+let bootstrap_seed_step = "seed"
+let bootstrap_register_step = "register"
+let fleet_version = 1
+let fleet_cells_key = "cells"
+let fleet_tmp_suffix = ".tmp"
+let fleet_write_atomic = true
+let fleet_record_keys = [ "id"; "tier"; "domain"; "port_base"; "display_base"; "registered_at" ]
+let fleet_path_name = "fleet.json"
+let fleet_registered_at_key = "registered_at"
+let bootstrap_only_separator = ","
+let bootstrap_failed_code = "bootstrap_failed"
+let bootstrap_failed_status_name = "bootstrap_failed"
+let bootstrap_ok_status = "active"
+let bootstrap_quarantined_code = "quarantined"
+let bootstrap_step_names = [ "quota"; "comms"; "dsh"; "engine"; "seed"; "register" ]
+let fleet_register_action = "cell.register"
+let bootstrap_register_action = "cell.bootstrap_ok"
+let bootstrap_profile_digest_key = "profile_digest"
+let bootstrap_key_id_key = "key_id"
+let bootstrap_error_key = "error"
+let bootstrap_step_key = "step"
+let bootstrap_failure_message_prefix = "bootstrap failed at step "
+let fleet_registration_atom = "registered_at"
