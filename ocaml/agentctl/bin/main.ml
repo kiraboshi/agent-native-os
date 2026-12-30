@@ -25,6 +25,7 @@ let cell_show root cid =
   | Error e -> fail "no_such_cell" e
 
 let cell_audit root cid =
+  let cell = load_cell root cid in
   let cdir = State_store.cell_dir root cid in
   let main = Cell_audit.cell_verify_chain (Filename.concat (Filename.concat cdir "audit") "cell.jsonl") in
   let chains = ref [ ("audit/cell.jsonl", main) ] in
@@ -38,6 +39,12 @@ let cell_audit root cid =
   let comms = Filename.concat (Filename.concat (Filename.concat cdir "comms") "audit") "comms.jsonl" in
   if Sys.file_exists comms then chains := !chains @ [ ("comms/audit/comms.jsonl", Cell_audit.cell_verify_chain comms) ];
   let out = Cell_audit.audit_view ~cell_id:cid ~chains:!chains in
+  let head_hash = Json_util.string_opt "head_hash" out in
+  let updated = Cell_audit_commands.head_update ~cell ~head_hash in
+  if not (Json_util.bool_default "ok" out false) then
+    let quarantined = Cell_audit_commands.quarantine_update ~cell:updated ~head_hash in
+    State_store.write_cell root cid quarantined
+  else if head_hash <> None then State_store.write_cell root cid updated;
   print_json out;
   if Json_util.bool_default "ok" out false then 0 else 1
 
