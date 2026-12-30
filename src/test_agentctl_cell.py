@@ -1010,3 +1010,121 @@ class CellDoctorAndRegisterTests(CliLifecycleTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- VM-backed shared-vhost tests -------------------------------------------
+
+def _vm_dir() -> Path | None:
+    """Locate the QEMU test VM harness (shared host resource)."""
+    cand = os.environ.get("AGENTOS_TEST_VM_DIR")
+    p = Path(cand) if cand else Path("/home/kirakira/vms/agent-native-os")
+    if (p / "ssh.sh").is_file():
+        return p
+    return None
+
+
+def _vm_ssh(vm: Path, *args: str, timeout: int = 180):
+    """Run a command in the VM as the kirakira user (passwordless sudo)."""
+    return subprocess.run([str(vm / "ssh.sh"), "kirakira@127.0.0.1", *args],
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def _vm_reachable(vm: Path) -> bool:
+    try:
+        r = _vm_ssh(vm, "echo alive", timeout=20)
+    except Exception:
+        return False
+    return r.returncode == 0 and "alive" in r.stdout
+
+
+def _vm_sync_repo(vm: Path) -> None:
+    """Copy this worktree's code into the VM's /opt/agent-native-os."""
+    tar = subprocess.run(
+        ["tar", "czf", "-", "--exclude=.git", "--exclude=.tmp",
+         "--exclude=.agents", "--exclude=cells", "--exclude=runtime",
+         "--exclude=evidence", "src", "scripts", "spec", "dsh", "bin", "docs"],
+        cwd=str(ROOT), capture_output=True, timeout=120)
+    if tar.returncode != 0:
+        raise RuntimeError(f"tar failed: {tar.stderr.decode()[-200:]}")
+    dest = ("rm -rf /tmp/sync && mkdir -p /tmp/sync && tar xzf - -C /tmp/sync"
+            " && sudo -n cp -a /tmp/sync/. /opt/agent-native-os/ && "
+            "sudo -n chmod -R a+rX /opt/agent-native-os/src "
+            "/opt/agent-native-os/scripts /opt/agent-native-os/spec "
+            "/opt/agent-native-os/dsh")
+    r = subprocess.run([str(vm / "ssh.sh"), "kirakira@127.0.0.1", dest],
+                       input=tar.stdout, capture_output=True, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError(f"vm sync failed: {r.stderr.decode()[-300:]}")
+
+
+class SharedVhostVmTests(unittest.TestCase):
+    """Shared-vhost end-to-end on the QEMU test VM (prosody in the baseline).
+
+    Runs only when the VM harness is present and the VM is reachable
+    (AGENTOS_TEST_VM_DIR overrides the path); otherwise the tests skip so a
+    plain host test run does not need the VM.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vm = _vm_dir()
+        if cls.vm is None:
+            raise unittest.SkipTest("no QEMU test VM harness found")
+        if not _vm_reachable(cls.vm):
+            raise unittest.SkipTest(
+                "test VM not reachable (start it with ./start.sh)")
+        _vm_sync_repo(cls.vm)
+
+    def _ssh_sudo(self, script: str, timeout: int = 180):
+        # Send the script on stdin to avoid nested shell quoting.
+        return subprocess.run(
+            [str(self.vm / "ssh.sh"), "kirakira@127.0.0.1",
+             "sudo -n sh -s"],
+            input=script, capture_output=True, text=True, timeout=timeout)
+
+    def test_shared_vhost_end_to_end_on_vm(self):
+        script = (
+            "cd /opt/agent-native-os\n"
+            "cat > /tmp/sv.toml <<'EOF'\n"
+            "version = 1\n[account]\ntier = \"same-uid\"\n"
+            "[xmpp]\nmode = \"shared-vhost\"\n"
+            "shared_accounts_max = 1\nshared_bytes_max = 100000\nEOF\n"
+            "ID=$(python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell create --spec /tmp/sv.toml 2>/dev/null | python3 -c "
+            "\"import sys,json;print(json.load(sys.stdin)['id'])\")\n"
+            "echo ID=$ID\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell comms shared-vhost render >/dev/null 2>&1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell comms shared-vhost start 2>&1 | head -2\n"
+            "sleep 3\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell comms register $ID --name u1 2>&1 | tail -1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell comms register $ID --name u2 2>&1 | tail -1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell comms shared-vhost stop >/dev/null 2>&1\n"
+            "python3 src/agentctl.py --root /opt/agent-native-os "
+            "cell destroy $ID --confirm $ID --force >/dev/null 2>&1\n"
+        )
+        r = self._ssh_sudo(script, timeout=300)
+        out = (r.stdout or "") + (r.stderr or "")
+        self.assertIn("ID=c-", out, out[-500:])
+        self.assertIn('"ok": true', out, out[-500:])
+        self.assertIn("u1@", out, out[-500:])
+        self.assertIn("budget_exceeded", out, out[-500:])
+
+    def test_cell_doctor_ok_on_vm(self):
+        script = ("cd /opt/agent-native-os && python3 src/agentctl.py "
+                  "--root /opt/agent-native-os cell doctor")
+        r = self._ssh_sudo(script)
+        out = (r.stdout or "") + (r.stderr or "")
+        try:
+            doc = json.loads(out)
+        except Exception:
+            self.fail(f"doctor output not JSON: {out[-400:]}")
+        checks = {c["name"]: c["ok"] for c in doc["checks"]}
+        self.assertTrue(checks.get("prosody"), checks)
+        self.assertTrue(checks.get("bwrap"), checks)
+        self.assertTrue(checks.get("nft"), checks)
+        self.assertTrue(checks.get("seccomp"), checks)
