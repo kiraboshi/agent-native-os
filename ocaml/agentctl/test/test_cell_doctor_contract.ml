@@ -37,7 +37,8 @@ let test_gateway_checks () =
   check (ok (Cell_doctor_contract.cells_bridge_check ~ip_found:true ~present:true)) "bridge ok";
   check (ok (Cell_doctor_contract.provisioning_check ~tier2:[] ~failing:[])) "prov none";
   check (not (ok (Cell_doctor_contract.provisioning_check ~tier2:[ "c-1" ] ~failing:[ "c-1" ]))) "prov fail";
-  check (ok (Cell_doctor_contract.provisioning_check ~tier2:[ "c-1" ] ~failing:[])) "prov ok"
+  check (ok (Cell_doctor_contract.provisioning_check ~tier2:[ "c-1" ] ~failing:[])) "prov ok";
+  check (Cell_doctor_contract.default_detail ~name:"prosody" ~found:false = "not found on PATH") "default detail"
 
 let () =
   test_cell_doctor ();
