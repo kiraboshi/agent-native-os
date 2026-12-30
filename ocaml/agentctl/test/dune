@@ -437,3 +437,8 @@
  (name test_cell_cli_dispatch_contract)
  (modules test_cell_cli_dispatch_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_comms_commands_contract)
+ (modules test_comms_commands_contract)
+ (libraries agentctl_core yojson unix))
