@@ -2284,8 +2284,17 @@ def _cell_env(cell: dict[str, Any]) -> dict[str, str]:
     c2s, mport = _comms_ports(cell)
     dsh_web = (PORT_DSH_WEB + 3080) if _isolation_active_ports(cell) else \
         cell["ports"]["dsh_web"]
+    # The sandbox masks /home, so the controller's PATH entries under it
+    # (nix profile etc.) do not resolve inside the cell; put the DSH runtime
+    # bin (which the sandbox binds read-only and which carries node + dsh)
+    # first, then the controller PATH.
+    rt = _dsh_runtime_dir()
+    path_parts = []
+    if rt is not None:
+        path_parts.append(str(rt / "bin"))
+    path_parts.append(os.environ.get("PATH", "/usr/bin:/bin"))
     env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": ":".join(path_parts),
         "HOME": str(cdir / "workspace"),
         "DSH_HOME": str(cdir / "dsh-home"),
         "DSH_PROFILE": cell["dsh"]["profile"],
@@ -4016,21 +4025,26 @@ def _dsh_launch_token(cell: dict[str, Any]) -> str | None:
     profile).
     """
     tp = _dsh_token_path(cell)
-    try:
-        tok = tp.read_text().strip()
-        if tok:
-            return tok
-    except OSError:
-        pass
-    log = _cell_dir(cell["id"]) / "run" / "dsh.log"
-    try:
-        text = log.read_text(errors="replace")
-    except OSError:
-        return None
+    # Isolated cells run DSH under the supervisor, whose stdout goes to
+    # run/supervisor.log; non-isolated cells write run/dsh.log.  Always take
+    # the newest log line: a restarted DSH prints a fresh token, and a stale
+    # cached dsh-token would 401.
+    run_dir = _cell_dir(cell["id"]) / "run"
     m = None
-    for m in _DSH_WEB_LINE.finditer(text):
-        pass
-    if not m:
+    for name in ("dsh.log", "supervisor.log"):
+        try:
+            text = (run_dir / name).read_text(errors="replace")
+        except OSError:
+            continue
+        for m in _DSH_WEB_LINE.finditer(text):
+            pass
+    if m is None:
+        try:
+            tok = tp.read_text().strip()
+            if tok:
+                return tok
+        except OSError:
+            pass
         return None
     tok = m.group(1)
     tp.parent.mkdir(parents=True, exist_ok=True)
