@@ -15,6 +15,8 @@ let test_validation () =
   check (match Api.validation_error r with Error _ -> true | _ -> false) "prompt";
   let r = req "list" (`Assoc []) in
   check (Api.validation_error r = Ok ()) "list ok";
+  let r = req "bogus" (`Assoc []) in
+  check (match Api.validation_error r with Error _ -> true | Ok () -> false) "unknown action";
   let r = req "provision" (`Assoc [ ("cell_id", `String "c-00000001") ]) in
   check (Api.validation_error r = Ok ()) "provision ok";
   let r = req "provision" (`Assoc [ ("cell_id", `String "c-00000001"); ("apply", `Bool true) ]) in
