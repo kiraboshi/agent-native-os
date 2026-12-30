@@ -256,14 +256,20 @@ let main () =
         meter_ref := Some meter;
         Eio.Switch.run @@ fun sw ->
         let pool = Proxy.make_pool ~net ~sw in
-        let cfg = { Proxy.store; meter; client; pool; debug = Sys.getenv_opt "TEST_DEBUG" <> None } in
+        let clock = Eio.Stdenv.clock env in
+        let next_event q t =
+          try Some (Eio.Time.with_timeout_exn clock t (fun () -> Eio.Stream.take q))
+          with Eio.Time.Timeout -> None
+        in
+        let cfg = { Proxy.store; meter; client; pool; next_event = Some next_event;
+                    debug = Sys.getenv_opt "TEST_DEBUG" <> None } in
         let sock = Eio.Net.listen ~sw ~reuse_addr:true ~backlog:64 net
             (`Tcp (Eio.Net.Ipaddr.V4.loopback, 0)) in
         (match Eio.Net.listening_addr sock with
          | `Tcp (_, p) -> proxy_port := p; Mutex.lock started; Condition.signal ready; Mutex.unlock started
          | _ -> ());
-        let server = Cohttp_eio.Server.make
-            ~callback:(fun _conn req body writer -> Proxy.handle cfg ~writer req body) () in
+        let server = Cohttp_eio.Server.make_response_action
+            ~callback:(fun _conn req body -> Proxy.handle_action cfg req body) () in
         Cohttp_eio.Server.run ~on_error:(fun e -> if Sys.getenv_opt "TEST_DEBUG" <> None then Printf.eprintf "server on_error: %s\n%!" (Printexc.to_string e)) sock server) ());
     ignore started;
     Mutex.lock started;
@@ -609,6 +615,35 @@ let main () =
   Store.save_keys kstore [("k1", mk "k1" "hash-one"); ("k2", mk "k2" "hash-two")];
   check "key index sees newly added key" (Store.find_key_by_hash kstore "hash-two" <> None);
   check "key index does not return stale key" (Store.find_key_by_hash kstore "hash-gone" = None);
+
+  (* SSE: a charge publishes its usage record to every subscriber, and
+     unsubscribing stops delivery. *)
+  let sdir = tmpdir () in
+  let sstore = Store.create sdir in
+  let smeter = Meter.create sstore in
+  let (sid, sq) = Meter.subscribe smeter in
+  let sk : Store.key = { id = "k-sse"; principal = "cell-sse"; provider = Some "acme";
+                         key_hash = "h"; created_at = ""; expires_at = None;
+                         max_tokens_per_hour = None; max_cost_per_day = None;
+                         max_concurrent_requests = None; revoked_at = None } in
+  let susage : Yojson.Basic.t =
+    `Assoc [("prompt_tokens", `Int 11); ("completion_tokens", `Int 7);
+            ("total_tokens", `Int 18)] in
+  Meter.charge smeter ~key:sk ~provider:"acme" ~model:"m-sse"
+    ~usage:(Some susage) ~price:None ~request_id:"r-sse" ~status:200
+    ~streamed:false ~disconnected:false ();
+  let ev = Eio.Stream.take_nonblocking sq in
+  check "charge publishes a usage event to subscribers"
+    (match ev with
+     | Some e -> Util.member_s "model" e = Some "m-sse"
+                 && Util.member_i "total_tokens" e = Some 18
+     | None -> false);
+  Meter.unsubscribe smeter sid;
+  Meter.charge smeter ~key:sk ~provider:"acme" ~model:"m-sse2"
+    ~usage:(Some susage) ~price:None ~request_id:"r-sse2" ~status:200
+    ~streamed:false ~disconnected:false ();
+  check "unsubscribed stream receives no further events"
+    (Eio.Stream.take_nonblocking sq = None);
 
   Printf.printf "\n%d failure(s)\n%!" !failures;
   if !failures > 0 then exit 1

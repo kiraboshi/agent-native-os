@@ -287,8 +287,14 @@ let serve store host port workers =
     let client = Proxy.make_client net in
     Eio.Switch.run @@ fun sw ->
     let pool = Proxy.make_pool ~net ~sw in
+    let clock = Eio.Stdenv.clock env in
+    let next_event q t =
+      try Some (Eio.Time.with_timeout_exn clock t (fun () -> Eio.Stream.take q))
+      with Eio.Time.Timeout -> None
+    in
     let cfg : Proxy.config =
       { store = cfg_store; meter; client; pool;
+        next_event = Some next_event;
         debug = Sys.getenv_opt "LLMPROXY_DEBUG" <> None }
     in
     Meter.log meter "proxy.started"

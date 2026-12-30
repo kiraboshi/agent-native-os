@@ -178,6 +178,10 @@ type config = {
   client : Cohttp_eio.Client.t;
   pool : Pool.t;
   debug : bool;
+  (* Takes the next SSE event, or returns [None] after [t] seconds. The Eio
+     clock belongs to the domain serving the connection, so it is captured
+     in a closure when that domain builds its config. *)
+  next_event : (Yojson.Basic.t Eio.Stream.t -> float -> Yojson.Basic.t option) option;
 }
 
 (* Perform one upstream request, reusing a pooled connection when possible.
@@ -628,14 +632,46 @@ let ui_summary cfg ~window ?(filters = []) ?(group_by = "model") () =
                      ("head_hash", `String s.head_hash) ]) ]
 
 
+(* ---- Server-Sent Events (GET /ui/api/events) -------------------------- *)
+
+(* Stream usage events on [oc], the connection's output buffer.
+
+   The route answers with [`Expert], so cohttp has already written the
+   response header; this writes only the chunked body and flushes after
+   every event. [next_event q t] waits up to [t] seconds for the next
+   queued event and returns [None] on timeout, which is when a keep-alive
+   comment goes out. *)
+let write_sse (oc : Eio.Buf_write.t) (cfg : config)
+    ~next_event ~(keepalive_s : float) : unit =
+  let write (s : string) =
+    Eio.Buf_write.string oc s;
+    Eio.Buf_write.flush oc
+  in
+  (* Chunked transfer encoding: hex length, CRLF, payload, CRLF. *)
+  let chunk (payload : string) =
+    write (Printf.sprintf "%x\r\n%s\r\n" (String.length payload) payload)
+  in
+  chunk ": connected\n\n";
+  let (id, q) = Meter.subscribe cfg.meter in
+  Fun.protect
+    ~finally:(fun () -> Meter.unsubscribe cfg.meter id)
+    (fun () ->
+       (* Runs until the client disconnects: the write then raises, which
+          Fun.protect turns into the unsubscribe above. *)
+       while true do
+         match next_event q keepalive_s with
+         | Some ev -> chunk ("data: " ^ Yojson.Basic.to_string ev ^ "\n\n")
+         | None -> chunk ": keep-alive\n\n"
+       done)
+
 (* ---- the handler ------------------------------------------------------ *)
 
 (* [writer] is cohttp-eio's per-request writer (the connection's request
    and output buffer); a response closure writes itself through it. *)
-let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
-    (body : Cohttp_eio__.Body.t) =
+let handle cfg (req : Http.Request.t)
+    (body : Cohttp_eio__.Body.t) (writer : Cohttp_eio.Server.writer) =
   let open Cohttp in
-  let respond (r : Cohttp_eio.Server.response) = r writer in
+  let respond (r : Cohttp_eio.Server.response) : unit = r writer in
   let headers = Request.headers req in
   let meth = Request.meth req in
   let path = Uri.path (Request.uri req) in
@@ -820,6 +856,31 @@ let handle cfg ~(writer : Cohttp_eio.Server.writer) (req : Http.Request.t)
                             ~streamed:is_sse ~disconnected:false
                             ~duration_ms ?session_id ?agent_id ())
 
+(* Server callback. The SSE route answers with [`Expert] so it can stream
+   through the connection's output buffer; every other route delegates to
+   [handle] and is wrapped in the normal [`Response] closure. *)
+let handle_action cfg (req : Http.Request.t)
+    (body : Cohttp_eio__.Body.t) : Cohttp_eio.Server.response_action =
+  let open Cohttp in
+  let path = Uri.path (Request.uri req) in
+  let meth = Request.meth req in
+  if meth = `GET && path = "/ui/api/events" then
+    `Expert
+      (Response.make ~status:`OK
+         ~headers:
+           (Http.Header.of_list
+              [ ("content-type", "text/event-stream");
+                ("cache-control", "no-cache");
+                ("connection", "keep-alive");
+                ("x-accel-buffering", "no") ])
+         (),
+       fun _ic oc ->
+         (match cfg.next_event with
+          | Some next_event -> write_sse oc cfg ~next_event ~keepalive_s:15.0
+          | None -> ()))
+  else
+    `Response (fun writer -> handle cfg req body writer)
+
 (* Run the proxy server. Blocks forever (until the process is signalled).
    With [workers] > 1, N Eio domains each accept connections on their own
    SO_REUSEPORT listener bound to the same address. The store, meter and
@@ -840,8 +901,8 @@ let run cfg ~env ~host ~port ?(workers = 1) () =
     let pool = make_pool ~net ~sw in
     let cfg = { cfg with client; pool } in
     let server =
-      Cohttp_eio.Server.make
-        ~callback:(fun _conn req body writer -> handle cfg ~writer req body)
+      Cohttp_eio.Server.make_response_action
+        ~callback:(fun _conn req body -> handle_action cfg req body)
         ()
     in
     Cohttp_eio.Server.run ~on_error:(fun e ->
