@@ -7,6 +7,12 @@ let read_lines path =
     loop []
   with Sys_error _ -> []
 
+let now_iso () =
+  let tm = Unix.gmtime (Unix.time ()) in
+  Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02d+00:00"
+    (tm.tm_year + 1900) (tm.tm_mon + 1) tm.tm_mday
+    tm.tm_hour tm.tm_min tm.tm_sec
+
 let canonical_without_hash rec_ =
   match rec_ with
   | `Assoc f -> `Assoc (List.filter (fun (k, _) -> k <> "hash") f)
@@ -35,6 +41,7 @@ let append_cell root cell_id ~action ~detail =
     `Assoc
       [
         ("cell_id", `String cell_id);
+        ("ts", `String (now_iso ()));
         ("actor", `String "cell-controller");
         ("action", `String action);
         ("detail", detail);
