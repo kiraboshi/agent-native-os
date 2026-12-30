@@ -79,7 +79,9 @@ let dispatch_action (r : request) : Cli_dispatch.action =
   | s -> Cli_dispatch.action_of_string s
 
 let normalize_result ~rc ~(out : string) ~(err : string) : Yojson.Safe.t =
-  let text = if String.trim out <> "" then out else err in
+  let out = String.trim out in
+  let err = String.trim err in
+  let text = if out <> "" then out else err in
   let parsed =
     if String.trim text = "" then `Assoc [ ("ok", `Bool (rc = 0)) ]
     else match Yojson.Safe.from_string text with
