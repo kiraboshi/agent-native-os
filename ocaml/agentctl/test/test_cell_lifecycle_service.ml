@@ -41,7 +41,12 @@ let test_start_stop () =
       | Error _ -> fail "create failed"
       | Ok cell ->
           let cid = Json_util.string_default "id" cell "" in
-          let cell = match Json_util.member "ports" cell with _ -> cell in
+          let cell = (match cell with
+            | `Assoc f ->
+                let network = match List.assoc_opt "network" f with Some (`Assoc n) -> n | _ -> [] in
+                let network = ("policy", `String "none") :: List.remove_assoc "policy" network in
+                `Assoc (("network", `Assoc network) :: List.remove_assoc "network" f)
+            | _ -> cell) in
           let ports = match Json_util.member "ports" cell with Some (`Assoc f) -> f | _ -> [] in
           let set_port name v xs = List.map (fun (k, x) -> if k = name then (k, `Int v) else (k, x)) xs in
           let ports = set_port "xmpp_c2s" p_c2s ports in

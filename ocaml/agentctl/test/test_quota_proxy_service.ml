@@ -1,5 +1,14 @@
 let check b msg = if not b then failwith msg
 
+let set_policy_none cell =
+  match cell with
+  | `Assoc f ->
+      let network = match List.assoc_opt "network" f with Some (`Assoc n) -> n | _ -> [] in
+      let network = ("policy", `String "none") :: List.remove_assoc "policy" network in
+      `Assoc (("network", `Assoc network) :: List.remove_assoc "network" f)
+  | _ -> cell
+
+
 let with_root f =
   let d = Filename.temp_file "agentctl-quota-service-" "" in
   Sys.remove d;
@@ -41,6 +50,7 @@ let () =
           let ports = List.map (fun (k, v) -> if k = "quota" then (k, `Int port) else (k, v)) ports in
           let quota = match Json_util.member "quota" cell with Some (`Assoc f) -> f | _ -> [] in
           let quota = List.map (fun (k, v) -> if k = "port" then (k, `Int port) else (k, v)) quota in
+          let cell = set_policy_none cell in
           let cell = match cell with
             | `Assoc f -> `Assoc (("ports", `Assoc ports) :: ("quota", `Assoc quota) :: List.remove_assoc "ports" (List.remove_assoc "quota" f))
             | _ -> cell

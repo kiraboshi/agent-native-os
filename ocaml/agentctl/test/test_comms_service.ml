@@ -1,5 +1,14 @@
 let check b msg = if not b then failwith msg
 
+let set_policy_none cell =
+  match cell with
+  | `Assoc f ->
+      let network = match List.assoc_opt "network" f with Some (`Assoc n) -> n | _ -> [] in
+      let network = ("policy", `String "none") :: List.remove_assoc "policy" network in
+      `Assoc (("network", `Assoc network) :: List.remove_assoc "network" f)
+  | _ -> cell
+
+
 let with_root f =
   let d = Filename.temp_file "agentctl-comms-service-" "" in
   Sys.remove d;
@@ -18,8 +27,6 @@ let () =
       write_exec bin "prosody" "#!/bin/sh\nexec python3 -m http.server 19360\n";
       write_exec bin "prosodyctl" "#!/bin/sh\nexit 0\n";
       let old_path = Sys.getenv_opt "PATH" in
-      let old_iso = Sys.getenv_opt "AGENTCTL_OCAML_ISOLATION" in
-      Unix.putenv "AGENTCTL_OCAML_ISOLATION" "0";
       Unix.putenv "PATH" (bin ^ ":" ^ (match old_path with Some p -> p | None -> "/usr/bin:/bin"));
       let spec = Spec.parse Spec.default_toml in
       match Cell_create.create ~root ~euid:1000 ~egid:1000 spec with
@@ -28,6 +35,7 @@ let () =
           let cid = Json_util.string_default "id" cell "" in
           let ports = match Json_util.member "ports" cell with Some (`Assoc f) -> f | _ -> [] in
           let ports = List.map (fun (k, v) -> if k = "xmpp_c2s" then (k, `Int 19360) else (k, v)) ports in
+          let cell = set_policy_none cell in
           let cell = match cell with
             | `Assoc f -> `Assoc (("ports", `Assoc ports) :: List.remove_assoc "ports" f)
             | _ -> cell
@@ -39,5 +47,4 @@ let () =
           let stop = Comms_service.stop ~root ~cell_id:cid ~cell in
           check (Json_util.bool_default "ok" stop false) "comms stop";
           (match old_path with Some p -> Unix.putenv "PATH" p | None -> ());
-          (match old_iso with Some v -> Unix.putenv "AGENTCTL_OCAML_ISOLATION" v | None -> Unix.putenv "AGENTCTL_OCAML_ISOLATION" "");
           print_endline "ok - comms service")

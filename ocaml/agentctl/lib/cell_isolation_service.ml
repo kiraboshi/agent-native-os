@@ -8,7 +8,7 @@ let bwrap_available () =
   let path = Option.value ~default:"/usr/bin:/bin" (Sys.getenv_opt "PATH") in
   String.split_on_char ':' path |> List.exists (fun d -> Sys.file_exists (Filename.concat d "bwrap"))
 
-let active ~cell = Sys.getenv_opt "AGENTCTL_OCAML_ISOLATION" = Some "1" && policy_of_cell cell <> "none" && bwrap_available ()
+let active ~cell = policy_of_cell cell <> "none" && bwrap_available ()
 
 let egress_ready ~cell =
   match Json_util.member "network" cell with

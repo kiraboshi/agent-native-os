@@ -1,5 +1,14 @@
 let check b msg = if not b then failwith msg
 
+let set_policy_none cell =
+  match cell with
+  | `Assoc f ->
+      let network = match List.assoc_opt "network" f with Some (`Assoc n) -> n | _ -> [] in
+      let network = ("policy", `String "none") :: List.remove_assoc "policy" network in
+      `Assoc (("network", `Assoc network) :: List.remove_assoc "network" f)
+  | _ -> cell
+
+
 let with_root f =
   let d = Filename.temp_file "agentctl-dsh-service-" "" in
   Sys.remove d;
@@ -29,6 +38,7 @@ let test_session () =
     let run = Filename.concat cdir "run" in
     State_store.rec_mkdir run;
     let oc = open_out (Filename.concat run "dsh.log") in output_string oc "dsh web: http://127.0.0.1:19380/?token=tok123\n"; close_out oc;
+    let cell = set_policy_none cell in
     let cell = match Json_util.member "ports" cell with Some (`Assoc f) -> let f = List.map (fun (k,v) -> if k="dsh_web" then (k,`Int 19380) else (k,v)) f in (match cell with `Assoc x -> `Assoc (("ports",`Assoc f)::List.remove_assoc "ports" x) | _ -> cell) | _ -> cell in
     State_store.write_cell root cid cell;
     let pid = start_fake_server 19380 in

@@ -47,9 +47,7 @@ let find_binary name =
 let bwrap_available () = find_binary "bwrap" <> None
 
 let isolation_active ~cell =
-  if Sys.getenv_opt "AGENTCTL_OCAML_ISOLATION" <> Some "1" then false
-  else
-    let policy =
+  let policy =
       match Json_util.member "network" cell with
       | Some n -> Json_util.string_default "policy" n "loopback-only"
       | None -> "loopback-only"
