@@ -1,0 +1,36 @@
+let fail fmt = Printf.ksprintf failwith fmt
+let check b msg = if not b then fail "%s" msg
+
+let test_audit () =
+  let d = Filename.temp_file "agentctl-chain-" ".jsonl" in
+  Sys.remove d;
+  let body = `Assoc [ ("seq", `Int 1); ("cell_id", `String "c-1"); ("prev_hash", `String "") ] in
+  let hash = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string body))) in
+  let rec_ = `Assoc [ ("seq", `Int 1); ("cell_id", `String "c-1"); ("prev_hash", `String ""); ("hash", `String hash) ] in
+  let oc = open_out d in output_string oc (Yojson.Safe.to_string rec_ ^ "\n"); close_out oc;
+  let v = Cell_audit.cell_verify_chain d in
+  check (Json_util.bool_default "ok" v false) "cell chain";
+  let out = Cell_audit.audit_view ~cell_id:"c-1" ~chains:[ ("audit/cell.jsonl", v) ] in
+  check (Json_util.bool_default "ok" out false) "audit view";
+  Sys.remove d
+
+let test_mirror () =
+  let d = Filename.temp_file "agentctl-mirror-" ".jsonl" in
+  Sys.remove d;
+  let body = `Assoc [ ("mirror_seq", `Int 1); ("prev_mirror_hash", `String "") ] in
+  let hash = Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string body))) in
+  let rec_ = `Assoc [ ("mirror_seq", `Int 1); ("prev_mirror_hash", `String ""); ("mirror_hash", `String hash) ] in
+  let oc = open_out d in output_string oc (Yojson.Safe.to_string rec_ ^ "\n"); close_out oc;
+  let v = Cell_audit.mirror_verify d in
+  check (Json_util.bool_default "ok" v false) "mirror";
+  let out = Cell_audit.mirror_view ~cell_id:"c-1" ~integrity:"best-effort" ~spool_records:1 ~lag:0 ~quarantined:false ~spool_dir:"/tmp/spool" ~parent_mirror:v in
+  check (not (Json_util.bool_default "audit_broken" out false)) "mirror view";
+  Sys.remove d
+
+let test_bridge () =
+  let env = `Assoc [ ("cell_id", `String "c-1"); ("seq", `Int 1); ("hash", `String "h"); ("kind", `String "heartbeat"); ("payload", `Assoc []); ("ts", `String "now"); ("sig", `String "bad") ] in
+  check (not (Cell_audit.bridge_verify ~key:"k" env)) "bad sig"
+
+let () =
+  List.iter (fun (name, f) -> try f (); print_endline ("ok - " ^ name) with e -> Printf.eprintf "FAIL - %s: %s\n" name (Printexc.to_string e); exit 1)
+    [ ("cell audit", test_audit); ("mirror", test_mirror); ("bridge", test_bridge) ]
