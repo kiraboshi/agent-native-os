@@ -1,6 +1,6 @@
 (** P2 DSH start/stop service, using the supervisor control channel when alive. *)
 
-let port_of_cell cell = Cell_lifecycle_service.port_of_cell cell "dsh_web" 3080
+let port_of_cell cell = if Cell_isolation_service.active ~cell then 3080 + 3080 else Cell_lifecycle_service.port_of_cell cell "dsh_web" 3080
 let profile_of_cell cell = match Json_util.member "dsh" cell with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell"
 
 let start ~root ~cell_id =
