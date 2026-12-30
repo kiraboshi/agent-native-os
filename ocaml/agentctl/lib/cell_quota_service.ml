@@ -27,7 +27,7 @@ let http_health ~port =
 let show ~root ~cell_id ~cell =
   let state = Quota_proxy_service.show ~root ~cell_id ~cell in
   let port = Quota_proxy_service.quota_port ~cell in
-  let isolated = match Json_util.member "network_mode" cell with Some (`String "isolated") -> true | _ -> false in
+  let isolated = Cell_isolation_service.active ~cell in
   let h = if isolated then http_health_netns ~cell ~port else http_health ~port in
   match h with
   | None -> state
