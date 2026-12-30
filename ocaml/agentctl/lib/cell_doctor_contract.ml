@@ -22,15 +22,16 @@ let gateway_checks_required = false
 let ok_result ~checks = required_ok checks
 let checks_list_response ~checks = response ~checks
 
+let gateway_config_detail ~url ~url_ok ~state_ok ~state_raw ~source =
+  let base = url ^ " (" ^ source ^ ")" in
+  let base = if url_ok then base else base ^ "; invalid url (want http://host:port)" in
+  if state_ok then base
+  else if state_raw <> "" then base ^ "; state dir missing"
+  else base ^ "; state dir not set"
+
 let gateway_config_check ~url ~url_ok ~state_ok ~state_raw ~source =
-  let detail =
-    let base = url ^ " (" ^ source ^ ")" in
-    let base = if url_ok then base else base ^ "; invalid url (want http://host:port)" in
-    if state_ok then base
-    else if state_raw <> "" then base ^ "; state dir missing"
-    else base ^ "; state dir not set"
-  in
-  check ~name:"llmproxy-gateway-config" ~ok:(url_ok && state_ok) ~detail ~required:false
+  check ~name:"llmproxy-gateway-config" ~ok:(url_ok && state_ok)
+    ~detail:(gateway_config_detail ~url ~url_ok ~state_ok ~state_raw ~source) ~required:false
 
 let gateway_health_check ~url ~code =
   check ~name:"llmproxy-gateway-health" ~ok:(code >= 200 && code < 300)
