@@ -417,3 +417,8 @@
  (name test_session_persistence)
  (modules test_session_persistence)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_host_config_contract)
+ (modules test_host_config_contract)
+ (libraries agentctl_core yojson unix))
