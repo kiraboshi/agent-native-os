@@ -392,5 +392,30 @@ def _host_port_open(port: int) -> bool:
         return False
 
 
+class BudgetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ac = load_agentctl()
+        cls.cell = load_cell()
+        cls.tmp = Path(tempfile.mkdtemp(prefix="cellbudget-"))
+        cls.ac.configure_host(root_arg=str(cls.tmp), host_id=None)
+        cls.cell.G = {**cls.ac.__dict__, "_CHECKOUT": ROOT}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_sessions_sum_within_cell_cap(self):
+        cell = {"cgroup": {"memory_max": "8G"}}
+        self.assertTrue(self.cell._session_budget_check(cell, 2)["ok"])
+        self.assertTrue(self.cell._session_budget_check(cell, 1)["ok"])
+
+    def test_budget_exceeded(self):
+        cell = {"cgroup": {"memory_max": "8G"}}
+        r = self.cell._session_budget_check(cell, 3)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["reason"], "budget_exceeded")
+
+
 if __name__ == "__main__":
     unittest.main()

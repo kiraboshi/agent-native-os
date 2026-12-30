@@ -108,19 +108,79 @@ apply_netns() {
   echo "OK       netns $NETNS (loopback only)"
 }
 
+# Read one field from cell.json (controller-owned): $1 = dotted path.
+cell_field() {
+  python3 - "$CELL_JSON" "$1" <<'PY'
+import json, sys
+try:
+    c = json.load(open(sys.argv[1]))
+    v = c
+    for k in sys.argv[2].split("."):
+        v = v.get(k) if isinstance(v, dict) else None
+    print("" if v is None else v)
+except Exception:
+    print("")
+PY
+}
+
+# "8G" -> bytes
+to_bytes() {
+  python3 - "$1" <<'PY'
+import sys
+s = sys.argv[1].strip()
+m = {"K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
+if s and s[-1] in m and s[:-1].isdigit():
+    print(int(s[:-1]) * m[s[-1]])
+else:
+    print(s if s.isdigit() else "")
+PY
+}
+
 apply_cgroup() {
-  # Delegate a cell slice when the controller tree is writable; otherwise
-  # record as unapplied (§6.1 degrade contract — never fail the cell for a
-  # missing controller).
+  # Create the cell slice under agentctl-cells.slice and write the limits
+  # from cell.json (spec/cell.md §4): memory.max/high (85%), swap.max=0,
+  # pids.max, cpu.max, cpu.weight, io.max best-effort. Degrade contract
+  # (§6.1): a missing controller/limit is recorded unapplied, never fatal.
   if [ ! -w /sys/fs/cgroup ]; then
     echo "DEGRADED cgroup: /sys/fs/cgroup not writable; limits unapplied"
     return 0
   fi
   mkdir -p "$CGROUP"
-  for f in memory.max pids.max cpu.max; do
-    [ -e "$CGROUP/$f" ] || true
-  done
-  echo "OK       cgroup $CGROUP"
+  # delegate controllers from the parent slice (best effort)
+  printf '+memory +pids +cpu +io\n' > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true
+  local mem pids cpu applied=() missing=()
+  mem=$(to_bytes "$(cell_field cgroup.memory_max)")
+  pids=$(cell_field cgroup.pids_max)
+  cpu=$(cell_field cgroup.cpu_max)
+  if [ -n "$mem" ]; then
+    if echo "$mem" > "$CGROUP/memory.max" 2>/dev/null; then applied+=(memory.max); else missing+=(memory.max); fi
+    if echo $(( mem * 85 / 100 )) > "$CGROUP/memory.high" 2>/dev/null; then applied+=(memory.high); else missing+=(memory.high); fi
+  fi
+  if echo 0 > "$CGROUP/memory.swap.max" 2>/dev/null; then applied+=(memory.swap.max); else missing+=(memory.swap.max); fi
+  if [ -n "$pids" ]; then
+    if echo "$pids" > "$CGROUP/pids.max" 2>/dev/null; then applied+=(pids.max); else missing+=(pids.max); fi
+  fi
+  if [ -n "$cpu" ]; then
+    if echo "$cpu" > "$CGROUP/cpu.max" 2>/dev/null; then applied+=(cpu.max); else missing+=(cpu.max); fi
+  fi
+  # io.max is host-dependent (no io controller here): record as unapplied
+  missing+=(io.max)
+  echo "OK       cgroup $CGROUP applied=[${applied[*]:-}] unapplied=[${missing[*]:-}]"
+  python3 - "$CELL_JSON" "${applied[*]:-}" "${missing[*]:-}" <<'PY'
+import json, os, sys
+p, applied, missing = sys.argv[1], sys.argv[2].split(), sys.argv[3].split()
+try:
+    c = json.load(open(p))
+except Exception:
+    sys.exit(0)
+c.setdefault("cgroup", {}).setdefault("applied", {})
+c["cgroup"]["applied"] = {k: True for k in applied}
+c["cgroup"]["unapplied"] = {k: True for k in missing}
+tmp = p + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(c, f, indent=2, sort_keys=True)
+os.replace(tmp, p)
+PY
 }
 
 check_all() {

@@ -482,7 +482,10 @@ def cell_status(args) -> int:
     out = {"cell_id": cid, "state": state, "live": live,
            "tier": cell["tier"], "mirror_integrity": cell["mirror"]["integrity"],
            "isolation_caveat": cell.get("isolation_caveat"),
-           "ports": cell["ports"], "xmpp_domain": cell["xmpp"]["domain"]}
+           "isolation": cell.get("isolation"),
+           "cgroup": cell.get("cgroup"),
+           "ports": cell["ports"], "xmpp_domain": cell["xmpp"]["domain"],
+           "budget": _session_budget_check(cell, 1)}
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0
 
@@ -742,6 +745,39 @@ def _isolation_active(cell: dict[str, Any]) -> bool:
     if pol == "none":
         return False
     return shutil.which("bwrap") is not None
+
+
+def _cell_cgroup_path(cell: dict[str, Any]) -> Path | None:
+    rel = (cell.get("cgroup") or {}).get("path")
+    if not rel:
+        return None
+    return Path("/sys/fs/cgroup") / rel
+
+
+def _session_budget_check(cell: dict[str, Any], requested_sessions: int,
+                          session_memory_bytes: int = 4 * 1024 ** 3
+                          ) -> dict[str, Any]:
+    """Controller-side sessions-sum <= cell cap check (spec §4).
+
+    Defaults: cell 8G, session 4G (both from cell.json / spec). Returns
+    {"ok": bool, "reason": "budget_exceeded"|None, ...}. Enforcement is
+    recorded even when the cgroup itself is not writable (degrade contract).
+    """
+    mem_str = str((cell.get("cgroup") or {}).get("memory_max", "8G"))
+    mult = {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+    try:
+        if mem_str and mem_str[-1] in mult and mem_str[:-1].isdigit():
+            cell_cap = int(mem_str[:-1]) * mult[mem_str[-1]]
+        else:
+            cell_cap = int(mem_str)
+    except Exception:
+        cell_cap = 8 * 1024 ** 3
+    need = requested_sessions * session_memory_bytes
+    ok = need <= cell_cap
+    return {"ok": ok, "reason": None if ok else "budget_exceeded",
+            "requested_sessions": requested_sessions,
+            "session_memory_bytes": session_memory_bytes,
+            "cell_memory_max": cell_cap, "needed": need}
 
 
 def _isolation_record(cell: dict[str, Any]) -> dict[str, Any]:
