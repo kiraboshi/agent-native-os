@@ -73,9 +73,18 @@ let normalize_document_path value =
   let v = if String.length v >= 2 && String.sub v 0 2 = "./" then String.sub v 2 (String.length v - 2) else v in
   if v = "." || v = "" then "index.md" else v
 
+(* OKF frontmatter is YAML between --- fences. Parsed as Markdown, the
+   closing --- turns the last YAML line into a setext heading; headings and
+   word counts must see the body only. *)
+let body_of_content content =
+  match Okf.split_frontmatter content with
+  | Some (_, body) -> body
+  | None -> content
+
 let build_document (input : page_input) =
   let path = normalize_document_path input.path in
-  let hs = Markdown.headings input.content in
+  let body = body_of_content input.content in
+  let hs = Markdown.headings body in
   let title =
     match List.find_opt (fun h -> h.level = 1) hs with
     | Some h -> Some h.text
@@ -86,7 +95,7 @@ let build_document (input : page_input) =
     title;
     content_hash = Content_address.digest_bytes input.content;
     byte_length = String.length input.content;
-    word_count = Markdown.word_count input.content;
+    word_count = Markdown.word_count body;
     heading_count = List.length hs;
     headings = headings_json hs;
   }

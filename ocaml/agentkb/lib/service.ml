@@ -1462,6 +1462,11 @@ module Make (S : Store_sig.S) = struct
            else []))
 
   let headings_json (content : string) : Yojson.Safe.t =
+    (* Strip OKF frontmatter: its closing --- would otherwise make the last
+       YAML line a setext heading (and an anchor nobody can reach). *)
+    let body =
+      match Okf.split_frontmatter content with Some (_, b) -> b | None -> content
+    in
     `List
       (List.map
          (fun (h : Markdown.heading) ->
@@ -1471,7 +1476,7 @@ module Make (S : Store_sig.S) = struct
                ("text", `String h.text);
                ("anchor", `String h.anchor);
              ])
-         (Markdown.headings content))
+         (Markdown.headings body))
 
   let read_knowledge_ref (t : t) ~(token : Store_sig.token) ~(kb : string)
       ~(path : string) ~(anchor : string option) ~(pinned : string option)
