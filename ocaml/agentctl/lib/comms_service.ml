@@ -24,9 +24,9 @@ let path_env () = match Sys.getenv_opt "PATH" with Some p when p <> "" -> p | _ 
 
 let base_env ~root ~cell_id ~cell =
   let cdir = State_store.cell_dir root cell_id in
-  let c2s = port_of_cell cell "xmpp_c2s" 5222 in
-  let mport = port_of_cell cell "msgboard" 8080 in
-  let dsh_web = port_of_cell cell "dsh_web" 3080 in
+  let iso = Cell_isolation_service.active ~cell in
+  let c2s, mport = if iso then (5222, 8080) else (port_of_cell cell "xmpp_c2s" 5222, port_of_cell cell "msgboard" 8080) in
+  let dsh_web = if iso then 30 + 3080 else port_of_cell cell "dsh_web" 3080 in
   let domain = domain_of_cell cell in
   let profile = match Json_util.member "dsh" cell with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
   [ ("PATH", path_env ()); ("HOME", Filename.concat cdir "workspace"); ("DSH_HOME", Filename.concat cdir "dsh-home");

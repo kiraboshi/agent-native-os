@@ -84,7 +84,7 @@ let base_env ~root ~cell_id ~cell =
   let iso = isolation_active ~cell in
   let c2s = if iso then 5222 else port_of_cell cell "xmpp_c2s" 5222 in
   let mport = if iso then 8080 else port_of_cell cell "msgboard" 8080 in
-  let dsh_web = if iso then 3080 + 3080 else port_of_cell cell "dsh_web" 3080 in
+  let dsh_web = if iso then 30 + 3080 else port_of_cell cell "dsh_web" 3080 in
   let domain = match Json_util.member "xmpp" cell with Some x -> Json_util.string_default "domain" x "" | None -> "" in
   let muc = match Json_util.member "xmpp" cell with Some x -> Json_util.string_default "muc_domain" x "" | None -> "" in
   let profile = match Json_util.member "dsh" cell with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
@@ -151,12 +151,22 @@ let start_comms ~root ~cell_id ~cell =
       ~env ~log_path:(logfile ~root cell_id "prosody")
       ~pidfile:(pidfile ~root cell_id "prosody")
   in
-  let ok = Host_executor.wait_port ~port:c2s ~secs:20.0 () in
+  let ok =
+    if isolation_active ~cell then
+      let deadline = Unix.gettimeofday () +. 20.0 in
+      let rec loop () =
+        if Cell_probe_service.port_open ~root ~cell_id ~port:c2s ~host:"127.0.0.1" ~timeout:0.5 then true
+        else if Unix.gettimeofday () >= deadline then false
+        else (Unix.sleepf 0.25; loop ())
+      in
+      loop ()
+    else Host_executor.wait_port ~port:c2s ~secs:20.0 ()
+  in
   ignore mport;
   (pid, ok)
 
 let start_dsh ~root ~cell_id ~cell =
-  let port = if isolation_active ~cell then 3080 + 3080 else port_of_cell cell "dsh_web" 3080 in
+  let port = if isolation_active ~cell then 30 + 3080 else port_of_cell cell "dsh_web" 3080 in
   let profile = match Json_util.member "dsh" cell with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
   let env = base_env ~root ~cell_id ~cell in
   let cmd = [ dsh_binary (); "--profile"; profile; "--port"; string_of_int port; "--no-open" ] in

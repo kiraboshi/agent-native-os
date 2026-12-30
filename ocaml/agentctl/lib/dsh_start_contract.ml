@@ -1,7 +1,7 @@
 (** Pure DSH start/stop command contracts. *)
 
 let dsh_argv ~binary ~profile ~port = [ binary; "--profile"; profile; "--port"; string_of_int port; "--no-open" ]
-let start_port ~isolated ~dsh_web = if isolated then 6160 else dsh_web
+let start_port ~isolated ~dsh_web = if isolated then 3110 else dsh_web
 let port_in_use_error ~port = Json_util.error "port_in_use" (Printf.sprintf "port %d already in use" port)
 let supervisor_refused_error = Json_util.error "dsh_boot_failed" "supervisor refused dsh service"
 let boot_failed ~pid ~port ~timeout = Json_util.error "dsh_boot_failed" (Printf.sprintf "dsh (pid %s) did not open %d in %ds; see run/dsh.log" (match pid with Some p -> string_of_int p | None -> "None") port timeout)

@@ -92,7 +92,7 @@ let run ?(online_timeout = 60.0) ?(skip_online_wait = false) ~root ~cell_id ~onl
                       let profile = match Json_util.member "dsh" c with Some d -> Json_util.string_default "profile" d "cell" | None -> "cell" in
                       ignore (Dsh_profile_service.init ~root ~cell_id ~cell:c ());
                       ignore (ok_step "profile" (`Assoc []));
-                      let p = if Cell_isolation_service.active ~cell:c then 3080 + 3080 else port_of_cell c "dsh_web" 3080 in
+                      let p = if Cell_isolation_service.active ~cell:c then 30 + 3080 else port_of_cell c "dsh_web" 3080 in
                       let env = Cell_lifecycle_service.base_env ~root ~cell_id ~cell:c in
                       let bin = try Cell_lifecycle_service.dsh_binary () with _ -> "dsh" in
                       let ok = if Cell_isolation_service.active ~cell:c && Supervisor_service.supervisor_alive ~root cell_id then Supervisor_service.add ~root ~cell_id ~name:"dsh" ~cmd:[ bin; "--profile"; profile; "--port"; string_of_int p; "--no-open" ] ~env:(Some env) else (ignore (Host_executor.spawn_detached_env ~argv:(Cell_isolation_service.wrap ~cell_id ~cell [ bin; "--profile"; profile; "--port"; string_of_int p; "--no-open" ]) ~env ~log_path:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.log") ~pidfile:(Filename.concat (Cell_lifecycle_service.run_dir ~root cell_id) "dsh.pid")); true) in

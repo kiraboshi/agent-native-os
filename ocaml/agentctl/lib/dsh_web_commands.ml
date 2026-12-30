@@ -1,6 +1,6 @@
 (** Pure DSH web token, HTTP, and command response contracts. *)
 
-let isolated_web_port = 3080 + 3080
+let isolated_web_port = 30 + 3080
 let web_port ~isolated ~cell_ports = if isolated then isolated_web_port else Json_util.int_default "dsh_web" cell_ports 0
 let token_path ~cell_dir = Filename.concat cell_dir "dsh-token"
 let launch_token_re = Str.regexp "dsh web: http://[^ ]*[?]token=\\([^ \n]+\\)"
