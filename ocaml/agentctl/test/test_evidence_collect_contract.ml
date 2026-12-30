@@ -50,6 +50,8 @@ let test_evidence () =
   check (match resp with Ok j -> Json_util.int_default "artifacts" j 0 >= 1 | Error _ -> false) "response";
   let now = Evidence_collect_contract.collect_for_cell_now ~time:0.0 ~root:root2 ~cell_id:"c-1" ~ts:"now" () in
   check (match now with Ok (_, path, _) -> Sys.file_exists path | Error _ -> false) "now";
+  let nowr = Evidence_collect_contract.collect_for_cell_now_response ~time:0.0 ~root:root2 ~cell_id:"c-1" ~ts:"now" () in
+  check (match nowr with Ok j -> Json_util.bool_default "ok" j false | Error _ -> false) "now response";
   ignore (Sys.command (Printf.sprintf "rm -rf %s %s" (Filename.quote root) (Filename.quote root2)))
 
 let () = test_evidence (); print_endline "ok - evidence collect contract"
