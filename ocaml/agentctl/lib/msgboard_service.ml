@@ -85,7 +85,7 @@ let start ~root ~cell_id ~cell =
       if not (Sys.file_exists db) then
         ignore (Cell_provision_service.run_command [| binary; "init"; "--data-dir"; data |]);
       let argv = [ binary; "serve"; "--data-dir"; data; "--host"; "127.0.0.1"; "--port"; string_of_int mport ] in
-      let pid = Host_executor.spawn_detached ~argv ~log_path:(Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "msgboard.log") ~pidfile:(Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "msgboard.pid") in
+      let pid = Host_executor.spawn_detached ~argv:(Cell_isolation_service.wrap ~cell_id ~cell argv) ~log_path:(Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "msgboard.log") ~pidfile:(Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "msgboard.pid") in
       let ok = Host_executor.wait_port ~port:mport ~secs:20.0 () in
       if not ok then Json_util.error "comms_failed" (Printf.sprintf "msgboard did not open %d" mport)
       else (

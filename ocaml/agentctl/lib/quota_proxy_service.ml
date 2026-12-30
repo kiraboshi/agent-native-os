@@ -41,7 +41,7 @@ let start ~root ~cell_id ~cell =
         let state = state_dir ~root ~cell_id in
         let pidfile = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "quota.pid" in
         let log = Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "run") "quota.log" in
-        let pid = Host_executor.spawn_detached ~argv:(Quota_proxy_contract.serve_argv ~binary ~port ~state) ~log_path:log ~pidfile in
+        let pid = Host_executor.spawn_detached ~argv:(Cell_isolation_service.wrap ~cell_id ~cell (Quota_proxy_contract.serve_argv ~binary ~port ~state)) ~log_path:log ~pidfile in
         let started = Host_executor.wait_port ~port ~secs:15.0 () in
         Quota_proxy_contract.nonisolated_started ~started ~port ~pid
 

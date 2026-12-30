@@ -136,7 +136,7 @@ let start ~root ~cell_id ~cell =
       State_store.rec_mkdir (run_dir ~root cell_id);
       let pid =
         try
-          Host_executor.spawn_detached_env ~argv:[ prosody; "--config"; cfg; "-F" ]
+          Host_executor.spawn_detached_env ~argv:(Cell_isolation_service.wrap ~cell_id ~cell [ prosody; "--config"; cfg; "-F" ])
             ~env ~log_path:(log_path ~root cell_id "prosody")
             ~pidfile:(pid_path ~root cell_id "prosody")
         with _ -> 0
