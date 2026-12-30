@@ -652,3 +652,8 @@
  (name test_fleet_register_contract)
  (modules test_fleet_register_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_bootstrap_tail_contract)
+ (modules test_bootstrap_tail_contract)
+ (libraries agentctl_core yojson unix str))
