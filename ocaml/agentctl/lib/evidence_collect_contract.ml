@@ -29,6 +29,25 @@ let artifact_rel_paths ~cell_dir =
      |> List.map (fun name -> comms_evidence_rel ~name))
 let artifact ~path ~sha256 ~bytes = `Assoc [ ("path", `String path); ("sha256", `String sha256); ("bytes", `Int bytes) ]
 let artifact_from_file ~path ~rel ~sha256 = artifact ~path:rel ~sha256 ~bytes:(if Sys.file_exists path then (Unix.stat path).Unix.st_size else 0)
+let sha256_file path =
+  let ic = open_in_bin path in
+  let data = In_channel.input_all ic in
+  close_in ic;
+  Digestif.SHA256.(to_hex (digest_string data))
+
+let collect_artifacts ~cell_dir ~out_dir =
+  artifact_rel_paths ~cell_dir
+  |> List.map (fun rel ->
+         let src =
+           if String.length rel >= 6 && String.sub rel 0 6 = "comms/" then
+             Filename.concat (Filename.concat (Filename.concat cell_dir "evidence") "comms") (Filename.basename rel)
+           else Filename.concat cell_dir rel
+         in
+         let dst = Filename.concat out_dir rel in
+         State_store.rec_mkdir (Filename.dirname dst);
+         State_store.copy_file src dst;
+         artifact ~path:rel ~sha256:(sha256_file src) ~bytes:(Unix.stat src).Unix.st_size)
+
 let report ~report_id ~cell_id ~ts ~tier ~isolation ~mirror_integrity ~isolation_caveat ~audit_heads ~artifacts = `Assoc [ ("report_id", `String report_id); ("cell", `String cell_id); ("ts", `String ts); ("tier", `String tier); ("isolation", match isolation with Some v -> v | None -> `Null); ("mirror_integrity", `String mirror_integrity); ("isolation_caveat", match isolation_caveat with Some v -> `String v | None -> `Null); ("audit_heads", audit_heads); ("artifacts", `List artifacts) ]
 let audit_head ~head ~ok ~records = `Assoc [ ("head", match head with Some h -> `String h | None -> `Null); ("ok", `Bool ok); ("records", `Int records) ]
 let audit_head_comms ~head ~ok = `Assoc [ ("head", match head with Some h -> `String h | None -> `Null); ("ok", `Bool ok) ]
