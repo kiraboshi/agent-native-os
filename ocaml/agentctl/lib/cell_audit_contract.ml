@@ -22,3 +22,22 @@ let audit_error = "agentctl cell audit: verify"
 let chain_names = [ "audit/cell.jsonl"; "comms/audit/comms.jsonl"; "audit/dsh/*.jsonl" ]
 let quarantine_flag = "quarantined"
 let broken_detail = "chains"
+
+let rec jsonl_files root =
+  if not (Sys.file_exists root) then []
+  else if Sys.is_directory root then
+    Sys.readdir root |> Array.to_list |> List.sort String.compare
+    |> List.concat_map (fun name -> jsonl_files (Filename.concat root name))
+  else if Filename.check_suffix root ".jsonl" then [ root ]
+  else []
+
+let archive_audit_chains ~(cell_dir : string) ~(archive_dir : string) ~(cell_id : string) =
+  State_store.rec_mkdir archive_dir;
+  let audit_dir = Filename.concat cell_dir "audit" in
+  let files = jsonl_files audit_dir in
+  List.iter
+    (fun src ->
+      let dst = Filename.concat archive_dir (Printf.sprintf "cell-%s-%s" cell_id (Filename.basename src)) in
+      State_store.copy_file src dst)
+    files;
+  List.map Filename.basename files
