@@ -84,6 +84,16 @@ let spawn ~env ~root ~cell_id ~services =
   let supervisor_bin = Filename.concat checkout "src/cell_supervisor.py" in
   let python = if Sys.file_exists "/usr/bin/python3" then "/usr/bin/python3" else Option.value ~default:"python3" (Sys.getenv_opt "AGENTCTL_PYTHON") in
   let cell = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> `Assoc [] in
+  let tier = Json_util.string_default "tier" cell "same-uid" in
+  let ctl_dir = Filename.concat run "control" in
+  let dirs = [ run; ctl_dir; Filename.concat ctl_dir "add"; Filename.concat ctl_dir "stop"; Filename.concat ctl_dir "done"; Filename.concat run "probes" ] in
+  List.iter (fun d -> State_store.rec_mkdir d) dirs;
+  if tier = "service-account" then (
+    let uid = Json_util.int_default "uid" cell 0 in
+    let gid = Json_util.int_default "gid" cell 0 in
+    List.iter (fun d ->
+      (try Unix.chmod d 0o770 with _ -> ());
+      (try Unix.chown d uid gid with _ -> ())) dirs);
   let cgroup = cgroup_dir ~cell in
   let base = Supervisor_contract.supervisor_argv ~python ~supervisor_bin ~run_dir:cdir ~log:(Filename.concat run "supervisor.log") ~cgroup services in
   let argv = Cell_isolation_service.wrap ~cell_id ~cell base in
