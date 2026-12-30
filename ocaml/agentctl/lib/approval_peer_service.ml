@@ -1,6 +1,6 @@
 (** P2 approval peer-credential and display safety helpers. *)
 
-let peer_uid _fd = None
+let peer_uid fd = Peercred_stubs.peer_uid fd
 
 let allowed ~server_uid fd =
   match peer_uid fd with Some uid -> Approval_lifecycle.peer_uid_allowed ~peer_uid:uid ~server_uid | None -> false

@@ -1,4 +1,5 @@
 (library
  (name agentctl_core)
+ (foreign_stubs (language c) (names peercred_stubs))
  (wrapped false)
  (libraries yojson digestif unix str uri))
