@@ -152,3 +152,8 @@
  (name test_cell_lifecycle)
  (modules test_cell_lifecycle)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_cell_snapshot)
+ (modules test_cell_snapshot)
+ (libraries agentctl_core yojson unix))
