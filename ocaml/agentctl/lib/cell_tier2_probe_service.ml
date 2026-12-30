@@ -12,8 +12,14 @@ let run_command argv =
   List.iter (fun fd -> try Unix.close fd with _ -> ()) [ out_w; err_w; devnull ];
   let read fd = let b = Buffer.create 1024 in let chunk = Bytes.create 1024 in let rec loop () = match Unix.read fd chunk 0 1024 with 0 -> () | n -> Buffer.add_subbytes b chunk 0 n; loop () in loop (); Buffer.contents b in
   let _ = read out_r in let _ = read err_r in
-  let _, status = Unix.waitpid [] pid in
-  match status with Unix.WEXITED n -> n | Unix.WSIGNALED n -> 128 + n | Unix.WSTOPPED n -> 128 + n
+  let deadline = Unix.gettimeofday () +. 5.0 in
+  let rec wait () =
+    match Unix.waitpid [ Unix.WNOHANG ] pid with
+    | 0, _ when Unix.gettimeofday () < deadline -> Unix.sleepf 0.05; wait ()
+    | 0, _ -> (try Unix.kill pid Sys.sigkill with _ -> ()); snd (Unix.waitpid [] pid)
+    | _, status -> status
+  in
+  match wait () with Unix.WEXITED n -> n | Unix.WSIGNALED n -> 128 + n | Unix.WSTOPPED n -> 128 + n
 
 let sudo_enter_ok ~cell_id =
   if Unix.geteuid () = 0 then true
