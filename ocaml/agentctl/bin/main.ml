@@ -422,5 +422,17 @@ let approval_cmd =
   let info = Cmd.info "approval" ~version ~doc in
   Cmd.group info [ Cmd.v (Cmd.info "list" ~doc:"List pending approvals.") approval_list_t; Cmd.v (Cmd.info "expire" ~doc:"Expire stale approvals.") approval_expire_t; Cmd.v (Cmd.info "show" ~doc:"Show an approval.") approval_show_t ]
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ cell_cmd; host_cmd; session_cmd; approval_cmd ]
+let doctor_cmd root =
+  let j = Doctor_service.run ~root in
+  print_json j;
+  if Json_util.bool_default "ok" j false then 0 else 1
+
+let identity_cmd root session = print_json (Identity_service.run ~root ~session); 0
+let session_opt_arg = Arg.(value & opt (some string) None & info [ "session" ] ~docv:"SESSION")
+let doctor_t = Term.(const doctor_cmd $ root_arg_cell)
+let identity_t = Term.(const identity_cmd $ root_arg_cell $ session_opt_arg)
+let doctor_cmd_v = Cmd.v (Cmd.info "doctor" ~doc:"Run top-level agentctl doctor checks.") doctor_t
+let identity_cmd_v = Cmd.v (Cmd.info "identity" ~doc:"Show resolved controller identity.") identity_t
+
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") [ doctor_cmd_v; identity_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd ]
 let () = exit (Cmd.eval' main_cmd)

@@ -879,3 +879,9 @@
  (name test_shared_vhost_service)
  (modules test_shared_vhost_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_doctor_service)
+ (modules test_doctor_service)
+ (libraries agentctl_core yojson unix str))
