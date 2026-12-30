@@ -696,12 +696,16 @@ let dsl_build_cmd manifest out json check install profile dsh_bin =
         else List.iter (fun n -> Printf.eprintf "%s is out of date\n" (Filename.concat out n)) drift;
         if drift = [] then 0 else 1)
       else (
-        Dsl_service.write_bundle entries out;
-        if install then dsl_install_bundle out profile dsh_bin json
-        else (
-          if json then print_json (`Assoc [ ("ok", `Bool true); ("out", `String out); ("files", `List (List.map (fun (k, _) -> `String k) entries)) ])
-          else print_endline ("built " ^ string_of_int (List.length entries) ^ " files into " ^ out);
-          0))
+        match Dsl_service.write_bundle entries out with
+        | Error e ->
+            if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List [ e ]) ]) else dsl_print_errors [ e ];
+            2
+        | Ok () ->
+            if install then dsl_install_bundle out profile dsh_bin json
+            else (
+              if json then print_json (`Assoc [ ("ok", `Bool true); ("out", `String out); ("files", `List (List.map (fun (k, _) -> `String k) entries)) ])
+              else print_endline ("built " ^ string_of_int (List.length entries) ^ " files into " ^ out);
+              0))
 
 let dsl_install_cmd manifest out json profile dsh_bin =
   match Dsl_service.compile_file manifest with
@@ -709,8 +713,11 @@ let dsl_install_cmd manifest out json profile dsh_bin =
       if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List errs) ]) else dsl_print_errors errs;
       1
   | Ok files ->
-      Dsl_service.write_bundle (Dsl_service.files_of files) out;
-      dsl_install_bundle out profile dsh_bin json
+      (match Dsl_service.write_bundle (Dsl_service.files_of files) out with
+       | Error e ->
+           if json then print_json (`Assoc [ ("ok", `Bool false); ("errors", `List [ e ]) ]) else dsl_print_errors [ e ];
+           2
+       | Ok () -> dsl_install_bundle out profile dsh_bin json)
 
 let dsl_check_cmd manifest dsh_bin profile json =
   match Dsl_service.check_bundle manifest ~dsh_bin ~profile with

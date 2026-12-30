@@ -24,7 +24,9 @@ let write_file path content =
     output_string oc content;
     close_out oc;
     Ok ()
-  with Sys_error msg -> Error (io_error path ("cannot write " ^ path ^ ": " ^ msg))
+  with
+  | Sys_error msg -> Error (io_error path ("cannot write " ^ path ^ ": " ^ msg))
+  | Unix.Unix_error (e, fn, arg) -> Error (io_error path (Printf.sprintf "cannot write %s: %s (%s %s)" path (Unix.error_message e) fn arg))
 
 let load_manifest_text text =
   match Dsl_yaml.load text with
@@ -65,10 +67,14 @@ let compile_file manifest_path =
 let files_of = function `Assoc f -> List.filter_map (fun (k, v) -> match v with `String s -> Some (k, s) | _ -> None) f | _ -> []
 
 let write_bundle files out_dir =
-  List.iter
-    (fun (name, content) ->
-      if String.contains name '\000' then () else ignore (write_file (Filename.concat out_dir name) content))
-    files
+  List.fold_left
+    (fun acc (name, content) ->
+      match acc with
+      | Error _ as e -> e
+      | Ok () ->
+          if String.contains name '\000' then Ok ()
+          else match write_file (Filename.concat out_dir name) content with Ok () -> Ok () | Error e -> Error e)
+    (Ok ()) files
 
 let cmd_validate manifest_path =
   match load_manifest_file manifest_path with
