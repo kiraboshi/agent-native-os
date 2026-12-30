@@ -24,37 +24,34 @@ let request ~host ~port ~method_ ~path ~headers ~body ~timeout =
   ignore (Unix.write_substring fd req 0 (String.length req));
   let raw = read_all fd in
   Unix.close fd;
-  match String.index_opt raw '\r' with
+  match String.index_opt raw '\n' with
   | None -> failwith "http: empty response"
-  | Some i -> (
-      let status_line = String.sub raw 0 i in
+  | Some first_nl -> (
+      let status_line = String.sub raw 0 first_nl |> String.trim in
       let status =
         match String.split_on_char ' ' status_line with
         | _ :: code :: _ -> (try int_of_string code with _ -> 0)
         | _ -> 0
       in
-      let sep = "\r\n\r\n" in
-      let head_end = match String.index_opt raw '\n' with Some n -> n + 1 | None -> i + 2 in
-      let rest = String.sub raw head_end (String.length raw - head_end) in
+      let rest = String.sub raw (first_nl + 1) (String.length raw - first_nl - 1) in
       let headers, body =
-        match String.index_opt rest '\r' with
+        let rec find_sep i =
+          if i + 3 >= String.length rest then None
+          else if rest.[i] = '\r' && rest.[i+1] = '\n' && rest.[i+2] = '\r' && rest.[i+3] = '\n' then Some i
+          else find_sep (i + 1)
+        in
+        match find_sep 0 with
         | None -> ([], rest)
-        | Some _ ->
-            let rec_ = Str.regexp "\r\n\r\n" in
-            (try
-               ignore (Str.search_forward rec_ rest 0);
-               let hpart = String.sub rest 0 (Str.match_beginning ()) in
-               let bpart = String.sub rest (Str.match_end ()) (String.length rest - Str.match_end ()) in
-               let headers =
-                 String.split_on_char '\n' hpart |> List.filter_map (fun line ->
-                     let line = String.trim line in
-                     match String.index_opt line ':' with
-                     | None -> None
-                     | Some j ->
-                         Some (String.lowercase_ascii (String.trim (String.sub line 0 j)), String.trim (String.sub line (j + 1) (String.length line - j - 1))))
-               in
-               (headers, bpart)
-             with Not_found -> ([], rest))
+        | Some idx ->
+            let hpart = String.sub rest 0 idx in
+            let bpart = String.sub rest (idx + 4) (String.length rest - idx - 4) in
+            let headers =
+              String.split_on_char '\n' hpart |> List.filter_map (fun line ->
+                  let line = String.trim line in
+                  match String.index_opt line ':' with
+                  | None -> None
+                  | Some j -> Some (String.lowercase_ascii (String.trim (String.sub line 0 j)), String.trim (String.sub line (j + 1) (String.length line - j - 1))))
+            in
+            (headers, bpart)
       in
-      ignore sep;
       { Dsh_api.status; headers; body })
