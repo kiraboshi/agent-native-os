@@ -157,6 +157,7 @@
   <span class="ver" id="version"></span>
   <span class="pill" id="ledger-pill">ledger …</span>
   <span class="spacer"></span>
+  <button class="refresh" id="live-btn" onclick="toggleLive()" title="Auto-refresh every 5s">Live: off</button>
   <button class="refresh" onclick="load()">Refresh</button>
 </header>
 
@@ -312,6 +313,28 @@ function fmtPerMtok(perToken) {
   return v >= 1 ? v.toFixed(2) : v.toFixed(3);
 }
 
+let LIVE = false;
+let LIVE_TIMER = null;
+let LOADING = false;
+
+function toggleLive() {
+  LIVE = !LIVE;
+  const btn = document.getElementById('live-btn');
+  if (btn) {
+    btn.textContent = 'Live: ' + (LIVE ? 'on' : 'off');
+    btn.style.borderColor = LIVE ? 'var(--accent)' : '';
+    btn.style.color = LIVE ? 'var(--accent)' : '';
+  }
+  if (LIVE) {
+    if (!LIVE_TIMER) LIVE_TIMER = setInterval(() => {
+      if (!document.hidden) load();
+    }, 5000);
+  } else if (LIVE_TIMER) {
+    clearInterval(LIVE_TIMER);
+    LIVE_TIMER = null;
+  }
+}
+
 function setWindow(w) {
   WINDOW = w;
   document.querySelectorAll('#window-seg button').forEach(b => {
@@ -321,6 +344,8 @@ function setWindow(w) {
 }
 
 async function load() {
+  if (LOADING) return;
+  LOADING = true;
   try {
     const r = await fetch('/ui/api/summary?' + queryString());
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -328,6 +353,8 @@ async function load() {
   } catch (e) {
     document.getElementById('ledger-pill').textContent = 'error: ' + e.message;
     document.getElementById('ledger-pill').className = 'pill bad';
+  } finally {
+    LOADING = false;
   }
 }
 
