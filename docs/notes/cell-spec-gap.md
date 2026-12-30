@@ -196,9 +196,13 @@ Still open (tracked here):
   slice (`cgroup.procs`) — unprivileged runs record cgroup unapplied.
 - **seccomp** — no block on `unshare(CLONE_NEWUSER|CLONE_NEWNET)`, `mount`,
   `pivot_root`; `/proc` hidepid=2 not remounted.
-- **Parent mirror** — `mirror/spool/<seq>.json` appends, the parent mirror
-  chain, `mirror.lag` throttling and `audit.broken` → QUARANTINED are absent
-  (only `mirror status` reports spool count / integrity).
+- **Parent mirror** — DONE (best-effort, tier-1): every cell-chain append
+  seals `mirror/spool/<seq>.json` and appends to the parent-owned
+  `runtime/cells/mirror/mirror-<id>.jsonl` chain (`mirror_seq, cell_seq,
+  cell_hash, prev_mirror_hash, mirror_hash`); `cell mirror status` verifies
+  it; a broken cell chain sets `audit.broken` and `QUARANTINED`. Still open:
+  unix-datagram transport, `mirror.lag` throttling (`>10k` records / 256 MiB),
+  root-owned append-via-socket for tier-2.
 - **Comms credentials** — DONE: `comms start` auto-provisions `cell-lead`
   and `cell-controller` via `prosodyctl` (0600 passwords in
   `agent-xmpp/accounts.json`, `AGENT_XMPP_PASSWORD` injected into the DSH

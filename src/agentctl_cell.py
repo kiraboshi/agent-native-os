@@ -290,6 +290,10 @@ def _audit(cell_id: str, action: str, detail: dict[str, Any]) -> None:
             f.flush()
             os.fsync(f.fileno())
     os.chmod(chain, 0o600)
+    try:
+        _mirror_append(cell_id, rec)
+    except Exception:
+        pass
 
 
 # --- lifecycle verbs --------------------------------------------------------
@@ -477,7 +481,9 @@ def cell_status(args) -> int:
                     live[key] = None
                 break
     state = cell["status"]
-    if state == "active" and not any(v for v in live.values()):
+    if (cell.get("audit") or {}).get("verified") is False:
+        state = "QUARANTINED"
+    elif state == "active" and not any(v for v in live.values()):
         state = "DEGRADED"
     out = {"cell_id": cid, "state": state, "live": live,
            "tier": cell["tier"], "mirror_integrity": cell["mirror"]["integrity"],
@@ -1619,6 +1625,95 @@ def _chain_append(path: Path, record: dict[str, Any]) -> dict[str, Any]:
     return rec
 
 
+def _mirror_dir() -> Path:
+    """Parent-owned mirror chain root (controller-owned, outside the cell)."""
+    d = G["RUNTIME_DIR"] / "cells" / "mirror"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _mirror_append(cid: str, cell_rec: dict[str, Any]) -> dict[str, Any] | None:
+    """Append a sealed mirror record for a cell chain record (spec §8).
+
+    The cell appends to `mirror/spool/<seq>.json`; the parent-side mirror
+    chain `{mirror_seq, cell_seq, cell_hash, prev_mirror_hash, mirror_hash}`
+    is the only reader of the spool and anchors the cell's head. Tier-1
+    (same-UID) cells are best-effort; the chain lives under the runtime
+    controller dir, outside the cell root.
+    """
+    cid_dir = _mirror_dir()
+    chain = cid_dir / f"mirror-{cid}.jsonl"
+    spool = _cell_dir(cid) / "mirror" / "spool"
+    spool.mkdir(parents=True, exist_ok=True)
+    seq = int(cell_rec.get("seq", 0))
+    # sealed spool record (append-only, cell-readable)
+    sealed = {"cell_id": cid, "cell_seq": seq,
+              "cell_hash": cell_rec.get("hash"),
+              "kind": cell_rec.get("action"),
+              "payload_digest": hashlib.sha256(
+                  json.dumps(cell_rec.get("detail", {}),
+                             sort_keys=True).encode()).hexdigest()}
+    (spool / f"{seq}.json").write_text(json.dumps(sealed, sort_keys=True))
+    # parent mirror chain record
+    prev = ""
+    mseq = 0
+    if chain.exists():
+        last = [l for l in chain.read_text().splitlines() if l.strip()]
+        if last:
+            try:
+                r = json.loads(last[-1])
+                prev = r.get("mirror_hash", "")
+                mseq = int(r.get("mirror_seq", 0))
+            except Exception:
+                pass
+    mrec = {"mirror_seq": mseq + 1, "cell_id": cid, "cell_seq": seq,
+            "cell_hash": cell_rec.get("hash"),
+            "prev_mirror_hash": prev, "ts": _now()}
+    blob = json.dumps(mrec, sort_keys=True, separators=(",", ":")).encode()
+    mrec["mirror_hash"] = hashlib.sha256(blob).hexdigest()
+    lock = chain.with_suffix(".lock")
+    with open(lock, "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        with open(chain, "a") as f:
+            f.write(json.dumps(mrec, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    try:
+        os.chmod(chain, 0o600)
+    except OSError:
+        pass
+    return mrec
+
+
+def _mirror_verify(cid: str) -> dict[str, Any]:
+    chain = _mirror_dir() / f"mirror-{cid}.jsonl"
+    out: dict[str, Any] = {"path": str(chain), "ok": True, "records": 0,
+                           "last_hash": None, "reason": None}
+    if not chain.exists():
+        return out
+    prev = ""
+    for i, line in enumerate(chain.read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        out["records"] += 1
+        rec = json.loads(line)
+        if rec.get("prev_mirror_hash", "") != prev:
+            out["ok"] = False
+            out["reason"] = f"line {i}: prev_mirror_hash mismatch"
+            return out
+        given = rec.pop("mirror_hash", None)
+        blob = json.dumps(rec, sort_keys=True, separators=(",", ":")).encode()
+        want = hashlib.sha256(blob).hexdigest()
+        rec["mirror_hash"] = given
+        if given != want:
+            out["ok"] = False
+            out["reason"] = f"line {i}: mirror_hash mismatch"
+            return out
+        prev = given
+    out["last_hash"] = prev or None
+    return out
+
+
 def verify_chain(path: Path) -> dict[str, Any]:
     """Verify a cell-format hash chain; report the first broken record."""
     out: dict[str, Any] = {"path": str(path), "ok": True, "records": 0,
@@ -1748,6 +1843,14 @@ def cell_audit(args) -> int:
     if main.get("last_hash"):
         cell.setdefault("audit", {})["head_hash"] = main["last_hash"]
         _write_cell(cid, cell)
+    if not ok:
+        # Spec §8: gap/mismatch → audit.broken + QUARANTINED.
+        cell["status"] = "QUARANTINED"
+        cell.setdefault("audit", {})["verified"] = False
+        _write_cell(cid, cell)
+        _audit(cid, "audit.broken", {"chains": {
+            k: c.get("reason") for k, c in chains.items() if not c["ok"]}})
+        out["quarantined"] = True
     print(json.dumps(out, indent=2))
     return 0 if ok else 1
 
@@ -1768,10 +1871,16 @@ def cell_mirror(args) -> int:
             lag = seqs[-1] - len(seqs) + 1 if seqs[0] > 1 else 0
     except Exception:
         pass
+    mv = _mirror_verify(cid)
     out = {"cell": cid, "integrity": cell["mirror"]["integrity"],
            "spool_records": len(records), "lag": lag,
            "quarantined": cell["status"] == "QUARANTINED",
-           "spool_dir": str(spool)}
+           "spool_dir": str(spool),
+           "parent_mirror": {"ok": mv["ok"], "records": mv["records"],
+                             "last_hash": mv["last_hash"],
+                             "reason": mv["reason"]}}
+    if not mv["ok"]:
+        out["audit_broken"] = True
     print(json.dumps(out, indent=2))
     return 0
 

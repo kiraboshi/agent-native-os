@@ -417,5 +417,32 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(r["reason"], "budget_exceeded")
 
 
+class MirrorTests(CliLifecycleTests):
+    def test_parent_mirror_chain_grows_and_verifies(self):
+        cid = self._create()
+        r = run_cli(self.root, "cell", "mirror", "status", cid)
+        out = self._json(r)
+        self.assertTrue(out["parent_mirror"]["ok"])
+        self.assertGreaterEqual(out["parent_mirror"]["records"], 1)
+        self.assertTrue((self.root / "cells" / cid / "mirror" / "spool").is_dir())
+
+    def test_tampered_cell_chain_quarantines(self):
+        cid = self._create()
+        chain = self.root / "cells" / cid / "audit" / "cell.jsonl"
+        lines = chain.read_text().splitlines()
+        rec = json.loads(lines[0])
+        rec["detail"] = {"tampered": True}
+        lines[0] = json.dumps(rec, sort_keys=True)
+        chain.write_text("\n".join(lines) + "\n")
+        r = run_cli(self.root, "cell", "audit", "verify", cid)
+        self.assertEqual(r.returncode, 1)
+        out = self._json(r)
+        self.assertFalse(out["ok"])
+        cell = self._json(run_cli(self.root, "cell", "show", cid))
+        self.assertEqual(cell["status"], "QUARANTINED")
+        st = self._json(run_cli(self.root, "cell", "status", cid))
+        self.assertEqual(st["state"], "QUARANTINED")
+
+
 if __name__ == "__main__":
     unittest.main()
