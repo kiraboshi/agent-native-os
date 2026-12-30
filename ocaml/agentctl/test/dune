@@ -367,3 +367,8 @@
  (name test_approval_ui_contract)
  (modules test_approval_ui_contract)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_session_create_validation)
+ (modules test_session_create_validation)
+ (libraries agentctl_core yojson unix))
