@@ -135,7 +135,9 @@ State dir default: `$LLMPROXY_STATE` or `/var/lib/agent-native-os/llmproxy`
 
 `--host` takes a comma-separated list of IPv4 addresses; the gateway binds
 every one (e.g. `--host 127.0.0.1,10.200.0.1` to serve host DSH on loopback
-and agentctl cells on the `agentctl-cells0` bridge).
+and agentctl cells on the `agentctl-cells0` bridge). An address that cannot be
+bound (e.g. the bridge before it is created) is skipped with a warning as long
+as at least one listener comes up.
 
 ## Reuse
 

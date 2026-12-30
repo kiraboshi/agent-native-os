@@ -942,11 +942,21 @@ let run cfg ~env ~host ~port ?(workers = 1) () =
   let domain_mgr = Eio.Stdenv.domain_mgr env in
   let serve_domain () =
     Eio.Switch.run @@ fun sw ->
+    (* Bind every configured address; an address that cannot be bound (e.g.
+       the cell bridge 10.200.0.1 before it is created) is skipped with a
+       warning as long as at least one listener comes up. *)
     let sockets =
-      List.map (fun addr ->
-          Eio.Net.listen ~sw ~reuse_addr:true ~reuse_port:(workers > 1) ~backlog:256 net addr)
-        bind_addrs
+      List.filter_map (fun (addr, h) ->
+          try
+            Some (Eio.Net.listen ~sw ~reuse_addr:true ~reuse_port:(workers > 1)
+                    ~backlog:256 net addr)
+          with exn ->
+            Printf.eprintf "llmproxy: cannot listen on %s:%d (%s); skipping\n%!"
+              h port (Printexc.to_string exn);
+            None)
+        (List.combine bind_addrs hosts)
     in
+    if sockets = [] then failwith "llmproxy: no listen address could be bound";
     let client = make_client net in
     let pool = make_pool ~net ~sw in
     let cfg = { cfg with client; pool } in
