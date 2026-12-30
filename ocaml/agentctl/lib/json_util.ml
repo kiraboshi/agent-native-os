@@ -32,6 +32,8 @@ let with_ok ok (j : Yojson.Safe.t) : Yojson.Safe.t =
   | `Assoc f -> `Assoc (("ok", `Bool ok) :: f)
   | _ -> `Assoc [ ("ok", `Bool ok) ]
 
+let round3 x = Float.round (x *. 1000.0) /. 1000.0
+
 let now_iso () =
   let tm = Unix.gmtime (Unix.time ()) in
   Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02d+00:00"

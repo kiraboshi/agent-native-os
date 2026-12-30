@@ -20,7 +20,7 @@ let verify ~key env =
 let health_path runtime = Filename.concat (Filename.concat runtime "cells") "bridge-health.json"
 
 let health_cell ~last_heartbeat ~age_seconds ~gap_timeout =
-  `Assoc [ ("last_heartbeat", `Float last_heartbeat); ("age_seconds", `Float (Float.round age_seconds)); ("gap", `Bool (gap_timeout > 0.0 && age_seconds > gap_timeout)) ]
+  `Assoc [ ("last_heartbeat", `Float last_heartbeat); ("age_seconds", `Float (Json_util.round3 age_seconds)); ("gap", `Bool (gap_timeout > 0.0 && age_seconds > gap_timeout)) ]
 
 let health_view ~now ~gap_timeout ~last_hb =
   `Assoc
