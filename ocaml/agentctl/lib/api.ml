@@ -34,6 +34,16 @@ let request_of_json (j : Yojson.Safe.t) : request =
     | Some (`List xs) -> List.filter_map (function `String s -> Some s | _ -> None) xs
     | _ -> []
   in
+  let truthy k =
+    match Json_util.member k params with
+    | Some (`Bool b) -> b
+    | Some (`Int i) -> i <> 0
+    | Some (`Float f) -> f <> 0.0
+    | Some (`String s) -> s <> ""
+    | Some (`List (_ :: _)) -> true
+    | Some (`Assoc (_ :: _)) -> true
+    | _ -> false
+  in
   {
     action = Json_util.string_default "action" j "";
     cell_id;
@@ -42,13 +52,13 @@ let request_of_json (j : Yojson.Safe.t) : request =
     mode = (match Json_util.string_opt "mode" params with Some m when m <> "" -> m | _ -> "queue");
     command;
     confirm = Json_util.string_opt "confirm" params;
-    yes = Json_util.bool_default "yes" params false;
+    yes = truthy "yes";
     spec = Json_util.string_opt "spec" params;
     name = Json_util.string_opt "name" params;
-    apply = Json_util.bool_default "apply" params false;
-    check = Json_util.bool_default "check" params false;
-    uninstall = Json_util.bool_default "uninstall" params false;
-    force = Json_util.bool_default "force" params false;
+    apply = truthy "apply";
+    check = truthy "check";
+    uninstall = truthy "uninstall";
+    force = truthy "force";
     interval = (match Json_util.member "interval" params with Some (`Float x) -> x | Some (`Int x) -> float_of_int x | _ -> 2.0);
   }
 
