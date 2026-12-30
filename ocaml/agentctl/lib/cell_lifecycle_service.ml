@@ -7,6 +7,12 @@ let logfile ~root cell_id name = Filename.concat (run_dir ~root cell_id) (name ^
 let path_env () =
   match Sys.getenv_opt "PATH" with Some p when p <> "" -> p | _ -> "/usr/bin:/bin"
 
+let checkout_root () =
+  match Sys.getenv_opt "AGENTCTL_CHECKOUT" with
+  | Some p when p <> "" -> p
+  | _ -> Sys.getcwd ()
+
+
 let port_of_cell cell name default =
   match Json_util.member "ports" cell with
   | Some (`Assoc f) -> (match List.assoc_opt name f with Some (`Int i) -> i | _ -> default)
@@ -59,6 +65,30 @@ let find_binary name =
   in
   loop parts
 
+let bwrap_available () = find_binary "bwrap" <> None
+
+let isolation_active ~cell =
+  if Sys.getenv_opt "AGENTCTL_OCAML_ISOLATION" <> Some "1" then false
+  else
+    let policy =
+      match Json_util.member "network" cell with
+      | Some n -> Json_util.string_default "policy" n "loopback-only"
+      | None -> "loopback-only"
+    in
+    policy <> "none" && bwrap_available ()
+
+let isolated_argv ~cell_id ~cell argv =
+  if not (isolation_active ~cell) then argv
+  else
+    let tier = Json_util.string_default "tier" cell "same-uid" in
+    let uid = Json_util.int_default "uid" cell 0 in
+    let gid = Json_util.int_default "gid" cell 0 in
+    let cell_dir = match Json_util.member "root" cell with Some (`String r) -> r | _ -> "" in
+    if cell_dir = "" then argv
+    else
+      let root = Unix.geteuid () = 0 in
+      Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root ~tier ~uid ~gid argv
+
 let dsh_binary () =
   match Sys.getenv_opt "AGENTCTL_DSH_BIN" with
   | Some p when p <> "" -> p
@@ -89,7 +119,7 @@ let start_comms ~root ~cell_id ~cell =
   let env = base_env ~root ~cell_id ~cell in
   let pid =
     spawn_with_env
-      ~argv:[ prosody; "--config"; cfg; "-F" ]
+      ~argv:(isolated_argv ~cell_id ~cell [ prosody; "--config"; cfg; "-F" ])
       ~env ~log_path:(logfile ~root cell_id "prosody")
       ~pidfile:(pidfile ~root cell_id "prosody")
   in
@@ -103,7 +133,7 @@ let start_dsh ~root ~cell_id ~cell =
   let env = base_env ~root ~cell_id ~cell in
   let pid =
     spawn_with_env
-      ~argv:[ dsh_binary (); "--profile"; profile; "--port"; string_of_int port; "--no-open" ]
+      ~argv:(isolated_argv ~cell_id ~cell [ dsh_binary (); "--profile"; profile; "--port"; string_of_int port; "--no-open" ])
       ~env ~log_path:(logfile ~root cell_id "dsh")
       ~pidfile:(pidfile ~root cell_id "dsh")
   in
