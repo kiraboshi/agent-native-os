@@ -1,13 +1,12 @@
 # Cell spec vs implementation — gap analysis
 
-`spec/cell.md` (362 lines) is the design target. What landed in PR #3
-(`609a663`) is the **lifecycle skeleton plus the comms and DSH materialization
-steps**; the isolation boundary (netns wiring, cgroup enforcement, mount ns,
-seccomp) is only partially present, and the audit/mirror/evidence/quota
-subsystems are not there yet.
+`spec/cell.md` is the design target. PR #3 landed the lifecycle skeleton plus
+comms and DSH materialization. The follow-up implementation (branch
+`lead/cell-gap-impl`) closes the isolation boundary (unprivileged tier) and
+adds the audit/evidence/snapshot/clone/quota-provisioning verbs. This file
+records what is done and what still remains.
 
-Status line of the spec still says "nothing here is implemented" — that is now
-stale and should be updated.
+Status line of the spec has been updated to "partially implemented".
 
 ## Implemented
 
@@ -160,3 +159,49 @@ Other §9 gaps:
    `clone`/`evidence`/`audit verify`/`mirror status`/`quota`/`reprovision`
    verbs, TTL liveness feed, `--json`.
 6. Update the spec status line to reflect what is implemented.
+
+
+## Follow-up implementation (branch `lead/cell-gap-impl`)
+
+Closed since the original analysis:
+
+- **Isolation boundary (tier 1, unprivileged)** — every cell service runs
+  through `bwrap` (`src/agentctl_cell.py:_bwrap_isolation_args`): private
+  mount ns (`--ro-bind / /`, ro `/nix`, tmpfs `/home`, `/root`, `/tmp`,
+  cell root bound rw), pid ns, ipc/uts ns and a private **loopback-only net
+  ns** (`--unshare-net`). Services share one sandbox via a supervisor
+  (`src/cell_supervisor.py`), so Prosody/msgboard/DSH share the cell netns
+  and bind the fixed loopback ports (5222/8080/3080) inside it. Isolation is
+  recorded honestly in `cell.json` (`isolation.*`, `seccomp: false`).
+- **Cell verbs** — `provision` (wraps `provision-cell.sh`, NEEDS_ROOT exit 3),
+  `start`/`stop` (comms + DSH + quota proxy; comms stopped last), `snapshot`
+  (refuses unverified chain without `--force`, enforces retention), `clone`
+  (new id/UID/domain/credentials, genesis `cell.cloned_from`), `reprovision`,
+  `audit verify`, `mirror status`, `quota show|reset|proxy start|stop`,
+  `evidence collect`, `comms snapshot`, `fleet status`.
+- **cellquota proxy wiring** — per-cell `llmproxy` state under
+  `budget/quota-proxy/` (controller-owned), provider registered from the
+  controller credential (never in the cell profile), a cell proxy key with
+  `tokens_per_hour`, proxy served on port-base+31; the cell profile is
+  rewritten to point `baseURL` at the proxy with the proxy key env.
+- **Global `--json`** flag accepted (cell verbs always emit JSON).
+
+Still open (tracked here):
+
+- **Tier-2 root path** — `provision-cell.sh` + `setpriv` argv are in place
+  (`_setpriv_args`), but the root-created named netns (`ip netns exec`) and
+  cgroup v2 limit application (`memory.high` 85%, `memory.swap.max=0`,
+  `cpu.weight`, `io.max`, `budget_exceeded` session-sum) are not wired into
+  the spawn path yet; `cgroup` is recorded unapplied.
+- **seccomp** — no block on `unshare(CLONE_NEWUSER|CLONE_NEWNET)`, `mount`,
+  `pivot_root`; `/proc` hidepid=2 not remounted.
+- **Parent mirror** — `mirror/spool/<seq>.json` appends, the parent mirror
+  chain, `mirror.lag` throttling and `audit.broken` → QUARANTINED are absent
+  (only `mirror status` reports spool count / integrity).
+- **Comms credentials at create** — accounts are still registered manually
+  (`comms register`); auto-register + password injection + `comms.jsonl`
+  chain + token-leak auditor remain.
+- **Bootstrap ordering** — fixed-order fail-closed sequence with
+  `cell.online` within 60 s and `fleet.json` registration.
+- **Egress allowlist** — nftables bridge `agentctl-cells0` / veth.
+- **Health fan-in** — cgroup PSI, `--watch`, QUARANTINED transitions.

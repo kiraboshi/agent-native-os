@@ -3295,6 +3295,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", help="state root (default: the checkout root, or AGENTCTL_ROOT)")
     ap.add_argument("--runtime-dir", help="runtime directory (default: <root>/runtime, or AGENTCTL_RUNTIME)")
     ap.add_argument("--stage-dir", help="shared read-only tool staging dir (default: /var/lib/agentctl-service)")
+    ap.add_argument("--json", action="store_true",
+                    help="machine-readable JSON output (cell verbs always "
+                         "emit JSON; accepted globally per spec §9)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("create", help="create a session directory")

@@ -1,6 +1,13 @@
 # Cells — Commissionable Isolated Agent Systems
 
-Status: design target (nothing here is implemented). Extends `spec/SPEC.md`;
+Status: partially implemented — lifecycle skeleton, isolation boundary
+(bwrap mount/pid/net namespaces, loopback-only netns, private /tmp, masked
+`/home`/`/root`, ro `/nix`), comms fabric, DSH profile materialization,
+cellquota proxy wiring, hash chains + audit verify, evidence/snapshot/clone,
+and the provision/start/stop/snapshot/clone/audit/mirror/quota/evidence/
+reprovision/fleet verbs are in `src/agentctl_cell.py`; see
+`docs/notes/cell-spec-gap.md` for what remains (root-side cgroup limits,
+seccomp, parent mirror, egress allowlist). Extends `spec/SPEC.md`;
 section references like §5.5 point there. Verified DSH facts are against
 DSH 0.4.0-rc.1.
 
