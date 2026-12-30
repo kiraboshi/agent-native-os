@@ -121,7 +121,9 @@ let parse_duration s =
   if String.length s < 2 then Error ("invalid duration: " ^ s)
   else
     let unit = s.[String.length s - 1] in
-    let n = int_of_string_opt (String.sub s 0 (String.length s - 1)) in
+    let n_text = String.sub s 0 (String.length s - 1) in
+    let digits = n_text <> "" && String.for_all (fun c -> c >= '0' && c <= '9') n_text in
+    let n = if digits then int_of_string_opt n_text else None in
     match (n, unit) with
     | Some n, ('s' | 'm' | 'h' | 'd') ->
         let mult = match unit with 's' -> 1 | 'm' -> 60 | 'h' -> 3600 | 'd' -> 86400 | _ -> 1 in
