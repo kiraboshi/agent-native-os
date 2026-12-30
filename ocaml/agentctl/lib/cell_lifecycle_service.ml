@@ -155,7 +155,9 @@ let start ~root ~cell_id =
   | Error e -> Json_util.error "no_such_cell" e
   | Ok cell ->
       if Json_util.string_default "status" cell "" = "QUARANTINED" then Cell_lifecycle_commands.quarantined
-      else
+      else match Cell_start_access_service.precheck ~cell_id ~cell with
+      | Some err -> err
+      | None ->
         try
           let cell =
             let gw = Cell_quota_gateway_service.gateway_url () in

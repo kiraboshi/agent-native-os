@@ -1216,3 +1216,9 @@
  (name test_session_atspi_service)
  (modules test_session_atspi_service)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_start_access_service)
+ (modules test_cell_start_access_service)
+ (libraries agentctl_core yojson unix str))
