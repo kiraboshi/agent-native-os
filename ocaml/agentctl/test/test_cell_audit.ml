@@ -15,6 +15,12 @@ let test_audit () =
   check (Json_util.bool_default "ok" v false) "cell chain";
   let out = Cell_audit.audit_view ~cell_id:"c-1" ~chains:[ ("audit/cell.jsonl", v) ] in
   check (Json_util.bool_default "ok" out false) "audit view";
+  let bad = Filename.temp_file "agentctl-chain-bad-" ".jsonl" in
+  let oc = open_out bad in output_string oc "\nnot-json\n"; close_out oc;
+  let bv = Cell_audit.cell_verify_chain bad in
+  check (Json_util.int_default "records" bv 0 = 1) "bad records";
+  check (match Json_util.member "first_bad_seq" bv with Some (`Int 2) -> true | _ -> false) "line number";
+  Sys.remove bad;
   Sys.remove d
 
 let test_mirror () =

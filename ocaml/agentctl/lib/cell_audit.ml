@@ -12,56 +12,60 @@ let cell_verify_chain (path : string) : Yojson.Safe.t =
         ("last_hash", `Null);
       ]
   else
-  let lines = Audit.read_lines path |> List.filter (fun l -> String.trim l <> "") in
-  let records = List.length lines in
-  let prev = ref "" in
-  let expected = ref 1 in
-  let first_bad = ref None in
-  let reason = ref None in
-  let last_hash = ref None in
-  let ok = ref true in
-  List.iteri
-    (fun i line ->
-      if !ok then
-        match Yojson.Safe.from_string line with
-        | exception Yojson.Json_error e ->
-            ok := false;
-            first_bad := Some i;
-            reason := Some (Printf.sprintf "line %d: invalid JSON: %s" i e)
-        | (`Assoc f as rec_) ->
-            let given_prev = Json_util.string_default "prev_hash" rec_ "" in
-            let seq = Json_util.int_default "seq" rec_ 0 in
-            if given_prev <> !prev then (
-              ok := false;
-              first_bad := Some (if seq = 0 then i else seq);
-              reason := Some (Printf.sprintf "seq %d: prev_hash mismatch (want %s…)" seq (String.sub !prev 0 (min 12 (String.length !prev)))))
-            else if seq <> !expected then (
-              ok := false;
-              first_bad := Some (if seq = 0 then i else seq);
-              reason := Some (Printf.sprintf "seq gap: got %d, want %d" seq !expected))
-            else
-              let given = match List.assoc_opt "hash" f with Some (`String s) -> s | _ -> "" in
-              let body = `Assoc (List.filter (fun (k, _) -> k <> "hash") f) in
-              let want = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json body))) in
-              if given <> want then (
+    let lines = Audit.read_lines path in
+    let records = ref 0 in
+    let prev = ref "" in
+    let expected = ref 1 in
+    let first_bad = ref None in
+    let reason = ref None in
+    let last_hash = ref None in
+    let ok = ref true in
+    List.iteri
+      (fun index line ->
+        if !ok then
+          let t = String.trim line in
+          if t <> "" then (
+            incr records;
+            let lineno = index + 1 in
+            match Yojson.Safe.from_string t with
+            | exception Yojson.Json_error e ->
                 ok := false;
-                first_bad := Some seq;
-                reason := Some (Printf.sprintf "seq %d: hash mismatch" seq))
-              else (prev := given; last_hash := Some given; incr expected)
-        | _ ->
-            ok := false;
-            first_bad := Some i;
-            reason := Some (Printf.sprintf "line %d: not an object" i))
-    lines;
-  `Assoc
-    [
-      ("path", `String path);
-      ("ok", `Bool !ok);
-      ("records", `Int records);
-      ("first_bad_seq", match !first_bad with Some i -> `Int i | None -> `Null);
-      ("reason", match !reason with Some s -> `String s | None -> `Null);
-      ("last_hash", match !last_hash with Some s -> `String s | None -> `Null);
-    ]
+                first_bad := Some lineno;
+                reason := Some (Printf.sprintf "line %d: invalid JSON: %s" lineno e)
+            | (`Assoc f as rec_) ->
+                let given_prev = Json_util.string_default "prev_hash" rec_ "" in
+                let seq = Json_util.int_default "seq" rec_ 0 in
+                if given_prev <> !prev then (
+                  ok := false;
+                  first_bad := Some (if seq = 0 then lineno else seq);
+                  reason := Some (Printf.sprintf "seq %d: prev_hash mismatch (want %s…)" seq (String.sub !prev 0 (min 12 (String.length !prev)))))
+                else if seq <> !expected then (
+                  ok := false;
+                  first_bad := Some (if seq = 0 then lineno else seq);
+                  reason := Some (Printf.sprintf "seq gap: got %d, want %d" seq !expected))
+                else
+                  let given = match List.assoc_opt "hash" f with Some (`String s) -> s | _ -> "" in
+                  let body = `Assoc (List.filter (fun (k, _) -> k <> "hash") f) in
+                  let want = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json body))) in
+                  if given <> want then (
+                    ok := false;
+                    first_bad := Some seq;
+                    reason := Some (Printf.sprintf "seq %d: hash mismatch" seq))
+                  else (prev := given; last_hash := Some given; incr expected)
+            | _ ->
+                ok := false;
+                first_bad := Some lineno;
+                reason := Some (Printf.sprintf "line %d: not an object" lineno)))
+      lines;
+    `Assoc
+      [
+        ("path", `String path);
+        ("ok", `Bool !ok);
+        ("records", `Int !records);
+        ("first_bad_seq", match !first_bad with Some i -> `Int i | None -> `Null);
+        ("reason", match !reason with Some s -> `String s | None -> `Null);
+        ("last_hash", match !last_hash with Some s -> `String s | None -> `Null);
+      ]
 
 let mirror_verify (path : string) : Yojson.Safe.t =
   if not (Sys.file_exists path) then
@@ -74,38 +78,43 @@ let mirror_verify (path : string) : Yojson.Safe.t =
         ("reason", `Null);
       ]
   else
-  let lines = Audit.read_lines path |> List.filter (fun l -> String.trim l <> "") in
-  let ok = ref true in
-  let reason = ref None in
-  let prev = ref "" in
-  let last_hash = ref None in
-  List.iteri
-    (fun i line ->
-      if !ok then
-        match Yojson.Safe.from_string line with
-        | exception Yojson.Json_error e ->
-            ok := false;
-            reason := Some (Printf.sprintf "line %d: invalid JSON: %s" i e)
-        | (`Assoc f as rec_) ->
-            let p = Json_util.string_default "prev_mirror_hash" rec_ "" in
-            let given = match List.assoc_opt "mirror_hash" f with Some (`String s) -> s | _ -> "" in
-            let body = `Assoc (List.filter (fun (k, _) -> k <> "mirror_hash") f) in
-            let want = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json body))) in
-            if p <> !prev then (ok := false; reason := Some (Printf.sprintf "line %d: prev_mirror_hash mismatch" i))
-            else if given <> want then (ok := false; reason := Some (Printf.sprintf "line %d: mirror_hash mismatch" i))
-            else (prev := given; last_hash := Some given)
-        | _ ->
-            ok := false;
-            reason := Some (Printf.sprintf "line %d: not an object" i))
-    lines;
-  `Assoc
-    [
-      ("path", `String path);
-      ("ok", `Bool !ok);
-      ("records", `Int (List.length lines));
-      ("last_hash", match !last_hash with Some s -> `String s | None -> `Null);
-      ("reason", match !reason with Some s -> `String s | None -> `Null);
-    ]
+    let lines = Audit.read_lines path in
+    let records = ref 0 in
+    let ok = ref true in
+    let reason = ref None in
+    let prev = ref "" in
+    let last_hash = ref None in
+    List.iteri
+      (fun index line ->
+        if !ok then
+          let t = String.trim line in
+          if t <> "" then (
+            incr records;
+            let lineno = index + 1 in
+            match Yojson.Safe.from_string t with
+            | exception Yojson.Json_error e ->
+                ok := false;
+                reason := Some (Printf.sprintf "line %d: invalid JSON: %s" lineno e)
+            | (`Assoc f as rec_) ->
+                let p = Json_util.string_default "prev_mirror_hash" rec_ "" in
+                let given = match List.assoc_opt "mirror_hash" f with Some (`String s) -> s | _ -> "" in
+                let body = `Assoc (List.filter (fun (k, _) -> k <> "mirror_hash") f) in
+                let want = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json body))) in
+                if p <> !prev then (ok := false; reason := Some (Printf.sprintf "line %d: prev_mirror_hash mismatch" lineno))
+                else if given <> want then (ok := false; reason := Some (Printf.sprintf "line %d: mirror_hash mismatch" lineno))
+                else (prev := given; last_hash := Some given)
+            | _ ->
+                ok := false;
+                reason := Some (Printf.sprintf "line %d: not an object" lineno)))
+      lines;
+    `Assoc
+      [
+        ("path", `String path);
+        ("ok", `Bool !ok);
+        ("records", `Int !records);
+        ("last_hash", match !last_hash with Some s -> `String s | None -> `Null);
+        ("reason", match !reason with Some s -> `String s | None -> `Null);
+      ]
 
 let audit_view ~(cell_id : string) ~(chains : (string * Yojson.Safe.t) list) : Yojson.Safe.t =
   let ok = List.for_all (fun (_, j) -> Json_util.bool_default "ok" j false) chains in
