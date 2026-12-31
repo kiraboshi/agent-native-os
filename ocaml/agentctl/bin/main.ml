@@ -723,7 +723,7 @@ let task_cmd = Cmd.v (Cmd.info "task" ~doc:"Run a session as a task.") Term.(con
 let cua_call root session tool args_json screenshot_out timeout =
   match Session_cua_call_service.run ~root ~sid:session ~tool ~args_json ~screenshot_out ~timeout with
   | Error e -> fail "cua_error" e
-  | Ok j -> print_json j; if Json_util.int_default "_exit" j 1 = 0 then 0 else 1
+  | Ok j -> print_json j; Session_cua_call_service.exit_code j
 let cua_session_arg = Arg.(value & opt string "" & info [ "session" ] ~docv:"SESSION")
 let cua_tool_arg = Arg.(required & opt (some string) None & info [ "tool" ] ~docv:"TOOL")
 let cua_args_arg = Arg.(value & opt string "{}" & info [ "args-json" ] ~docv:"JSON")
