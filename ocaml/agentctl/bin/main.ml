@@ -99,7 +99,15 @@ let cell_create root spec_path =
   let text = match spec_path with Some p -> (match State_store.read_file p with Some t -> t | None -> fail "spec_invalid" ("cannot read spec: " ^ p)) | None -> Spec.default_toml in
   let spec = Spec.parse text in
   match Cell_create.create ~root ~euid:(Unix.geteuid ()) ~egid:(Unix.getegid ()) spec with
-  | Ok cell -> print_json cell; 0
+  | Ok cell ->
+      if spec.account_tier = "service-account" && Unix.geteuid () <> 0 then (
+        let cid = Json_util.string_default "id" cell "" in
+        Printf.eprintf
+          "NEEDS_ROOT: service-account cells need the provisioning step:\n  sudo %s/scripts/provision-cell.sh --apply --cell %s\nThen: agentctl cell provision %s --check\n%!"
+          root cid cid;
+        print_json cell;
+        3)
+      else (print_json cell; 0)
   | Error (`Spec_invalid errs) -> fail "spec_invalid" (String.concat "; " errs)
   | Error (`Alloc_exhausted e) -> fail "alloc_exhausted" e
 
@@ -122,7 +130,7 @@ let cell_status_interval_arg = Arg.(value & opt float 2.0 & info [ "interval" ] 
 let cell_status_max_ticks_arg = Arg.(value & opt int (-1) & info [ "max-ticks" ] ~docv:"N")
 
 let cell_gc root apply =
-  let now = Unix.gettimeofday () |> string_of_float in
+  let now = Json_util.now_iso () in
   let j = Cell_status.gc_candidates ~root ~now in
   let reaps =
     match Json_util.member "reap" j with
@@ -204,7 +212,7 @@ let cell_doctor root =
   print_json j;
   if Json_util.bool_default "ok" j false then 0 else 1
 
-let cell_fleet root watch interval max_ticks =
+let cell_fleet root _sub watch interval max_ticks =
   let r = if watch then Cell_fleet_service.watch ~root ~interval ~max_ticks else Cell_fleet_service.status ~root () in
   print_json r;
   0
@@ -213,7 +221,8 @@ let cell_doctor_t = Term.(const cell_doctor $ root_arg_cell)
 let cell_fleet_watch_arg = Arg.(value & flag & info [ "watch" ] ~doc:"Poll fleet status")
 let cell_fleet_interval_arg = Arg.(value & opt float 2.0 & info [ "interval" ] ~docv:"SECONDS")
 let cell_fleet_max_ticks_arg = Arg.(value & opt int (-1) & info [ "max-ticks" ] ~docv:"N")
-let cell_fleet_t = Term.(const cell_fleet $ root_arg_cell $ cell_fleet_watch_arg $ cell_fleet_interval_arg $ cell_fleet_max_ticks_arg)
+let cell_fleet_sub_arg = Arg.(value & pos 0 (some string) None & info [] ~docv:"SUB")
+let cell_fleet_t = Term.(const cell_fleet $ root_arg_cell $ cell_fleet_sub_arg $ cell_fleet_watch_arg $ cell_fleet_interval_arg $ cell_fleet_max_ticks_arg)
 
 let cell_provision root cid mode =
   let j = Cell_provision_service.run ~root ~cell_id:cid ~mode in

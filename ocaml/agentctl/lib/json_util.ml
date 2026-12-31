@@ -34,8 +34,7 @@ let with_ok ok (j : Yojson.Safe.t) : Yojson.Safe.t =
 
 let round3 x = Float.round (x *. 1000.0) /. 1000.0
 
-let now_iso () =
-  let t = Unix.time () in
+let iso_of_time t =
   let tm = Unix.localtime t in
   let g = Unix.gmtime t in
   let days l g = (l.Unix.tm_year - g.Unix.tm_year) * 365 + (l.Unix.tm_yday - g.Unix.tm_yday) in
@@ -45,6 +44,8 @@ let now_iso () =
   Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02d%s%02d%02d"
     (tm.tm_year + 1900) (tm.tm_mon + 1) tm.tm_mday
     tm.tm_hour tm.tm_min tm.tm_sec sign (a / 3600) (a mod 3600 / 60)
+
+let now_iso () = iso_of_time (Unix.time ())
 
 let rec canonical_json (j : Yojson.Safe.t) : string =
   match j with

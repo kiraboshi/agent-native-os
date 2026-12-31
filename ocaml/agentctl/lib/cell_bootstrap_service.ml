@@ -139,7 +139,7 @@ let run ?(online_timeout = 60.0) ?(skip_online_wait = false) ~root ~cell_id ~onl
               match c with
               | `Assoc f ->
                   let life = match List.assoc_opt "lifecycle" f with Some (`Assoc x) -> x | _ -> [] in
-                  let life = ("expires_at", `String (Printf.sprintf "%.0f" expires)) :: ("last_activity", `String (Json_util.now_iso ())) :: List.remove_assoc "expires_at" (List.remove_assoc "last_activity" life) in
+                  let life = ("expires_at", `String (Json_util.iso_of_time expires)) :: ("last_activity", `String (Json_util.now_iso ())) :: List.remove_assoc "expires_at" (List.remove_assoc "last_activity" life) in
                   `Assoc (("status", `String "active") :: ("lifecycle", `Assoc life) :: List.remove_assoc "status" (List.remove_assoc "lifecycle" f))
               | _ -> c
             in
