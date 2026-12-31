@@ -3,12 +3,14 @@
 let run_command ~argv ~env =
   let env_arr = Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) env) in
   let devnull = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
+  let devnull_w = Unix.openfile "/dev/null" [ Unix.O_WRONLY ] 0 in
   let pid =
     match argv with
-    | [] -> Unix.close devnull; 127
-    | prog :: _ -> Unix.create_process_env prog (Array.of_list argv) env_arr devnull Unix.stdout Unix.stderr
+    | [] -> Unix.close devnull; Unix.close devnull_w; 127
+    | prog :: _ -> Unix.create_process_env prog (Array.of_list argv) env_arr devnull devnull_w devnull_w
   in
   (try Unix.close devnull with _ -> ());
+  (try Unix.close devnull_w with _ -> ());
   let _, status = Unix.waitpid [] pid in
   match status with Unix.WEXITED n -> n | Unix.WSIGNALED n -> 128 + n | Unix.WSTOPPED n -> 128 + n
 

@@ -333,7 +333,7 @@ let comms_shared_vhost root mode _cid =
   (match mode with
   | "check" -> if Json_util.bool_default "ok" j false then 0 else 1
   | "status" | "render" | "start" | "stop" -> 0
-  | _ -> 0)
+  | _ -> 1)
 let comms_name_arg = Arg.(value & opt string "" & info [ "name" ] ~docv:"NAME")
 let comms_shared_mode_arg = Arg.(value & pos 0 string "status" & info [] ~docv:"MODE")
 let comms_shared_cell_arg = Arg.(value & pos 1 (some string) None & info [] ~docv:"CELL_ID")
