@@ -1,6 +1,9 @@
 #!/bin/sh
 # agentctl — prefer the OCaml controller binary; fall back to src/agentctl.py.
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# The OCaml binary resolves spec/templates, dsh/, scripts/ from AGENTCTL_CHECKOUT.
+: "${AGENTCTL_CHECKOUT:=$DIR}"
+export AGENTCTL_CHECKOUT
 if [ -n "${AGENTCTL_BIN:-}" ] && [ -x "$AGENTCTL_BIN" ]; then
   exec "$AGENTCTL_BIN" "$@"
 fi

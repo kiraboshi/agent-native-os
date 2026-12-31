@@ -193,8 +193,16 @@
         dontConfigure = true;
         buildPhase = "dune build -p agentctl";
         installPhase = ''
-          mkdir -p $out/bin
-          install -m755 _build/default/bin/main.exe $out/bin/agentctl
+          mkdir -p $out/bin $out/libexec
+          install -m755 _build/default/bin/main.exe $out/libexec/agentctl
+          cat > $out/bin/agentctl <<'EOF'
+          #!/bin/sh
+          # Resolve spec/templates, dsh/, scripts/ from the checkout by default.
+          : "''${AGENTCTL_CHECKOUT:=${./.}}"
+          export AGENTCTL_CHECKOUT
+          exec "$(dirname "$0")/../libexec/agentctl" "$@"
+          EOF
+          chmod 755 $out/bin/agentctl
         '';
       };
 
