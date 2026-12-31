@@ -4,7 +4,7 @@ open Cmdliner
 
 let version = "0.1.0"
 
-let print_json j = print_endline (Yojson.Safe.pretty_to_string j)
+let print_json j = print_endline (Json_util.py_pretty j)
 
 let fail code msg =
   Printf.eprintf "%s\n%!" (Yojson.Safe.to_string (Json_util.error code msg));
