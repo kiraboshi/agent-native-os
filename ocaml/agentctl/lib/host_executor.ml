@@ -57,7 +57,8 @@ let spawn_detached_env ~argv ~env:(env : (string * string) list) ~log_path ~pidf
       let devnull = Unix.openfile "/dev/null" [ Unix.O_RDWR ] 0 in
       Unix.dup2 devnull Unix.stdin;
       let fd =
-        Unix.openfile log_path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600
+        try Unix.openfile log_path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600
+        with Unix.Unix_error _ -> devnull
       in
       Unix.dup2 fd Unix.stdout;
       Unix.dup2 fd Unix.stderr;
@@ -80,7 +81,8 @@ let spawn_detached ~argv ~log_path ~pidfile =
       let devnull = Unix.openfile "/dev/null" [ Unix.O_RDWR ] 0 in
       Unix.dup2 devnull Unix.stdin;
       let fd =
-        Unix.openfile log_path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600
+        try Unix.openfile log_path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600
+        with Unix.Unix_error _ -> devnull
       in
       Unix.dup2 fd Unix.stdout;
       Unix.dup2 fd Unix.stderr;
