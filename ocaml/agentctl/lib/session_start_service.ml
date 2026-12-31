@@ -34,6 +34,10 @@ let run ~root ~sid =
   match State_store.read_session runtime sid with
   | Error e -> Json_util.error "no_such_session" e
   | Ok (_, data) ->
+      (match Paths.assert_sun_len (Session_cua_service.cua_socket sid), Paths.assert_sun_len (Session_cua_service.cua_browser_socket sid) with
+      | Error e, _ -> Json_util.error "session_error" e
+      | _, Error e -> Json_util.error "session_error" e
+      | Ok (), Ok () ->
       (try
          let required = Session_start_contract.required_processes ~network_mode:(Json_util.string_default "network_mode" data "host") ~atspi:(Json_util.bool_default "atspi" data false) ~cua_mode:(Json_util.string_default "cua_mode" data "standard") in
          let pids = match Json_util.member "pids" data with Some (`Assoc xs) -> xs | _ -> [] in
@@ -174,3 +178,4 @@ let run ~root ~sid =
               ignore (Session_stop_service.run ~root ~sid)
           | Error _ -> ());
          Json_util.error "session_start_failed" e)
+      )
