@@ -743,7 +743,32 @@ let audit_agent_arg = Arg.(value & opt (some string) None & info [ "agent" ] ~do
 let audit_n_arg = Arg.(value & opt int 20 & info [ "n" ] ~docv:"N")
 let audit_verify_t = Term.(const audit_verify $ root_arg_cell $ audit_session_arg $ audit_all_arg $ audit_central_arg)
 let audit_tail_t = Term.(const audit_tail $ root_arg_cell $ audit_session_arg $ audit_central_arg $ audit_agent_arg $ audit_n_arg)
-let audit_cmd = Cmd.group (Cmd.info "audit" ~version ~doc:"Verify or tail audit logs.") [ Cmd.v (Cmd.info "verify" ~doc:"Verify audit chains.") audit_verify_t; Cmd.v (Cmd.info "tail" ~doc:"Tail audit records.") audit_tail_t ]
+let audit_append root event actor fields_json =
+  let fields =
+    if String.trim fields_json = "" then []
+    else
+      match Yojson.Safe.from_string fields_json with
+      | `Assoc f -> f
+      | _ -> []
+  in
+  let runtime = Paths.runtime_of_root root in
+  let path = Host_audit.audit_path runtime in
+  let rec_ =
+    `Assoc
+      (("ts", `String (Json_util.now_iso ()))
+      :: ("event", `String event)
+      :: ("action", `String event)
+      :: ("actor", `String (if actor = "" then "controller" else actor))
+      :: fields)
+  in
+  let appended = Audit_store.append ~genesis:Audit.genesis_hash path rec_ in
+  print_json appended;
+  0
+let audit_event_arg = Arg.(required & opt (some string) None & info [ "event" ] ~docv:"EVENT")
+let audit_actor_arg = Arg.(value & opt string "" & info [ "actor" ] ~docv:"ACTOR")
+let audit_fields_arg = Arg.(value & opt string "" & info [ "fields" ] ~docv:"JSON")
+let audit_append_t = Term.(const audit_append $ root_arg_cell $ audit_event_arg $ audit_actor_arg $ audit_fields_arg)
+let audit_cmd = Cmd.group (Cmd.info "audit" ~version ~doc:"Verify, tail or append audit logs.") [ Cmd.v (Cmd.info "verify" ~doc:"Verify audit chains.") audit_verify_t; Cmd.v (Cmd.info "tail" ~doc:"Tail audit records.") audit_tail_t; Cmd.v (Cmd.info "append" ~doc:"Append a host audit event.") audit_append_t ]
 
 
 let task_run root sid interval max_ticks =
