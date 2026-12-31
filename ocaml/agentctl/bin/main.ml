@@ -7,7 +7,7 @@ let version = "0.1.0"
 let print_json j = print_endline (Yojson.Safe.pretty_to_string j)
 
 let fail code msg =
-  print_endline (Yojson.Safe.to_string (Json_util.error code msg));
+  Printf.eprintf "%s\n%!" (Yojson.Safe.to_string (Json_util.error code msg));
   exit 1
 
 let cell_list root =
@@ -82,13 +82,14 @@ let cell_quota_reset root cid =
   0
 
 
-let cell_init_spec out force =
+let cell_init_spec _root out force =
   match Cell_init_spec_service.init_spec ~out ~force with
   | Ok j -> print_json j; 0
   | Error (`Exists path) -> fail "exists" (path ^ " exists (use --force)")
 let cell_init_spec_out_arg = Arg.(value & opt (some string) None & info [ "out" ] ~docv:"PATH")
 let cell_init_spec_force_arg = Arg.(value & flag & info [ "force" ] ~doc:"Overwrite an existing spec")
-let cell_init_spec_t = Term.(const cell_init_spec $ cell_init_spec_out_arg $ cell_init_spec_force_arg)
+let cell_init_spec_root_arg = Arg.(value & opt string "" & info [ "root" ] ~docv:"DIR" ~doc:"Controller state root")
+let cell_init_spec_t = Term.(const cell_init_spec $ cell_init_spec_root_arg $ cell_init_spec_out_arg $ cell_init_spec_force_arg)
 
 let cell_create root spec_path =
   let text = match spec_path with Some p -> (match State_store.read_file p with Some t -> t | None -> fail "spec_invalid" ("cannot read spec: " ^ p)) | None -> Spec.default_toml in
@@ -677,12 +678,22 @@ let toolchain_build_t = Term.(const toolchain_build $ root_arg_cell $ toolchain_
 let toolchain_cmd = Cmd.group (Cmd.info "toolchain" ~version ~doc:"Inspect or build the flake toolchain.") [ Cmd.v (Cmd.info "show" ~doc:"Show toolchain state.") toolchain_show_t; Cmd.v (Cmd.info "build" ~doc:"Build the flake toolchain.") toolchain_build_t ]
 
 
-let service_account_check account =
+let service_account_check _root account_opt account_pos =
+  let account =
+    match account_opt with
+    | Some a when a <> "" -> a
+    | _ ->
+        (match account_pos with
+         | Some a when a <> "" -> a
+         | _ -> (match Sys.getenv_opt "AGENT_SERVICE_ACCOUNT" with Some a when a <> "" -> a | _ -> "agentctl"))
+  in
   match Service_account_check_service.check ~account ~stage_dir:"/var/lib/agentctl-service" with
   | Ok j -> print_json j; 0
   | Error (needs_root, e) -> prerr_endline e; if needs_root then 3 else 1
-let service_account_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"ACCOUNT")
-let service_account_check_t = Term.(const service_account_check $ service_account_arg)
+let service_account_arg = Arg.(value & pos 0 (some string) None & info [] ~docv:"ACCOUNT")
+let service_account_opt_arg = Arg.(value & opt (some string) None & info [ "account" ] ~docv:"ACCOUNT")
+let service_account_check_root_arg = Arg.(value & opt string "" & info [ "root" ] ~docv:"DIR" ~doc:"Controller state root")
+let service_account_check_t = Term.(const service_account_check $ service_account_check_root_arg $ service_account_opt_arg $ service_account_arg)
 let service_account_check_cmd = Cmd.v (Cmd.info "service-account-check" ~doc:"Check a service account.") service_account_check_t
 
 
