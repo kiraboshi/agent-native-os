@@ -20,6 +20,7 @@ let run ~root ~cell_id =
   | Ok cell ->
       let cdir = State_store.cell_dir root cell_id in
       let ts = timestamp () in
+      let record_ts = Json_util.now_iso () in
       let domain = Comms_service.domain_of_cell cell in
       let acct_path = Comms_service.account_path ~root cell_id in
       let accounts =
@@ -29,7 +30,7 @@ let run ~root ~cell_id =
       in
       let data_root = Filename.concat (Filename.concat (Filename.concat cdir "comms") "prosody") "data" in
       let data_files = if Sys.file_exists data_root && Sys.is_directory data_root then Comms_snapshot_contract.data_files ~root:data_root ~files:(rec_files data_root) else [] in
-      let snap = Comms_snapshot_contract.snapshot ~cell_id ~ts ~domain ~accounts ~data_files in
+      let snap = Comms_snapshot_contract.snapshot ~cell_id ~ts:record_ts ~domain ~accounts ~data_files in
       let out = Comms_snapshot_contract.snapshot_path ~cell_dir:cdir ~timestamp:ts in
       State_store.rec_mkdir (Filename.dirname out);
       State_store.atomic_write out snap;

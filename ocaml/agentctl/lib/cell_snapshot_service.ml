@@ -38,7 +38,7 @@ let snapshot ~root ~cell_id ~force =
           let copied = List.fold_left (fun n sub ->
               let src = Filename.concat cdir sub in
               if Sys.file_exists src && Sys.is_directory src then (copy_dir src (Filename.concat dst sub); n + 1) else n) 0 subdirs in
-          let meta = Cell_snapshot.snapshot_meta ~snapshot_id:sid ~cell_id ~ts ~audit_ok ~audit_head:(Json_util.string_opt "last_hash" audit) ~subdirs:copied in
+          let meta = Cell_snapshot.snapshot_meta ~snapshot_id:sid ~cell_id ~ts:(Json_util.now_iso ()) ~audit_ok ~audit_head:(Json_util.string_opt "last_hash" audit) ~subdirs:copied in
           State_store.atomic_write ~mode:0o600 (Cell_snapshot_clone_contract.snapshot_meta_path ~cell_dir:cdir ~sid) meta;
           ignore (Audit_store.append_cell root cell_id ~action:Cell_snapshot_clone_contract.snapshot_action ~detail:(Cell_snapshot_clone_contract.snapshot_audit ~sid ~audit_ok));
           let snaps = Filename.concat cdir "snapshots" in
