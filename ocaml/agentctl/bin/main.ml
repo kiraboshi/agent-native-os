@@ -147,7 +147,7 @@ let cell_gc root apply =
 let cell_destroy root cid confirm yes =
   match Cell_create.destroy ~root ~cell_id:cid ~confirm ~yes with
   | Ok j -> print_json j; 0
-  | Error (`Confirm e) -> print_json e; 2
+  | Error (`Confirm e) -> Printf.eprintf "%s\n%!" (Yojson.Safe.to_string e); 2
   | Error (`No_cell e) -> fail "no_such_cell" e
 
 let cell_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"CELL_ID")
@@ -390,7 +390,11 @@ let cell_destroy_t = Term.(const cell_destroy $ root_arg_cell $ cell_id_arg $ co
 let cell_snapshot root cid force =
   match Cell_snapshot_service.snapshot ~root ~cell_id:cid ~force with
   | Ok j -> print_json j; 0
-  | Error e -> fail "snapshot_error" e
+  | Error e -> (
+      match String.index_opt e ':' with
+      | Some i when List.mem (String.sub e 0 i) [ "audit_unverified"; "mirror_lag" ] ->
+          fail (String.sub e 0 i) (String.trim (String.sub e (i + 1) (String.length e - i - 1)))
+      | _ -> fail "snapshot_error" e)
 let cell_force_arg = Arg.(value & flag & info [ "force" ] ~doc:"Force snapshot")
 let cell_snapshot_t = Term.(const cell_snapshot $ root_arg_cell $ cell_id_arg $ cell_force_arg)
 
