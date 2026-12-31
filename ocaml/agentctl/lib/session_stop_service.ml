@@ -34,5 +34,5 @@ let run ~root ~sid =
       cleanup_paths sid;
       let data = match data with `Assoc f -> `Assoc (("status", `String "stopped") :: ("stopped_at", `String (Json_util.now_iso ())) :: List.remove_assoc "status" (List.remove_assoc "stopped_at" f)) | _ -> data in
       State_store.write_session runtime sid data;
-      ignore (Audit_store.append_cell root sid ~action:"session_stopped" ~detail:(`Assoc [ ("pids", match Json_util.member "pids" data with Some v -> v | None -> `Assoc []) ]));
+      ignore (Audit_store.append_session_detail root sid ~event:"session_stopped"(`Assoc [ ("pids", match Json_util.member "pids" data with Some v -> v | None -> `Assoc []) ]));
       Json_util.with_ok true (`Assoc [ ("session", `String sid); ("status", `String "stopped"); ("foreign", `List (List.map (fun s -> `String s) !foreign)) ])

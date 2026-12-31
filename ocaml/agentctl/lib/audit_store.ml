@@ -14,7 +14,7 @@ let canonical_without_hash rec_ =
   | `Assoc f -> `Assoc (List.filter (fun (k, _) -> k <> "hash") f)
   | _ -> rec_
 
-let append path (record : Yojson.Safe.t) =
+let append ?(genesis = "") path (record : Yojson.Safe.t) =
   State_store.rec_mkdir (Filename.dirname path);
   let lock_path = path ^ ".lock" in
   let lock_fd = Unix.openfile lock_path [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 in
@@ -22,8 +22,8 @@ let append path (record : Yojson.Safe.t) =
   let last = List.rev (read_lines path |> List.filter (fun l -> String.trim l <> "")) |> function h :: _ -> Some h | [] -> None in
   let seq, prev =
     match last with
-    | Some line -> (match Yojson.Safe.from_string line with `Assoc f -> (match List.assoc_opt "seq" f with Some (`Int i) -> (i + 1, Json_util.string_default "hash" (`Assoc f) "") | _ -> (1, "")) | _ -> (1, ""))
-    | None -> (1, "")
+    | Some line -> (match Yojson.Safe.from_string line with `Assoc f -> (match List.assoc_opt "seq" f with Some (`Int i) -> (i + 1, Json_util.string_default "hash" (`Assoc f) "") | _ -> (1, genesis)) | _ -> (1, genesis))
+    | None -> (1, genesis)
   in
   let fields = match record with `Assoc f -> List.filter (fun (k, _) -> k <> "seq" && k <> "prev_hash" && k <> "hash") f | _ -> [] in
   let rec_ = `Assoc (fields @ [ ("seq", `Int seq); ("prev_hash", `String prev) ]) in
@@ -68,3 +68,29 @@ let append_comms root cell_id ~action ~detail =
       ]
   in
   append path rec_
+
+(** Python `Session.audit.event` parity: chained record with flat fields
+    ({ts,event,action,actor,session,...fields}), written to the session audit
+    log and mirrored to the host-scoped audit chain. *)
+let append_session root sid ~event ?(actor = "controller") fields =
+  let runtime = Paths.runtime_of_root root in
+  let path = State_store.session_audit_path runtime sid in
+  let host = Host_audit.audit_path runtime in
+  let rec_ =
+    `Assoc
+      (("ts", `String (now_iso ()))
+      :: ("event", `String event)
+      :: ("action", `String event)
+      :: ("actor", `String actor)
+      :: ("session", `String sid)
+      :: fields)
+  in
+  let appended = append ~genesis:Audit.genesis_hash path rec_ in
+  (try ignore (append ~genesis:Audit.genesis_hash host rec_) with _ -> ());
+  appended
+
+(** Same as [append_session] for a session record whose detail was already
+    captured as a [`Assoc] list; fields are flattened like Python's event(). *)
+let append_session_detail root sid ~event detail =
+  let fields = match detail with `Assoc f -> List.filter (fun (k, _) -> k <> "session" && k <> "ts" && k <> "event" && k <> "action" && k <> "actor") f | _ -> [] in
+  append_session root sid ~event fields

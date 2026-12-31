@@ -66,7 +66,7 @@ let run ~root ~sid =
       let browser_socket = cua_browser_socket sid in
       let env = base_env runtime sid data in
       let telemetry_ok = disable_telemetry ~cua ~env in
-      if not telemetry_ok then ignore (Audit_store.append_cell root sid ~action:"cua_telemetry_failed" ~detail:(`Assoc [ ("reason", `String "telemetry disable/status failed") ]));
+      if not telemetry_ok then ignore (Audit_store.append_session_detail root sid ~event:"cua_telemetry_failed"(`Assoc [ ("reason", `String "telemetry disable/status failed") ]));
       let pidfile = cua_pidfile runtime sid in
       let sdir = State_store.session_dir runtime sid in
       let logdir = Filename.concat sdir "logs" in
@@ -96,12 +96,12 @@ let run ~root ~sid =
         let data = match State_store.read_session runtime sid with Ok (_, d) -> d | Error _ -> data in
         let data = match data with `Assoc f -> `Assoc (("cua_mode", `String "bounded") :: ("cua_window_id", `Int window_id) :: List.remove_assoc "cua_window_id" (List.remove_assoc "cua_mode" f)) | _ -> data in
         State_store.write_session runtime sid data;
-        ignore (Audit_store.append_cell root sid ~action:"cua_started" ~detail:(`Assoc [ ("permission_mode", `String "bounded"); ("window_id", `Int window_id); ("socket", `String socket); ("browser_socket", `String browser_socket); ("browser_manifest", `String bp); ("desktop_manifest", `String dp) ]));
+        ignore (Audit_store.append_session_detail root sid ~event:"cua_started"(`Assoc [ ("permission_mode", `String "bounded"); ("window_id", `Int window_id); ("socket", `String socket); ("browser_socket", `String browser_socket); ("browser_manifest", `String bp); ("desktop_manifest", `String dp) ]));
         Json_util.with_ok true (`Assoc [ ("socket", `String socket); ("browser_socket", `String browser_socket); ("cua_mode", `String "bounded"); ("window_id", `Int window_id) ]))
       else if Json_util.bool_default "fail_closed" data false then
         Json_util.error "cua_bounded_unavailable" "bounded CUA runtimes unavailable; refusing weaker standard daemon"
       else (
-        ignore (Audit_store.append_cell root sid ~action:"cua_bounded_failed" ~detail:(`Assoc [ ("reason", `String "bounded runtime unavailable") ]));
+        ignore (Audit_store.append_session_detail root sid ~event:"cua_bounded_failed"(`Assoc [ ("reason", `String "bounded runtime unavailable") ]));
         let pid = Host_executor.spawn_detached_env ~argv:(standard_argv ~cua ~socket ~pidfile) ~env ~log_path:(Filename.concat logdir "cua.log") ~pidfile in
         let rec wait_socket n = if Sys.file_exists socket then true else if n <= 0 then false else (Unix.sleepf 0.1; wait_socket (n - 1)) in
         if not (wait_socket 150) then failwith "CUA daemon socket did not appear";
@@ -109,5 +109,5 @@ let run ~root ~sid =
         let data = update_pid runtime sid data "cua" pid in
         let data = match data with `Assoc f -> `Assoc (("cua_mode", `String "standard") :: List.remove_assoc "cua_mode" f) | _ -> data in
         State_store.write_session runtime sid data;
-        ignore (Audit_store.append_cell root sid ~action:"cua_started" ~detail:(`Assoc [ ("pid", `Int pid); ("socket", `String socket); ("permission_mode", `String "standard"); ("grant", `String "existing-profile"); ("bounded_manifest_artifact", `String bp) ]));
+        ignore (Audit_store.append_session_detail root sid ~event:"cua_started"(`Assoc [ ("pid", `Int pid); ("socket", `String socket); ("permission_mode", `String "standard"); ("grant", `String "existing-profile"); ("bounded_manifest_artifact", `String bp) ]));
         Json_util.with_ok true (`Assoc [ ("pid", `Int pid); ("socket", `String socket); ("cua_mode", `String "standard") ]))

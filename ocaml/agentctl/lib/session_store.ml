@@ -41,10 +41,23 @@ let create ~runtime ~display ~cdp_port ~http_port ~network_mode =
         let data = default_state ~display ~cdp_port ~http_port ~network_mode in
         State_store.write_session runtime sid data;
         let audit = State_store.session_audit_path runtime sid in
-        let oc = open_out_gen [ Open_creat; Open_append; Open_text ] 0o600 audit in
-        output_string oc (Yojson.Safe.to_string (`Assoc [ ("event", `String "session_created"); ("id", `String sid); ("display", `Int display); ("cdp_port", `Int cdp_port); ("http_port", `Int http_port) ]) ^ "\n");
-        close_out oc;
-        Unix.chmod audit 0o600;
+        let rec_ =
+          `Assoc
+            [
+              ("ts", `String (Json_util.now_iso ()));
+              ("event", `String "session_created");
+              ("action", `String "session_created");
+              ("actor", `String "controller");
+              ("session", `String sid);
+              ("id", `String sid);
+              ("display", `String (Printf.sprintf ":%d" display));
+              ("cdp_port", `Int cdp_port);
+              ("http_port", `Int http_port);
+              ("service_account", `Null);
+            ]
+        in
+        ignore (Audit_store.append ~genesis:Audit.genesis_hash audit rec_);
+        (try ignore (Audit_store.append ~genesis:Audit.genesis_hash (Host_audit.audit_path runtime) rec_) with _ -> ());
         Ok data
 
 let destroy ~runtime ~sid =

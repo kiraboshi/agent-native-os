@@ -104,7 +104,7 @@ let run ~root ~sid =
          ignore (wait_window 100);
          let data = match data with `Assoc f -> `Assoc (("status", `String "running") :: List.remove_assoc "status" f) | _ -> data in
          State_store.write_session runtime sid data;
-         ignore (Audit_store.append_cell root sid ~action:"session_started" ~detail:(`Assoc [ ("session", `String sid) ]));
+         ignore (Audit_store.append_session_detail root sid ~event:"session_started"(`Assoc [ ("session", `String sid) ]));
          Json_util.with_ok true (`Assoc [ ("session", `String sid); ("status", `String "running"); ("pids", (match Json_util.member "pids" data with Some v -> v | None -> `Assoc [])) ]))
        with Failure e ->
          (match State_store.read_session runtime sid with

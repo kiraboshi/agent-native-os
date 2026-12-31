@@ -31,7 +31,7 @@ let start ~root ~sid =
       let launcher = match find_binary "at-spi-bus-launcher" with Some p -> p | None -> "" in
       if launcher = "" then (
         let data = Session_state_updates.set_atspi false data in State_store.write_session runtime sid data;
-        ignore (Audit_store.append_cell root sid ~action:"atspi_unavailable" ~detail:(`Assoc [ ("reason", `String "at-spi-bus-launcher not found") ]));
+        ignore (Audit_store.append_session_detail root sid ~event:"atspi_unavailable"(`Assoc [ ("reason", `String "at-spi-bus-launcher not found") ]));
         Json_util.with_ok true (`Assoc [ ("atspi", `Bool false) ]))
       else
         let env = base_env runtime sid data in
@@ -42,10 +42,10 @@ let start ~root ~sid =
         if wait 75 then (
           let data = update_pid runtime sid data "atspi" pid in
           let data = Session_state_updates.set_atspi true data in State_store.write_session runtime sid data;
-          ignore (Audit_store.append_cell root sid ~action:"atspi_started" ~detail:(`Assoc [ ("pid", `Int pid); ("launcher", `String launcher) ]));
+          ignore (Audit_store.append_session_detail root sid ~event:"atspi_started"(`Assoc [ ("pid", `Int pid); ("launcher", `String launcher) ]));
           Json_util.with_ok true (`Assoc [ ("pid", `Int pid); ("atspi", `Bool true) ]))
         else (
           ignore (Session_stop_service.stop_group pid);
           let data = Session_state_updates.set_atspi false data in State_store.write_session runtime sid data;
-          ignore (Audit_store.append_cell root sid ~action:"atspi_unavailable" ~detail:(`Assoc [ ("reason", `String "AT-SPI bus did not register on the private session bus") ]));
+          ignore (Audit_store.append_session_detail root sid ~event:"atspi_unavailable"(`Assoc [ ("reason", `String "AT-SPI bus did not register on the private session bus") ]));
           Json_util.with_ok true (`Assoc [ ("atspi", `Bool false) ]))

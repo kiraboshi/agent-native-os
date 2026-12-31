@@ -20,7 +20,7 @@ let run ~root ~sid ~cmd ~timeout =
             let env = Session_start_service.base_env (runtime root) sid data in
             let env = List.map (fun (k, v) -> (k, v)) env in
             let full = Session_isolation_service.wrap ~data ~cmd in
-            ignore (Audit_store.append_cell root sid ~action:"session.exec" ~detail:(`Assoc [ ("cmd", `List (List.map (fun c -> `String c) cmd)); ("sandbox", `Bool (Json_util.bool_default "sandbox" data false)); ("network_mode", `String (Json_util.string_default "network_mode" data "host")) ]));
+            ignore (Audit_store.append_session_detail root sid ~event:"session.exec"(`Assoc [ ("cmd", `List (List.map (fun c -> `String c) cmd)); ("sandbox", `Bool (Json_util.bool_default "sandbox" data false)); ("network_mode", `String (Json_util.string_default "network_mode" data "host")) ]));
             let argv = Array.of_list full in
             let devnull = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
             let out_r, out_w = Unix.pipe () in
