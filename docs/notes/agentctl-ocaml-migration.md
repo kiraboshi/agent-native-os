@@ -1,6 +1,17 @@
 # agentctl → OCaml migration split and PR plan
 
-Status: proposed. Scope: `bin/agentctl`, `src/agentctl.py`, `src/agentctl_cell.py`,
+Status: implemented in OCaml (`ocaml/agentctl`); `bin/agentctl`, the
+`agentos-task@.service` unit and the DSH `dsh-cell-agentctl` plugin all prefer
+the OCaml binary (the plugin falls back to the Python worker only when no OCaml
+binary is built or an explicit worker is configured). The Python sources stay
+for now because `src/agentosd.py` imports `agentctl` (`configure_host`,
+`controller_audit`, `verify_audit`, `host_audit_path`) and shells out to
+`src/agentctl.py`; porting the broker is the remaining step before removing
+`src/agentctl.py`. Parity is checked by running `src/test_agentctl_cell.py`
+against the OCaml binary (all CLI tests pass except cases that need a built
+llmproxy binary).
+
+Original plan (below) proposed. Scope: `bin/agentctl`, `src/agentctl.py`, `src/agentctl_cell.py`,
 `src/agentctl_cell_api.py`, and their DSH/systemd consumers.
 
 ## Goal and non-goals
