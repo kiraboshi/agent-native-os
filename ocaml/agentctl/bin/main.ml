@@ -236,8 +236,9 @@ let cell_fleet_max_ticks_arg = Arg.(value & opt int (-1) & info [ "max-ticks" ] 
 let cell_fleet_t = Term.(const cell_fleet $ root_arg_cell $ cell_fleet_watch_arg $ cell_fleet_interval_arg $ cell_fleet_max_ticks_arg)
 
 let cell_provision root cid mode =
-  print_json (Cell_provision_service.run ~root ~cell_id:cid ~mode);
-  0
+  let j = Cell_provision_service.run ~root ~cell_id:cid ~mode in
+  print_json j;
+  if Json_util.int_default "rc" j 0 = 0 then 0 else 1
 
 let provision_mode_arg = Arg.(value & opt string "check" & info [ "mode" ] ~docv:"MODE")
 let cell_provision_t = Term.(const cell_provision $ root_arg_cell $ cell_id_arg $ provision_mode_arg)

@@ -41,7 +41,7 @@ let init ?(install = false) ~root ~cell_id ~cell () =
   let wake_link = Filename.concat repo "dsh/plugins/dsh-xmpp-wake" in
   let knowledge_link = Filename.concat repo "dsh/plugins/dsh-knowledge" in
   let pkg = render_file ~src:pkg_src ~dst:(Filename.concat prof_dir "package.json") ~replacements:[ ("{{XMPP_WAKE_LINK}}", wake_link); ("{{KNOWLEDGE_LINK}}", knowledge_link) ] in
-  let patch = render_file ~src:patch_src ~dst:(Filename.concat prof_dir "cordis.patch.yml") ~replacements:[ ("{{CELL_ID}}", cell_id); ("{{DOMAIN}}", domain); ("{{MUC_DOMAIN}}", muc); ("{{XMPP_PORT}}", string_of_int (if Cell_isolation_service.active ~cell then 5222 else Cell_lifecycle_service.port_of_cell cell "xmpp_c2s" 5222)); ("{{MSGBOARD_PORT}}", string_of_int (if Cell_isolation_service.active ~cell then 8080 else Cell_lifecycle_service.port_of_cell cell "msgboard" 8080)); ("{{ROOT_ROLE}}", match Json_util.member "dsh" cell with Some d -> Json_util.string_default "root_agent_role" d "lead" | None -> "lead") ] in
+  let patch = render_file ~src:patch_src ~dst:(Filename.concat prof_dir "cordis.patch.yml") ~replacements:[ ("{{CELL_ID}}", cell_id); ("{{DOMAIN}}", domain); ("{{MUC_DOMAIN}}", muc); ("{{XMPP_PORT}}", string_of_int (Cell_lifecycle_service.port_of_cell cell "xmpp_c2s" 5222)); ("{{MSGBOARD_PORT}}", string_of_int (Cell_lifecycle_service.port_of_cell cell "msgboard" 8080)); ("{{ROOT_ROLE}}", match Json_util.member "dsh" cell with Some d -> Json_util.string_default "root_agent_role" d "lead" | None -> "lead") ] in
   let digest = match pkg, patch with Some a, Some b -> Digestif.SHA256.(to_hex (digest_string (a ^ b))) | _ -> "" in
   let src_skill = Filename.concat (Filename.concat (Option.value ~default:"/root" (Sys.getenv_opt "HOME")) ".dsh") "skills/agent-xmpp" in
   let dst_skill = Filename.concat (Filename.concat (Filename.concat cdir "dsh-home") "skills") "agent-xmpp" in
@@ -49,7 +49,7 @@ let init ?(install = false) ~root ~cell_id ~cell () =
   let roles_src = Filename.concat repo "dsh/fleet-roles" in
   let roles_dst = Filename.concat (Filename.concat (Filename.concat cdir "workspace") ".dsh/agents") "roles" in
   State_store.rec_mkdir roles_dst;
-  (if Sys.file_exists roles_src && Sys.is_directory roles_src then Array.iter (fun name -> if Filename.check_suffix name ".md" then ignore (render_file ~src:(Filename.concat roles_src name) ~dst:(Filename.concat roles_dst name) ~replacements:[ ("{{DOMAIN}}", domain); ("{{MUC_DOMAIN}}", muc); ("{{MSGBOARD_PORT}}", string_of_int (if Cell_isolation_service.active ~cell then 8080 else Cell_lifecycle_service.port_of_cell cell "msgboard" 8080)) ])) (Sys.readdir roles_src));
+  (if Sys.file_exists roles_src && Sys.is_directory roles_src then Array.iter (fun name -> if Filename.check_suffix name ".md" then ignore (render_file ~src:(Filename.concat roles_src name) ~dst:(Filename.concat roles_dst name) ~replacements:[ ("{{DOMAIN}}", domain); ("{{MUC_DOMAIN}}", muc); ("{{MSGBOARD_PORT}}", string_of_int (Cell_lifecycle_service.port_of_cell cell "msgboard" 8080)) ])) (Sys.readdir roles_src));
   let nm = Filename.concat (Filename.concat prof_dir "node_modules") "@local" in
   State_store.rec_mkdir nm;
   let link p target = if not (Sys.file_exists p) then try Unix.symlink target p with Unix.Unix_error _ -> () in
