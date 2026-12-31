@@ -74,7 +74,8 @@ let verify_chain (path : string) : Yojson.Safe.t =
             reason := Some (Printf.sprintf "line %d: record is not a JSON object" i)))
     lines;
   let ok = !reason = None && !chain_started in
-  let reason = if !reason <> None then !reason else if not !chain_started then Some "no hash-chained records" else None in
+  let exists = Sys.file_exists path in
+  let reason = if !reason <> None then !reason else if not !chain_started then Some (if exists then "no hash-chained records" else "audit log does not exist") else None in
   `Assoc
     [
       ("path", `String path);

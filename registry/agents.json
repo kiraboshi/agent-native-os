@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "teams": {
+    "maintenance": {
+      "bundle": "maintenance-team",
+      "owners_of": ["dsh-maintenance", "dsh-runtime", "dsh-profile"]
+    },
+    "plugin-team": {
+      "bundle": "plugin-team",
+      "owners_of": ["plugin-packages"]
+    }
+  },
+  "agents": [
+    {
+      "id": "maintenance-lead",
+      "team": "maintenance",
+      "status": "installed",
+      "preset": "maintenance-lead",
+      "bundle": "@local/maintenance-team-bundle",
+      "owns": ["dsh-maintenance", "dsh-runtime", "dsh-profile"],
+      "channels": {
+        "msgboard": { "principal": "maintenance-lead" },
+        "xmpp": {
+          "account": "maintenance-lead@localhost",
+          "wake": { "task": "XMPP wake (maintenance-lead)" }
+        }
+      }
+    },
+    {
+      "id": "maintenance-operator",
+      "team": "maintenance",
+      "status": "installed",
+      "preset": "maintenance-operator",
+      "bundle": "@local/maintenance-team-bundle",
+      "owns": ["dsh-runtime"],
+      "channels": {}
+    },
+    {
+      "id": "maintenance-verifier",
+      "team": "maintenance",
+      "status": "installed",
+      "preset": "maintenance-verifier",
+      "bundle": "@local/maintenance-team-bundle",
+      "owns": ["dsh-profile"],
+      "channels": {}
+    },
+    {
+      "id": "plugin-maintainer",
+      "team": "plugin-team",
+      "status": "placeholder",
+      "preset": "plugin-maintainer",
+      "bundle": "@local/plugin-team-bundle",
+      "owns": ["plugin-packages"],
+      "channels": {
+        "msgboard": { "principal": "plugin-maintainer" },
+        "xmpp": {
+          "account": "plugin-maintainer@localhost",
+          "wake": { "task": "XMPP wake (plugin-maintainer)" }
+        }
+      }
+    }
+  ]
+}

@@ -3,9 +3,9 @@
 
 The broker is deliberately small and boring: it owns the registry, per-agent
 tokens, the per-session Linux UID allocation, the fleet quota, and the systemd
-task units.  Actual desktop work is still done by the existing controller
-(`src/agentctl.py`); the broker only starts it with the right identity and
-state root.
+task units.  Actual desktop work is still done by the controller binary
+(`bin/agentctl` — the OCaml `agentctl`, falling back to `src/agentctl.py`);
+the broker only starts it with the right identity and state root.
 
 Transport: newline-delimited JSON over a root-owned Unix socket.  Agent
 operations authenticate with a bearer token whose SHA-256 is in SQLite; admin
@@ -36,8 +36,19 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import agentctl  # noqa: E402  (same directory)
+
+
+def _resolve_agentctl_bin(home: Path) -> list[str]:
+    """The agentctl controller command: OCaml binary preferred, Python fallback."""
+    env_bin = os.environ.get("AGENTCTL_BIN", "")
+    if env_bin and os.access(env_bin, os.X_OK):
+        return [env_bin]
+    for cand in (home / "bin" / "agentctl",
+                 home / "result-agentctl" / "bin" / "agentctl",
+                 home / "ocaml" / "agentctl" / "_build" / "default" / "bin" / "main.exe"):
+        if os.access(cand, os.X_OK):
+            return [str(cand)]
+    return [sys.executable, str(home / "src" / "agentctl.py")]
 
 DEFAULT_HOME = HERE.parent
 DEFAULT_STATE = Path("/var/lib/agent-native-os")
@@ -159,7 +170,8 @@ class Broker:
         self.uid_max = args.uid_max
         self.max_sessions = args.max_sessions
         self.use_systemd = bool(args.systemd)
-        self.agentctl_py = self.home / "src" / "agentctl.py"
+        self.agentctl_cmd = _resolve_agentctl_bin(self.home)
+        self.agentctl_bin = self.agentctl_cmd[0]
         self.db = BrokerDB(self.state / "controller" / "state.db")
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
@@ -187,22 +199,19 @@ class Broker:
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(self.socket_path.parent, 0o755)
 
-        # The existing controller writes the host-scoped audit chain.  Configure
-        # its path globals once; broker requests are serialized enough for the
-        # file lock in Audit.event to keep the chain consistent.
-        agentctl.configure_host(root_arg=str(self.state), runtime_arg=str(self.runtime),
-                                stage_dir=str(self.stage))
+        # The controller binary writes the host-scoped audit chain.
 
     # ------------------------------------------------------------------ util
     def audit(self, event: str, **fields: Any) -> None:
         try:
-            agentctl.controller_audit().event(event, **fields)
+            self._run_agentctl(["audit", "append", "--event", event,
+                                "--fields", json.dumps(fields, default=str)], timeout=30)
         except Exception as e:  # noqa: BLE001
             log(f"audit failed for {event}: {e}")
 
     def _run_agentctl(self, args: list[str], timeout: float = 120.0,
                       check: bool = True) -> subprocess.CompletedProcess:
-        cmd = [sys.executable, str(self.agentctl_py),
+        cmd = [*self.agentctl_cmd,
                "--root", str(self.state), "--runtime-dir", str(self.runtime),
                "--stage-dir", str(self.stage), *args]
         try:
@@ -749,7 +758,7 @@ class Broker:
             raise BrokerError("admin operation requires peer UID 0")
         checks: dict[str, Any] = {}
         checks["state_dir"] = {"ok": self.state.is_dir(), "path": str(self.state)}
-        checks["agentctl_py"] = {"ok": self.agentctl_py.is_file(), "path": str(self.agentctl_py)}
+        checks["agentctl_py"] = {"ok": os.access(self.agentctl_bin, os.X_OK), "path": str(self.agentctl_bin)}
         stage_manifest = self.stage / "manifest.sha256"
         checks["stage_manifest"] = {"ok": stage_manifest.is_file(), "path": str(stage_manifest)}
         current = self.stage / "current"
@@ -768,7 +777,13 @@ class Broker:
         rows = self._active_sessions()
         checks["sessions"] = {"count": len(rows), "max": self.max_sessions,
                               "rows": [self._session_info(r) for r in rows]}
-        audit = agentctl.verify_audit(agentctl.host_audit_path())
+        audit: dict[str, Any] = {}
+        try:
+            av = self._json_agentctl(["audit", "verify", "--central"], timeout=30, check=False)
+            results = av.get("results") or []
+            audit = results[0] if results else {}
+        except Exception as e:  # noqa: BLE001
+            audit = {"ok": False, "reason": str(e)}
         checks["audit"] = {"ok": audit.get("ok"), "records": audit.get("records"),
                            "reason": audit.get("reason")}
         orphan = []

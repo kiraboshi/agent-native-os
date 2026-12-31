@@ -1,0 +1,42 @@
+{
+  "category": "general",
+  "dsl": "agent-system/v1",
+  "mode": "minimal",
+  "name": "minimal-team",
+  "profiles": {},
+  "roles": {
+    "assistant": {
+      "allow": [
+        "glob",
+        "grep",
+        "read",
+        "skill"
+      ],
+      "delegatesTo": [],
+      "description": "Focused workspace helper",
+      "maxDepth": 0,
+      "mode": "minimal",
+      "name": "assistant",
+      "preset": "minimal-team-assistant",
+      "purpose": "Handle tasks according to the name, description, and available capabilities for role assistant.",
+      "skills": [
+        "planning"
+      ]
+    },
+    "coordinator": {
+      "allow": null,
+      "delegatesTo": [
+        "assistant"
+      ],
+      "description": "Host-composed coordinator",
+      "maxDepth": 1,
+      "mode": "minimal",
+      "name": "coordinator",
+      "preset": "minimal-team-coordinator",
+      "purpose": "Handle tasks according to the name, description, and available capabilities for role coordinator.",
+      "skills": []
+    }
+  },
+  "tags": [],
+  "version": "0.1.0"
+}

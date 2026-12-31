@@ -1,10 +1,8 @@
 (** State-only cell creation and removal (no process/privilege setup). *)
 
-let now_iso () = "1970-01-01T00:00:00Z"
+let now_iso () = Json_util.now_iso ()
 
-let new_cell_id () =
-  let n = Random.bits () land 0xffffffff in
-  Printf.sprintf "c-%08x" n
+let new_cell_id () = "c-" ^ Random_util.hex_bytes 4
 
 let mkdirs root cid =
   let cdir = State_store.cell_dir root cid in
@@ -22,7 +20,7 @@ let create ~root ~euid ~egid (spec : Spec.spec) =
   let errs = Spec.validate spec in
   if errs <> [] then Error (`Spec_invalid errs)
   else
-    let alloc_path = Filename.concat (Filename.concat root "runtime") "controller/alloc.json" in
+    let alloc_path = Filename.concat (Paths.runtime_of_root root) "controller/alloc.json" in
     let cell_id = new_cell_id () in
     let result =
       try
@@ -50,10 +48,10 @@ let destroy ~root ~cell_id ~confirm ~yes =
       | Error e -> Error (`Confirm e)
       | Ok () ->
           let cdir = State_store.cell_dir root cell_id in
-          let archive = Filename.concat (Filename.concat root "runtime") "audit/archive" in
+          let archive = Filename.concat (Paths.runtime_of_root root) "audit/archive" in
           ignore (Cell_audit_contract.archive_audit_chains ~cell_dir:cdir ~archive_dir:archive ~cell_id);
           let rec rm p = if Sys.file_exists p then if Sys.is_directory p then (Sys.readdir p |> Array.iter (fun n -> rm (Filename.concat p n)); Unix.rmdir p) else Unix.unlink p in
           rm cdir;
-          let alloc_path = Filename.concat (Filename.concat root "runtime") "controller/alloc.json" in
+          let alloc_path = Filename.concat (Paths.runtime_of_root root) "controller/alloc.json" in
           ignore (Alloc_store.with_locked_registry alloc_path (fun r -> ((), Alloc_store.remove_cell r ~cell_id)));
           Ok (Cell_commands.destroy_response ~cell_id))

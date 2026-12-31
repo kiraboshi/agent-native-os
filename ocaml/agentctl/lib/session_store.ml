@@ -1,6 +1,6 @@
 (** State-only session creation and lifecycle persistence. *)
 
-let now_iso () = "1970-01-01T00:00:00Z"
+let now_iso () = Json_util.now_iso ()
 
 let session_id_of_display display = Printf.sprintf "session-%d" display
 
@@ -41,10 +41,23 @@ let create ~runtime ~display ~cdp_port ~http_port ~network_mode =
         let data = default_state ~display ~cdp_port ~http_port ~network_mode in
         State_store.write_session runtime sid data;
         let audit = State_store.session_audit_path runtime sid in
-        let oc = open_out_gen [ Open_creat; Open_append; Open_text ] 0o600 audit in
-        output_string oc (Yojson.Safe.to_string (`Assoc [ ("event", `String "session_created"); ("id", `String sid); ("display", `Int display); ("cdp_port", `Int cdp_port); ("http_port", `Int http_port) ]) ^ "\n");
-        close_out oc;
-        Unix.chmod audit 0o600;
+        let rec_ =
+          `Assoc
+            [
+              ("ts", `String (Json_util.now_iso ()));
+              ("event", `String "session_created");
+              ("action", `String "session_created");
+              ("actor", `String "controller");
+              ("session", `String sid);
+              ("id", `String sid);
+              ("display", `String (Printf.sprintf ":%d" display));
+              ("cdp_port", `Int cdp_port);
+              ("http_port", `Int http_port);
+              ("service_account", `Null);
+            ]
+        in
+        ignore (Audit_store.append ~genesis:Audit.genesis_hash audit rec_);
+        (try ignore (Audit_store.append ~genesis:Audit.genesis_hash (Host_audit.audit_path runtime) rec_) with _ -> ());
         Ok data
 
 let destroy ~runtime ~sid =
@@ -57,3 +70,17 @@ let destroy ~runtime ~sid =
       Ok (Json_util.with_ok true (`Assoc [ ("destroyed", `String sid) ]))
 
 let list runtime = `Assoc [ ("sessions", `List (List.map snd (State_store.all_sessions runtime))) ]
+
+let newest_session_id runtime =
+  let dir = Filename.concat runtime "sessions" in
+  if not (Sys.file_exists dir && Sys.is_directory dir) then None
+  else
+    let cands =
+      Sys.readdir dir |> Array.to_list
+      |> List.filter_map (fun sid ->
+             let p = State_store.session_state_path runtime sid in
+             if Sys.file_exists p then Some (p, sid) else None)
+    in
+    match List.sort (fun (a, _) (b, _) -> compare (Unix.stat b).st_mtime (Unix.stat a).st_mtime) cands with
+    | (_, sid) :: _ -> Some sid
+    | [] -> None

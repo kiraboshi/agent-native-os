@@ -28,14 +28,19 @@ let read_json path =
       | exception Yojson.Json_error e -> Error e)
 
 let atomic_write ?(mode = 0o600) path (j : Yojson.Safe.t) =
-  rec_mkdir (Filename.dirname path);
-  let tmp = path ^ ".tmp" in
-  let text = Yojson.Safe.pretty_to_string j ^ "\n" in
-  let oc = open_out_gen [ Open_creat; Open_trunc; Open_wronly; Open_binary ] mode tmp in
-  output_string oc text;
-  close_out oc;
-  Unix.chmod tmp mode;
-  Unix.rename tmp path
+  let tmp = Printf.sprintf "%s.%d.tmp" path (Unix.getpid ()) in
+  let text = Json_util.py_pretty_sorted j in
+  let rec attempt n =
+    rec_mkdir (Filename.dirname path);
+    try
+      let oc = open_out_gen [ Open_creat; Open_trunc; Open_wronly; Open_binary ] mode tmp in
+      output_string oc text;
+      close_out oc;
+      Unix.chmod tmp mode;
+      Unix.rename tmp path
+    with Sys_error _ when n > 0 -> attempt (n - 1)
+  in
+  attempt 3
 
 let session_dir runtime sid = Filename.concat (Filename.concat runtime "sessions") sid
 let session_state_path runtime sid = Filename.concat (session_dir runtime sid) "state.json"
@@ -110,7 +115,7 @@ let host_record ~host_id ~root ~created_at ~service_account ~display_base ~port_
       ("id", `String host_id);
       ("created_at", `String created_at);
       ("root", `String root);
-      ("runtime", `String (Filename.concat root "runtime"));
+      ("runtime", `String (Paths.runtime_of_root root));
       ("service_account", match service_account with Some s -> `String s | None -> `Null);
       ("display_base", `Int display_base);
       ("port_base", `Int port_base);

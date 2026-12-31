@@ -15,9 +15,13 @@ type spec = {
   dsh_profile : string;
   dsh_root_agent_role : string;
   dsh_tokens_per_hour : int;
+  dsh_concurrent_sessions : int;
+  dsh_fleet_size_max : int;
+  comms_stack : string;
   lifecycle_ttl : string;
   lifecycle_lease : string;
   lifecycle_on_ttl_expiry : string;
+  lifecycle_snapshot_retention : int;
 }
 
 let default_toml = {|
@@ -36,13 +40,18 @@ egress = []
 mode = "per-cell"
 shared_accounts_max = 50
 shared_bytes_max = 104857600
+[comms]
+stack = "prosody+msgboard"
 [dsh]
 profile = "cell"
 root_agent_role = "cell-lead"
 tokens_per_hour = 2000000
+fleet_size_max = 8
+concurrent_sessions = 4
 [lifecycle]
 ttl = "8h"
 lease = "30m"
+snapshot_retention = 3
 on_ttl_expiry = "snapshot-destroy"
 |}
 
@@ -111,9 +120,13 @@ let parse text =
     dsh_profile = get tbl "dsh.profile" "cell";
     dsh_root_agent_role = get tbl "dsh.root_agent_role" "cell-lead";
     dsh_tokens_per_hour = get_int tbl "dsh.tokens_per_hour" 2000000;
+    dsh_concurrent_sessions = get_int tbl "dsh.concurrent_sessions" 4;
+    dsh_fleet_size_max = get_int tbl "dsh.fleet_size_max" 8;
+    comms_stack = get tbl "comms.stack" "prosody+msgboard";
     lifecycle_ttl = get tbl "lifecycle.ttl" "8h";
     lifecycle_lease = get tbl "lifecycle.lease" "30m";
     lifecycle_on_ttl_expiry = get tbl "lifecycle.on_ttl_expiry" "snapshot-destroy";
+    lifecycle_snapshot_retention = get_int tbl "lifecycle.snapshot_retention" 3;
   }
 
 let parse_duration s =
@@ -151,6 +164,7 @@ let to_json (s : spec) : Yojson.Safe.t =
       ("resources", `Assoc [ ("pids_max", `Int s.resources_pids_max); ("memory_max", `String s.resources_memory_max); ("cpu_max", `String s.resources_cpu_max); ("max_depth", `Int s.resources_max_depth) ]);
       ("network", `Assoc [ ("policy", `String s.network_policy); ("egress", `List (List.map (fun x -> `String x) s.network_egress)) ]);
       ("xmpp", `Assoc [ ("mode", `String s.xmpp_mode); ("shared_accounts_max", `Int s.xmpp_shared_accounts_max); ("shared_bytes_max", `Int s.xmpp_shared_bytes_max) ]);
-      ("dsh", `Assoc [ ("profile", `String s.dsh_profile); ("root_agent_role", `String s.dsh_root_agent_role); ("tokens_per_hour", `Int s.dsh_tokens_per_hour) ]);
-      ("lifecycle", `Assoc [ ("ttl", `String s.lifecycle_ttl); ("lease", `String s.lifecycle_lease); ("on_ttl_expiry", `String s.lifecycle_on_ttl_expiry) ]);
+      ("comms", `Assoc [ ("stack", `String s.comms_stack) ]);
+      ("dsh", `Assoc [ ("profile", `String s.dsh_profile); ("root_agent_role", `String s.dsh_root_agent_role); ("tokens_per_hour", `Int s.dsh_tokens_per_hour); ("fleet_size_max", `Int s.dsh_fleet_size_max); ("concurrent_sessions", `Int s.dsh_concurrent_sessions) ]);
+      ("lifecycle", `Assoc [ ("ttl", `String s.lifecycle_ttl); ("lease", `String s.lifecycle_lease); ("snapshot_retention", `Int s.lifecycle_snapshot_retention); ("on_ttl_expiry", `String s.lifecycle_on_ttl_expiry) ]);
     ]

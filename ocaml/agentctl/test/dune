@@ -777,3 +777,506 @@
  (name test_cell_audit_archive)
  (modules test_cell_audit_archive)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_host_executor)
+ (modules test_host_executor)
+ (libraries agentctl_core yojson unix str))
+
+
+
+(test
+ (name test_cell_lifecycle_service)
+ (modules test_cell_lifecycle_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_supervisor_contract)
+ (modules test_supervisor_contract)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_dsh_service)
+ (modules test_dsh_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_exec_service)
+ (modules test_cell_exec_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_quota_proxy_service)
+ (modules test_quota_proxy_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_comms_service)
+ (modules test_comms_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_comms_snapshot_service)
+ (modules test_comms_snapshot_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_evidence_collect_service)
+ (modules test_evidence_collect_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_msgboard_service)
+ (modules test_msgboard_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_doctor_service)
+ (modules test_cell_doctor_service)
+ (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_fleet_service)
+ (modules test_fleet_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bootstrap_service)
+ (modules test_cell_bootstrap_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_comms_register_service)
+ (modules test_comms_register_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_dsh_profile_service)
+ (modules test_dsh_profile_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_supervisor_service)
+ (modules test_supervisor_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_shared_vhost_service)
+ (modules test_shared_vhost_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_doctor_service)
+ (modules test_doctor_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_evidence_service)
+ (modules test_session_evidence_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_start_service)
+ (modules test_session_start_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_cua_service)
+ (modules test_session_cua_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_stop_service)
+ (modules test_session_stop_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_destroy_service)
+ (modules test_session_destroy_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_cua_manifest)
+ (modules test_session_cua_manifest)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_x11_window_service)
+ (modules test_x11_window_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_isolation_service)
+ (modules test_cell_isolation_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_isolation_service)
+ (modules test_session_isolation_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_sandbox_service)
+ (modules test_session_sandbox_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_netns_service)
+ (modules test_session_netns_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_egress_service)
+ (modules test_session_egress_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_credentials_service)
+ (modules test_session_credentials_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_ownership_service)
+ (modules test_session_ownership_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_service_account_preflight)
+ (modules test_service_account_preflight)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_create_service)
+ (modules test_session_create_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_host_commands_service_account)
+ (modules test_host_commands_service_account)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_client_service)
+ (modules test_approval_client_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_server_service)
+ (modules test_approval_server_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_socket_service)
+ (modules test_approval_socket_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_peer_service)
+ (modules test_approval_peer_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_ui_service)
+ (modules test_approval_ui_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_gui_service)
+ (modules test_approval_gui_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_timeout_service)
+ (modules test_approval_timeout_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_process_service)
+ (modules test_approval_process_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_cli_service)
+ (modules test_approval_cli_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_approval_ui_cli_service)
+ (modules test_approval_ui_cli_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_toolchain_service)
+ (modules test_toolchain_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_service_account_check_service)
+ (modules test_service_account_check_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_exec_service)
+ (modules test_session_exec_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_audit_cli_service)
+ (modules test_audit_cli_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_task_service)
+ (modules test_session_task_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_cua_call_service)
+ (modules test_session_cua_call_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_demo_service)
+ (modules test_session_demo_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_snapshot_service)
+ (modules test_cell_snapshot_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_clone_service)
+ (modules test_cell_clone_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_reprovision_service)
+ (modules test_cell_reprovision_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_service)
+ (modules test_cell_bridge_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_listener_service)
+ (modules test_cell_bridge_listener_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_health_service)
+ (modules test_cell_bridge_health_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_fleet_service)
+ (modules test_cell_fleet_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_dsl_registry)
+ (modules test_dsl_registry)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_dsl_parity)
+ (modules test_dsl_parity)
+ (libraries agentctl_core yojson unix str)
+ (deps (glob_files_rec dsl/*)))
+
+
+(test
+ (name test_registry_apply)
+ (modules test_registry_apply)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_drain_service)
+ (modules test_cell_bridge_drain_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_start_service)
+ (modules test_cell_bridge_start_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_sequence_service)
+ (modules test_cell_bridge_sequence_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bridge_gap_service)
+ (modules test_cell_bridge_gap_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_mirror_service)
+ (modules test_cell_mirror_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_quota_service)
+ (modules test_cell_quota_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_quota_setup_service)
+ (modules test_cell_quota_setup_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_quota_profile_service)
+ (modules test_cell_quota_profile_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_quota_gateway_service)
+ (modules test_cell_quota_gateway_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_quota_egress_service)
+ (modules test_cell_quota_egress_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_atspi_service)
+ (modules test_session_atspi_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_start_access_service)
+ (modules test_cell_start_access_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_provision_access_service)
+ (modules test_cell_provision_access_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_tier2_probe_service)
+ (modules test_cell_tier2_probe_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_audit_service)
+ (modules test_cell_audit_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_bootstrap_seed_service)
+ (modules test_cell_bootstrap_seed_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_probe_service)
+ (modules test_cell_probe_service)
+ (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_cell_quota_profile_rewrite_service)
+ (modules test_cell_quota_profile_rewrite_service)
+ (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_comms_config_service)
+ (modules test_comms_config_service)
+ (libraries agentctl_core yojson unix str))
+
+(test
+ (name test_cli_compat)
+ (modules test_cli_compat)
+ (libraries agentctl_core))
+
+
+
+(test
+ (name test_seccomp_bpf)
+ (modules test_seccomp_bpf)
+ (libraries agentctl_core yojson unix))
+
+(test
+ (name test_audit_append)
+ (modules test_audit_append)
+ (libraries agentctl_core yojson unix str))

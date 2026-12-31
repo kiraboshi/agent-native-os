@@ -111,10 +111,11 @@ agentos --agent-id <your-id> session destroy --session session-203   # free the 
 ## Layout
 
 ```
-bin/agentctl                          CLI wrapper (python3 src/agentctl.py)
+bin/agentctl                          CLI wrapper (OCaml ocaml/agentctl binary; Python fallback)
 bin/agentos                           broker client CLI (python3 src/agentos.py)
 bin/agentosd                          broker daemon (python3 src/agentosd.py)
-src/agentctl.py                       controller: lifecycle, CUA calls, audit, demo
+ocaml/agentctl/                       controller (OCaml): lifecycle, CUA, audit, demo, cells, api-worker
+src/agentctl.py                       Python fallback controller (same CLI; used when the OCaml binary is not built)
 src/agentos.py                        broker client: JSON over the Unix socket
 src/agentosd.py                       root broker: agents, grants, quotas, units
 systemd/agentosd.service              broker service unit

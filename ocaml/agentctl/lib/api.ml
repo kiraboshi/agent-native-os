@@ -16,6 +16,9 @@ type request = {
   uninstall : bool;
   force : bool;
   interval : float;
+  only : string option;
+  online_timeout : float;
+  skip_online_wait : bool;
 }
 
 let request_of_json (j : Yojson.Safe.t) : request =
@@ -72,6 +75,14 @@ let request_of_json (j : Yojson.Safe.t) : request =
     uninstall = truthy "uninstall";
     force = truthy "force";
     interval = (match Json_util.member "interval" params with Some (`Float x) -> x | Some (`Int x) -> float_of_int x | _ -> 2.0);
+    only = Json_util.string_opt "only" params;
+    online_timeout =
+      (match Json_util.member "online_timeout" params with
+      | Some (`Float x) when x <> 0.0 -> x
+      | Some (`Int x) when x <> 0 -> float_of_int x
+      | Some (`String s) -> (match float_of_string_opt (String.trim s) with Some x when x <> 0.0 -> x | _ -> 60.0)
+      | _ -> 60.0);
+    skip_online_wait = truthy "skip_online_wait";
   }
 
 let validation_error (r : request) : (unit, Yojson.Safe.t) result =
@@ -90,7 +101,7 @@ let validation_error (r : request) : (unit, Yojson.Safe.t) result =
   else if r.action = "provision" && not (r.apply || r.check || r.uninstall) then
     Ok ()
   else if r.action = "destroy" && not r.yes && r.confirm <> r.cell_id then
-    Error (Json_util.error "confirm_required" (Printf.sprintf "destroy needs --confirm %s (or --json --yes)" (Option.value ~default:"" r.cell_id)))
+    Error (Json_util.error "confirm_required" (Printf.sprintf "destroy needs confirm equal to %s" (Option.value ~default:"" r.cell_id)))
   else Ok ()
 
 let dispatch_action (r : request) : Cli_dispatch.action =

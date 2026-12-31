@@ -103,7 +103,7 @@ let status_view ?(cgroup_root = "/sys/fs/cgroup") ~root ~cell_id () =
       let live = live_from_pidfiles ~cell_dir:cdir in
       let cgroup = match Json_util.member "cgroup" cell with Some (`Assoc f) -> Json_util.string_opt "path" (`Assoc f) | _ -> None in
       let cg_path = match cgroup with Some rel -> cgroup_dir ~cgroup_root ~rel | None -> None in
-      let runtime = Filename.concat root "runtime" in
+      let runtime = Paths.runtime_of_root root in
       let view = Cell_state.status_view ~cell_id ~cell ~live ~health:(health ~cell_dir:cdir ~cgroup_path:cg_path ~runtime ~cell) in
       let memory_max =
         match Json_util.member "cgroup" cell with

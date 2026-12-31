@@ -18,9 +18,9 @@ let sealed_spool_record ~cid ~cell_rec =
       ("payload_digest", `String (payload_digest (match Json_util.member "detail" cell_rec with Some v -> v | None -> `Assoc [])));
     ]
 
-let write_spool_record ~runtime ~cid ~cell_rec =
+let write_spool_record ~root ~cid ~cell_rec =
   let seq = Json_util.int_default "seq" cell_rec 0 in
-  let spool = Filename.concat (Filename.concat (Filename.concat runtime "cells") cid) "mirror/spool" in
+  let spool = Filename.concat (Filename.concat (Filename.concat root "cells") cid) "mirror/spool" in
   State_store.rec_mkdir spool;
   let path = Filename.concat spool (string_of_int seq ^ ".json") in
   let tmp = path ^ ".tmp" in
@@ -36,8 +36,8 @@ let last_mirror_seq path =
   | [] -> (0, "")
   | last :: _ -> (match Yojson.Safe.from_string last with `Assoc f -> (match List.assoc_opt "mirror_seq" f with Some (`Int i) -> (i, Json_util.string_default "mirror_hash" (`Assoc f) "") | _ -> (0, "")) | _ -> (0, ""))
 
-let append_mirror_record ~runtime ~cid ~cell_rec =
-  write_spool_record ~runtime ~cid ~cell_rec;
+let append_mirror_record ~root ~runtime ~cid ~cell_rec =
+  write_spool_record ~root ~cid ~cell_rec;
   let path = mirror_chain_path runtime cid in
   State_store.rec_mkdir (Filename.dirname path);
   let lock_path = path ^ ".lock" in
@@ -58,7 +58,7 @@ let append_mirror_record ~runtime ~cid ~cell_rec =
   let hash = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json rec_))) in
   let rec_ = match rec_ with `Assoc f -> `Assoc (f @ [ ("mirror_hash", `String hash) ]) | _ -> rec_ in
   let fd = Unix.openfile path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600 in
-  let payload = Bytes.of_string (Yojson.Safe.to_string rec_ ^ "\n") in
+  let payload = Bytes.of_string (Json_util.sorted_json rec_ ^ "\n") in
   ignore (Unix.write fd payload 0 (Bytes.length payload));
   Unix.fsync fd;
   Unix.close fd;

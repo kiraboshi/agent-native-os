@@ -13,6 +13,26 @@ let port_json (p : Alloc.plan) : Yojson.Safe.t =
       ("quota", `Int p.quota);
     ]
 
+
+(** Python json.dumps(..., sort_keys=True) default separators: ", " and ": ". *)
+let py_dumps (j : Yojson.Safe.t) : string =
+  let rec go = function
+    | `Assoc fields ->
+        let fields = List.sort (fun (a, _) (b, _) -> String.compare a b) fields in
+        "{" ^ String.concat ", " (List.map (fun (k, v) -> Yojson.Safe.to_string (`String k) ^ ": " ^ go v) fields) ^ "}"
+    | `List l -> "[" ^ String.concat ", " (List.map go l) ^ "]"
+    | `String s -> Yojson.Safe.to_string (`String s)
+    | `Bool b -> if b then "true" else "false"
+    | `Null -> "null"
+    | `Int i -> string_of_int i
+    | `Intlit s -> s
+    | `Float f -> Printf.sprintf "%g" f
+    | `Tuple _ | `Variant _ -> Yojson.Safe.to_string j
+  in
+  go j
+
+let spec_digest spec_json = Digestif.SHA256.(to_hex (digest_string (py_dumps spec_json)))
+
 let make ~cell_id ~root ~created_at ~euid ~egid (spec : Spec.spec) (plan : Alloc.plan) : Yojson.Safe.t =
   let domain = cell_id ^ ".cells.local" in
   let tier = spec.account_tier in
@@ -70,7 +90,7 @@ let make ~cell_id ~root ~created_at ~euid ~egid (spec : Spec.spec) (plan : Alloc
             ("ttl", `String spec.lifecycle_ttl);
             ("lease", `String spec.lifecycle_lease);
             ("on_ttl_expiry", `String spec.lifecycle_on_ttl_expiry);
-            ("snapshot_retention", `Int 3);
+            ("snapshot_retention", `Int spec.lifecycle_snapshot_retention);
             ("expires_at", `Null);
             ("last_activity", `Null);
           ]);
@@ -78,7 +98,7 @@ let make ~cell_id ~root ~created_at ~euid ~egid (spec : Spec.spec) (plan : Alloc
       ("mirror", `Assoc [ ("integrity", `String (if tier = "same-uid" then "best-effort" else "enforced")) ]);
       ("isolation_caveat", `String (if tier = "same-uid" then "A3 residual" else ""));
       ("spec", Spec.to_json spec);
-      ("spec_digest", `String (Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string (Spec.to_json spec))))));
+      ("spec_digest", `String (spec_digest (Spec.to_json spec)));
     ]
 
 let assoc_update key value j =
@@ -114,7 +134,7 @@ let apply_spec ~cell_id ~euid ~egid (cell : Yojson.Safe.t) (spec : Spec.spec) (p
               ("ttl", `String spec.lifecycle_ttl);
               ("lease", `String spec.lifecycle_lease);
               ("on_ttl_expiry", `String spec.lifecycle_on_ttl_expiry);
-              ("snapshot_retention", `Int 3);
+              ("snapshot_retention", `Int spec.lifecycle_snapshot_retention);
               ("expires_at", `Null);
               ("last_activity", `Null);
             ])
@@ -122,7 +142,7 @@ let apply_spec ~cell_id ~euid ~egid (cell : Yojson.Safe.t) (spec : Spec.spec) (p
     |> assoc_update "isolation_caveat" (`String (if tier = "same-uid" then "A3 residual" else ""))
     |> assoc_update "spec" (Spec.to_json spec)
   in
-  assoc_update "spec_digest" (`String (Digestif.SHA256.(to_hex (digest_string (Yojson.Safe.to_string (Spec.to_json spec)))))) cell
+  assoc_update "spec_digest" (`String (spec_digest (Spec.to_json spec))) cell
 
 let snapshot_meta ~snapshot_id ~cell ~ts ~audit_ok ~audit_head ~subdirs : Yojson.Safe.t =
   `Assoc

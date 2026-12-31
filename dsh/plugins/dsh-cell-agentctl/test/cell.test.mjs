@@ -7,6 +7,27 @@ import os from 'node:os'
 import path from 'node:path'
 import { apply } from '../index.js'
 
+function harnessBinary() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'celltool-bin-'))
+  const bin = path.join(dir, 'fake-agentctl')
+  fs.writeFileSync(bin, `#!/bin/sh
+if [ "$1" != "api-worker" ]; then echo bad-argv >&2; exit 2; fi
+while IFS= read -r line; do
+  printf '%s\\n' "$line" | sed 's/.*"id":\\([0-9]*\\).*/{"id":\\1,"out":{"ok":true,"cells":[]}}/'
+done
+`, { mode: 0o755 })
+  const tools = {}
+  let dispose
+  const ctx = {
+    tools: { register: (t) => { tools[t.name] = t } },
+    inject: (_names, fn) => fn({ skills: { register: () => {} } }),
+    effect: (fn) => { const d = fn(); dispose = d },
+  }
+  apply(ctx, { binary: bin, root: '/tmp/root' })
+  workers.push({ dispose })
+  return { tool: tools.cell }
+}
+
 const workers = []
 test.after(() => { for (const w of workers) { try { w.dispose() } catch {} } })
 
@@ -88,4 +109,11 @@ test('provision maps provision_action to flags', async () => {
     { action: 'provision', cell_id: 'c-1', provision_action: 'apply' }, {}))
   assert.equal(out.params.apply, true)
   assert.equal(out.params.check, false)
+})
+
+test('binary worker uses api-worker with --root and JSON-lines', async () => {
+  const { tool } = harnessBinary()
+  const out = JSON.parse(await tool.execute({ action: 'list' }, {}))
+  assert.equal(out.ok, true)
+  assert.deepEqual(out.cells, [])
 })

@@ -3,7 +3,7 @@
 let host_lock_suffix = ".host.lock"
 let host_lock_name host_id = "." ^ host_id ^ host_lock_suffix
 let host_root ~base ~host_id = match host_id with Some h when h <> "" -> Filename.concat (Filename.concat base "hosts") h | _ -> base
-let runtime_dir ~root ~runtime_arg ~env_runtime = match runtime_arg with Some r when String.trim r <> "" -> r | _ -> (match env_runtime with Some r when String.trim r <> "" -> r | _ -> Filename.concat root "runtime")
+let runtime_dir ~root ~runtime_arg ~env_runtime = match runtime_arg with Some r when String.trim r <> "" -> r | _ -> (match env_runtime with Some r when String.trim r <> "" -> r | _ -> Paths.runtime_of_root root)
 let sessions_dir runtime = Filename.concat runtime "sessions"
 let evidence_dir root = Filename.concat root "evidence"
 let hosts_dir ~base = Filename.concat base "hosts"
