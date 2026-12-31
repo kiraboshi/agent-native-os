@@ -226,6 +226,10 @@ let start ~root ~cell_id ~cell =
         (match !accounts_error with Some e -> started := !started @ [ ("accounts_error", `String e) ] | None -> ());
         let started = `Assoc !started in
         let updated = Comms_commands_contract.active_status_update ~cell ~last_activity:(Json_util.now_iso ()) in
+        let updated = match updated with
+          | `Assoc f -> `Assoc (("isolation", Cell_isolation_service.record ~cell:updated) :: List.remove_assoc "isolation" f)
+          | _ -> updated
+        in
         State_store.write_cell root cell_id updated;
         ignore (Audit_store.append_cell root cell_id ~action:"comms.start" ~detail:started);
         ignore (Audit_store.append_comms root cell_id ~action:"comms.start" ~detail:(`Assoc [ ("c2s_port", `Int c2s); ("msgboard", `Int mport) ]));

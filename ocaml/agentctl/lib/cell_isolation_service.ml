@@ -44,5 +44,12 @@ let wrap ?seccomp_fd ?seccomp_path ~cell_id ~cell argv =
       in
       Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root:(Unix.geteuid () = 0) ~egress_ready:(egress_ready ~cell) ~tier ~uid ~gid ?dsh_runtime:runtime ?msgboard_stage:stage ?seccomp_fd ?seccomp_path argv
 
+let cgroup_applied ~cell =
+  match Json_util.member "cgroup" cell with
+  | Some (`Assoc f) -> (match List.assoc_opt "applied" f with Some (`Assoc a) -> a <> [] | Some (`Bool b) -> b | _ -> false)
+  | _ -> false
+
+let seccomp_supported () = bwrap_available () && (try Seccomp_bpf.build_program () |> String.length > 0 with _ -> false)
+
 let record ~cell =
-  Policy.isolation_record ~tier:(Json_util.string_default "tier" cell "same-uid") ~active:(active ~cell) ~cgroup_applied:false ~seccomp_supported:(Sys.file_exists "/proc/self/status")
+  Policy.isolation_record ~tier:(Json_util.string_default "tier" cell "same-uid") ~active:(active ~cell) ~cgroup_applied:(cgroup_applied ~cell) ~seccomp_supported:(seccomp_supported ())
