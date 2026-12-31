@@ -30,7 +30,7 @@ let append ?(genesis = "") path (record : Yojson.Safe.t) =
   let hash = Digestif.SHA256.(to_hex (digest_string (Json_util.canonical_json rec_))) in
   let rec_ = match rec_ with `Assoc f -> `Assoc (f @ [ ("hash", `String hash) ]) | _ -> rec_ in
   let fd = Unix.openfile path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600 in
-  let payload = Bytes.of_string (Yojson.Safe.to_string rec_ ^ "\n") in
+  let payload = Bytes.of_string (Json_util.sorted_json rec_ ^ "\n") in
   ignore (Unix.write fd payload 0 (Bytes.length payload));
   Unix.fsync fd;
   Unix.close fd;
