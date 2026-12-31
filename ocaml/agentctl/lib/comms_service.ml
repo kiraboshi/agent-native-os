@@ -132,6 +132,8 @@ let register_account ~root ~cell_id ~cell ~name =
       in
       let accts = Comms_accounts.accounts_update ~existing:accts ~name ~domain ~password:pw in
       State_store.atomic_write ~mode:0o600 (account_path ~root cell_id) accts;
+      let sha = Digestif.SHA256.(to_hex (digest_string pw)) in
+      ignore (Audit_store.append_comms root cell_id ~action:"comms.account.create" ~detail:(`Assoc [ ("jid", `String (Printf.sprintf "%s@%s" name domain)); ("password_sha256", `String sha) ]));
       (pw, true)
 
 let ensure_accounts ~root ~cell_id ~cell names =
