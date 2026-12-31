@@ -13,6 +13,7 @@
  */
 import { spawn } from 'node:child_process'
 import path from 'node:path'
+import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 // Harness packages resolve through DSH's linked-bundle peer lookup; outside
 // DSH (plain `node --test`) fall back to same-shaped local stubs.
@@ -172,10 +173,16 @@ export function apply(ctx, config = {}) {
     || (process.env.AGENTCTL_REPO
         ? path.resolve(process.env.AGENTCTL_REPO, 'src/agentctl_cell_api.py')
         : path.resolve(here, '../../../src/agentctl_cell_api.py'))
+  const repo = process.env.AGENTCTL_REPO || path.resolve(here, '../../..')
+  const explicitWorker = Boolean(config.binary || config.apiScript || config.python)
   const binary = config.binary
     || (process.env.AGENTCTL_BIN
         ? path.resolve(process.env.AGENTCTL_BIN)
-        : undefined)
+        : (!explicitWorker
+            ? [path.resolve(repo, 'result-agentctl/bin/agentctl'),
+               path.resolve(repo, 'ocaml/agentctl/_build/default/bin/main.exe')]
+                .find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return true } catch { return false } })
+            : undefined))
   const worker = new ApiWorker({ python: config.python, script, binary, root })
   if (ctx && typeof ctx.effect === 'function') {
     ctx.effect(() => () => worker.dispose(), 'cell-api-worker')

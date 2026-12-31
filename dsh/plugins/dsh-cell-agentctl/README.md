@@ -25,7 +25,7 @@ disabled. Config (optional):
 | --- | --- | --- |
 | `python` | `python3` | interpreter for the API worker |
 | `apiScript` | this repo's `src/agentctl_cell_api.py` | API worker script |
-| `binary` | `$AGENTCTL_BIN` (optional) | OCaml `agentctl` binary; when set, uses `agentctl api-worker` |
+| `binary` | `$AGENTCTL_BIN`, else the built OCaml binary in this checkout if present | OCaml `agentctl` binary; when set, uses `agentctl api-worker`. With no explicit worker config the plugin prefers the OCaml binary (`result-agentctl/bin/agentctl` or `ocaml/agentctl/_build/default/bin/main.exe`) and falls back to the Python worker |
 | `root` | — | controller state root |
 
 ## Tool actions
