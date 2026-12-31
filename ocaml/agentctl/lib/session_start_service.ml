@@ -65,7 +65,15 @@ let run ~root ~sid =
            | Some (`Assoc xs) -> (match List.assoc_opt name xs with Some (`Int pid) -> Host_executor.pid_alive pid | _ -> false)
            | _ -> false
          in
-         let data = if pid_alive_name data "netns" then data else match Session_netns_service.start ~runtime ~sid data with Some npid -> update_pid runtime sid data "netns" npid | None -> data in
+         let data =
+           if pid_alive_name data "netns" then data
+           else match Session_netns_service.start ~runtime ~sid data with
+             | Some npid ->
+                 let data = update_pid runtime sid data "netns" npid in
+                 ignore (Audit_store.append_session_detail root sid ~event:"network_isolated" (`Assoc [ ("pid", `Int npid); ("namespace", `String (Printf.sprintf "/proc/%d/ns/net" npid)); ("mode", `String "isolated"); ("loopback", `Bool true) ]));
+                 data
+             | None -> data
+         in
          let data =
            if pid_alive_name data "dbus" then data
            else (
@@ -74,7 +82,12 @@ let run ~root ~sid =
              ignore (Audit_store.append_session_detail root sid ~event:"dbus_started" (`Assoc [ ("pid", `Int pid); ("socket", `String dbus_sock) ]));
              data)
          in
-         ignore (Session_egress_service.apply ~data);
+         let egress = Session_egress_service.apply ~data in
+         (match egress with
+         | `Assoc fields ->
+             let keep = List.filter (fun (k, _) -> k = "applied" || k = "mode" || k = "returncode" || k = "stderr") fields in
+             ignore (Audit_store.append_session_detail root sid ~event:"egress_policy" (`Assoc keep))
+         | _ -> ());
          let xvfb_cmd = [ xvfb; Printf.sprintf ":%d" display; "-screen"; "0"; "1280x800x24"; "-auth"; xauth; "-nolisten"; "tcp"; "-noreset" ] in
          let data =
            if pid_alive_name data "xvfb" && Sys.file_exists (Printf.sprintf "/tmp/.X11-unix/X%d" display) then data
