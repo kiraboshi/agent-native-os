@@ -26,7 +26,7 @@ let fleet_record ~cell : Yojson.Safe.t =
       ("domain", `String (Json_util.string_default "domain" xmpp ""));
       ("port_base", `Int (Json_util.int_default "port_base" cell 0));
       ("display_base", `Int (Json_util.int_default "display_base" cell 0));
-      ("registered_at", `String "1970-01-01T00:00:00Z");
+      ("registered_at", `String (Json_util.now_iso ()));
     ]
 
 let fleet_registry ~existing ~(cell : Yojson.Safe.t) =

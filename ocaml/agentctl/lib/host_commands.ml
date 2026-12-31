@@ -32,7 +32,7 @@ let host_create ~root ~host_id ~force ~display_base ~port_base ~network_policy ~
           let rec rm p = if Sys.file_exists p then if Sys.is_directory p then (Sys.readdir p |> Array.iter (fun n -> rm (Filename.concat p n)); Unix.rmdir p) else Unix.unlink p in
           if Sys.file_exists hdir then rm hdir;
           State_store.rec_mkdir (Filename.concat (Filename.concat hdir "runtime") "sessions");
-          let record = State_store.host_record ~host_id ~root:hdir ~created_at:"1970-01-01T00:00:00Z" ~service_account ~display_base ~port_base ~network_policy ~stage_dir in
+          let record = State_store.host_record ~host_id ~root:hdir ~created_at:(Json_util.now_iso ()) ~service_account ~display_base ~port_base ~network_policy ~stage_dir in
           State_store.write_host root host_id record;
           (match service_account with
           | Some _ ->

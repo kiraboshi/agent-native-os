@@ -1,6 +1,6 @@
 (** State-only session creation and lifecycle persistence. *)
 
-let now_iso () = "1970-01-01T00:00:00Z"
+let now_iso () = Json_util.now_iso ()
 
 let session_id_of_display display = Printf.sprintf "session-%d" display
 
