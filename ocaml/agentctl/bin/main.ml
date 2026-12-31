@@ -261,9 +261,7 @@ let comms_start root cid =
   match State_store.read_cell root cid with
   | Error e -> fail "no_such_cell" e
   | Ok cell ->
-      let j = Comms_service.start ~root ~cell_id:cid ~cell in
-      print_json j;
-      if Json_util.bool_default "ok" j false then 0 else 1
+      print_cell_result (Comms_service.start ~root ~cell_id:cid ~cell)
 
 let comms_stop root cid =
   match State_store.read_cell root cid with
