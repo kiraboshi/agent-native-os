@@ -509,10 +509,31 @@ let host_cmd =
 
 
 let session_runtime root = Filename.concat root "runtime"
-let session_list root = print_json (Session_store.list (session_runtime root)); 0
+let session_list root =
+  let rt = session_runtime root in
+  State_store.all_sessions rt
+  |> List.iter (fun (sid, data) ->
+         let display = Json_util.int_default "display" data 0 in
+         let cdp = Json_util.int_default "cdp_port" data 0 in
+         let status = Json_util.string_default "status" data "" in
+         let alive =
+           match Json_util.member "pids" data with
+           | Some (`Assoc f) ->
+               f |> List.filter_map (fun (k, v) -> match v with `Int pid -> Some (k, Exec.pid_alive pid) | _ -> None)
+               |> List.map (fun (k, a) -> Printf.sprintf "%S: %b" k a) |> String.concat ", "
+           | _ -> ""
+         in
+         Printf.printf "%s\tstatus=%s\tdisplay=:%d\tcdp=%d\tprocs={%s}\n" sid status display cdp alive);
+  0
 let session_create root display cdp http network service_account fail_closed sandbox fs_grants device_grants environment force =
   match Session_create_service.create ~root ~display ~cdp_port:cdp ~http_port:http ~network_mode:network ~fail_closed ~sandbox ~fs_grants ~device_grants ~service_account ~force ~environment () with
-  | Ok j -> print_json j; 0 | Error e -> fail "session_error" e
+  | Ok j ->
+      Printf.eprintf "[agentctl] created session session-%d (display :%d, cdp 127.0.0.1:%d, http 127.0.0.1:%d%s)\n" display display cdp http
+        (match service_account with Some a when a <> "" -> ", service account " ^ a | _ -> "");
+      flush stderr;
+      ignore j;
+      0
+  | Error e -> fail "session_error" e
 let session_cua root sid = print_json (Session_cua_service.run ~root ~sid); 0
 let session_start root sid = print_json (Session_start_service.run ~root ~sid); 0
 let session_status root sid = match Session_status.status_view ~runtime:(session_runtime root) ~sid with Ok j -> print_json j; 0 | Error e -> fail "no_such_session" e
