@@ -685,30 +685,257 @@ When that principal's parent wants to give it a budget:
 
 ---
 
-## 10. Plugging in your own theoretical cryptocurrency later
+## 10. Custom currency profile and the `ChainAdapter` seam
 
-You mentioned having your own theoretical cryptocurrency/wallet design. We did
-**not** invent its consensus or wallet rules — nothing in `ledger.py` or
-`service.py` hard-codes Bitcoin's consensus into the *budgeting* logic. The seam
-between budget banking and the underlying chain is `BitcoindChain` (in
-`src/treasury/chain.py`), which `TreasuryService` calls for:
+You mentioned having your own theoretical cryptocurrency/wallet design. For a
+long time no specification for it existed on this machine, and PR #292's interim
+Bitcoin/Taproot defaults were **not** rules you had stated for your currency.
+Those two facts are separate. The chain-level questions have since been answered
+directly by you in session `session-068401cc-b2dc-488c-916f-f5433614bac6`
+(2027-01-01, Australia/Sydney), and `src/treasury/adapter.py` now implements an
+explicit adapter for them.
 
-* `assert_chain()`, `block_height()`, `ensure_watch_wallet()`, `track_address()`
-* `list_tracked_utxos(tracked_scripts_hex, include_unconfirmed=...)` returning
-  exact integer-satoshi `{outpoint, value_sats, script_pubkey_hex, confirmations}`
-* `gettxout`, `test_mempool_accept`, `broadcast_tx`, `mempool_has`, `tx_confirmations`
+### 10.1 Confirmed chain answers (and what is still not specified)
 
-To target a different chain you implement a `ChainAdapter` with the same methods
-and replace only the address/script encoding + transaction builder/signer in
-`service.py` / `signers.py` (or adapt internal `pay_internal` + off-chain ledger
-units directly if your currency is account-based rather than UTXO-based). To
-integrate it correctly, tell us your currency's rules:
+| Question | Your confirmed answer | Where it is enforced |
+|---|---|---|
+| 1. Base units & model | **UTXO-based, 8 decimals** (integer base units; 1 coin = 100,000,000 base units). No custom unit name was supplied, so `unit_label` defaults to display-only `"sats"`. | `CurrencySpec.base_decimals == 8` (`adapter.py`); exact `Decimal` conversion (`to_base_units` / `from_base_units`); integer base units in existing `*_sats` columns/wire fields. |
+| 2. Curve & address | **secp256k1 BIP-340 Schnorr + Bech32m** (BIP-86 Taproot P2TR account addresses). | `KeyStore` + `coin.p2tr_address_for_internal_key` + `HotPoolSigner` (BIP-341 key-path `SIGHASH_DEFAULT`); HRP taken from node network. |
+| 3. Script / timelock | **Bitcoin Script + CSV/CLTV timelocks**. | Bitcoin Script consensus via node; CSV clawback leaf helpers `csv_vault` / `csv_vault_address` / `plan_csv_vault_spend` in `adapter.py`. |
+| 4. Fees, mempool & finality | **Fee rate + mempool acceptance; 1 confirmation to credit deposits** (`credit_confirmations = 1`). | `test_mempool_accept` before reserve/broadcast; `Ledger.apply_chain_snapshot` credits inbound deposits only at `confirmations >= 1`; fees in base units/vB with fee caps. |
+| 5. Reference node | **Host Bitcoin Core 31.1 (`bitcoind`) on regtest, native chain name and HRP**. | `bitcoind` JSON-RPC on loopback only, watch-only wallet (`disable_private_keys=True`), `chain_rpc_name = "regtest"`, `hrp = "bcrt"`. |
 
-1. Unit base (smallest integer unit and decimals) and whether balances are UTXO-based or account/nonce-based.
-2. Address format, checksum, and key curves/signature scheme (secp256k1 Schnorr/ECDSA vs ed25519 etc.).
-3. Script/timelock model (CSV/CLTV equivalents or smart-contract escrow) for non-custodial clawback vaults.
-4. Mempool acceptance, fee model, confirmation/finality rule for when ledger credits become irreversible.
-5. Which reference node/wallet binary or simulator exists so we can run real consensus tests against it the same way we do with Bitcoin Core regtest.
+What remains **deliberately unspecified and uninvented**: currency name/ticker,
+supply schedule/issuance/burn policy, backing or redemption promise, independent
+mainnet consensus/validator set, and custom wire consensus (because you chose
+Bitcoin Core's native regtest consensus and native `bcrt`/`regtest` identity).
+`CurrencySpec` fails closed with `unsupported_currency_spec` (HTTP 400) on
+unimplemented alternatives (account model, decimals != 8, Ed25519, non-Bech32m,
+smart-contract escrow model, non-1 `credit_confirmations`) or
+`currency_spec_network_mismatch` on network/HRP/chain mismatches — it never
+silently coerces them into Bitcoin.
 
-Until those rules are specified, the bank ledger runs today on Bitcoin (Taproot)
-regtest and mainnet/signet testnet parameters with Bitcoin Core as the consensus oracle.
+### 10.2 The `ChainAdapter` protocol in code
+
+`ChainAdapter` is a `@runtime_checkable` `typing.Protocol` in
+`src/treasury/adapter.py` (mirroring `PoolSigner` in `signers.py`). Both
+`BitcoindChain` and `CustomChainAdapter` satisfy `isinstance(obj, ChainAdapter)`.
+`TreasuryService.__init__` accepts `chain: ChainAdapter` and `TreasuryService` /
+`TreasuryHTTPServer` depend only on this surface:
+
+* Attributes: `hrp` (`str`, matched to `ledger.network_hrp`), `network` (`str`),
+  `chain_rpc_name` (`str`).
+* Lifecycle / tracking: `assert_chain() -> dict` (must raise
+  `TreasuryError("wrong_chain_network", status=503)` on wrong chain),
+  `block_height() -> int`, `ensure_watch_wallet() -> None` (idempotent; watch-only
+  wallet has `private_keys_enabled=False`),
+  `track_address(address, *, label="", scan_timestamp=None) -> dict`,
+  `sync_tracked_addresses(addresses_with_created_ms: dict[str, int]) -> int`.
+* UTXO / prevout queries:
+  `list_tracked_utxos(tracked_scripts_hex=None, *, include_unconfirmed=True) -> (list[dict], tip_height)`
+  — note the **positional tuple** `(utxos, tip)` return. `utxos` must be the
+  **complete current snapshot** for the tracked scripts because
+  `Ledger.apply_chain_snapshot` rebuilds `pool_utxos` from it and flags missing
+  non-spent/non-locked UTXOs as `unexplained_vanished_outpoints`. Each item needs
+  lowercase `outpoint` (`<64 hex txid>:<vout>`), integer `value_sats` in
+  `1..MAX_SATS`, lowercase `script_pubkey_hex`, and integer `confirmations >= 0`
+  (plus `txid`, `vout`, `address` from `BitcoindChain`). Also
+  `gettxout(txid, vout, include_mempool=True) -> dict | None` (`value_sats`,
+  `script_pubkey_hex`; `None` = unspent output not found).
+* Mempool & tx status: `mempool_has(txid) -> bool` (never raises on unknown txid),
+  `tx_in_known_wallet(txid) -> bool`, and `tx_confirmations(txid) -> int | None`:
+  `None` = unknown/absent from watch wallet and mempool, `0` = mempool unconfirmed,
+  integer `>= 1` = confirmed blocks. Returning `None` vs `0` matters: recovery
+  treats non-`None` as settled. Caveat: `BitcoindChain.tx_confirmations` checks
+  watch-wallet `gettransaction` then mempool, so for an **off-ledger script** such
+  as a standalone CSV vault script, register it via `track_address` if you want
+  confirmed spends of it reported by `tx_confirmations` (or read block inclusion
+  from the node directly). Negative confirmations raise `tx_conflicted` (409).
+* Pre-broadcast check & broadcast: `test_mempool_accept(tx_hex) -> dict` with
+  boolean `"allowed"` and `"reject_reason"`/`"reject_details"`, and
+  `broadcast_tx(tx_hex, expected_txid=None) -> str` returning lowercase `txid`.
+  Error classification is a security boundary in `service.py`:
+  `ChainRPCError` or `TreasuryError` codes `chain_rpc_unreachable` /
+  `chain_rpc_bad_json` are treated as **uncertain** (locks retained for exact
+  `tx_hex` recovery, HTTP 503 `payout_outcome_uncertain`); any other
+  `TreasuryError` (e.g. `broadcast_rejected`, `txid_mismatch`) is treated as a
+  **definitive rejection** and triggers lock abort only after `mempool_has` and
+  `tx_in_known_wallet` are both false. `txid_mismatch` is always raised before
+  sending bytes to the node.
+* Hardware top-up: `broadcast_signed_topup_psbt(signed_psbt_b64,
+  expected_dest_scripts_hex, max_fee_sats, min_pool_sats=1) -> dict` returning
+  `{"txid", "fee_sats", "pool_received_sats", "tx_total_output_sats"}` for
+  `POST /admin/psbt/import-signed`. It is PSBT-shaped by design (UTXO chains only).
+
+### 10.3 Honest boundary: where Bitcoin UTXO assumptions still live
+
+An earlier version of this section overstated the seam by claiming nothing in
+`ledger.py` or `service.py` hard-codes Bitcoin consensus into budgeting. In fact:
+
+* Internal **budgeting** is chain-neutral integer double-entry accounting:
+  `allocate`, `reclaim`, `pay_internal` and `expiry_reclaim` move integer base-unit
+  balances inside SQLite (`balance_sats` >= 0, `sum(accounts) + CLEARING == 0`,
+  HMAC-chained journal) without touching `chain`.
+* On-chain **payout and pool accounting** in `service.py` and `ledger.py` is
+  UTXO/Taproot-specific:
+  * `ledger.py` restricts `network_hrp` to `("bc", "tb", "bcrt")`, requires
+    `OUTPOINT_RE` (`<64hex>:<vout>`) for outpoints and change, stores account
+    identity as `pubkey_xonly` / `taproot_address`, parses `tx_hex` with
+    `coin.parse_tx` and checks `parsed.txid_hex() == txid` in `reserve_payout`,
+    enforces `inputs - amount - fee == change` and `sum(destination_sats) == amount`,
+    and bounds amounts by `MAX_SATS = 2_100_000_000_000_000` (`util.py`).
+  * `service.py` builds v2 segwit `coin.Tx` inputs/outputs, estimates segwit vsize
+    with 64-byte witnesses, uses `coin.DUST_LIMIT_SATS` (330), builds PSBTv0
+    Taproot `tap_internal_key` fields and verifies with `psbt.verify_psbt_policy`,
+    expects `change` at outpoint `f"{txid}:1"` (only change produced is output 1),
+    and parses `inputs[0]["outpoint"]` as `txid:vout` during recovery.
+  * `KeyStore` and `HotPoolSigner` are secp256k1/BIP-340-only and statement
+    attestation (`/v1/attest`) signs BIP-340 Schnorr digests.
+* Therefore `CustomChainAdapter` (8-decimal UTXO, BIP-340 + Bech32m, Bitcoin
+  Script CSV/CLTV) fits **without** refactoring `Ledger` or the payout planner.
+  A future account/nonce model, non-Bitcoin tx format, or non-secp256k1 curve would
+  additionally need a payout-planner/custody abstraction (or to run purely on
+  internal `pay_internal` double-entry units with an external bridge), never fake
+  `<txid>:<nonce>` outpoints.
+
+### 10.4 `CustomChainAdapter` and CSV vault bridge
+
+`CustomChainAdapter` (`src/treasury/adapter.py`) composes a `BitcoindChain`
+transport (loopback-only `http://` RPC, cookie or user/password auth, `Decimal`
+exact sat decoding, watch-only wallet `treasury-watch` or configured name) and
+adds adapter-boundary validation:
+
+* `assert_chain()` cross-checks node `chain` against `spec.chain_rpc_name`; the
+  constructor also cross-checks `backend.network`, `backend.hrp` and
+  `backend.chain_rpc_name` against `CurrencySpec` before any operation.
+* `track_address` validates HRP and script locally first, raising typed
+  `TreasuryError("wrong_network_address" | "bad_address", status=400)` rather than
+  leaking `ValueError`. `list_tracked_utxos` and `gettxout` validate every
+  returned outpoint/value/script/confirmation shape so malformed node data fails
+  closed (`chain_value_invalid`) before touching `Ledger`.
+* `test_mempool_accept` / `broadcast_tx` validate transaction hex decoding and
+  verify local `txid` against `expected_txid` before RPC broadcast; a confirmed
+  identical tx or already-in-mempool identical tx is treated as idempotent
+  success only after confirming presence on node.
+
+For Bitcoin Script CSV clawback vaults (NUMS internal key + `<lock_blocks>
+OP_CHECKSEQUENCEVERIFY OP_DROP <xonly> OP_CHECKSIG` tapscript leaf, `hrp` from
+`spec`):
+
+* `plan_csv_vault_spend(...)` verifies the live UTXO via `gettxout` (rejecting
+  spent or wrong-script outpoints), checks sequence (`lock_blocks <= sequence <=
+  65535`, i.e. block-based relative lock with disable/time flags clear) and
+  optional `max_fee_sats` cap, and computes the BIP-341
+  script-path digest itself with `SIGHASH_DEFAULT` and `leaf_hash` of the CSV
+  leaf. Callers never supply a digest to sign (matching the research document's
+  `Signer` rule). It also returns the exact script-path `vsize` (computed with a
+  64-byte signature witness) for fee-rate checks.
+* `sign_csv_vault_with_keystore(plan, *, keystore, account_id, pubkey_xonly_hex,
+  enc_key, expected_destination_address, max_fee_sats)` takes the caller's
+  **trusted intent** independently of plan fields (like
+  `HotPoolSigner.sign_pool_psbt(..., destination_sats, max_fee_sats)`). It runs
+  ALL checks **before** calling `keystore.sign_schnorr`:
+  1. `_assert_plan_unchanged` re-derives the canonical single-leaf CSV vault from
+     `(pubkey_xonly, lock_blocks)` and requires `plan.vault` to equal it (so a
+     non-CSV or multi-leaf substituted leaf is rejected), validates strict
+     types/ranges on every field, verifies live `gettxout` is unspent and matches
+     the vault script, and rebuilds the expected unsigned `coin.Tx` and sighash
+     from live prevout value + validated fields (not self-referential metadata).
+  2. Independent policy checks compare the plan's destination script to
+     `expected_destination_address` (`vault_destination_mismatch` 400) and fee
+     to `max_fee_sats` (`fee_cap_exceeded` 400), then check
+     `pubkey_xonly_hex` matches the vault leaf pubkey (`vault_key_owner_mismatch` 403).
+  Only then does `keystore.sign_schnorr` run, followed by
+  `finalize_csv_vault_spend(plan, signature_64)` which repeats canonical plan/UTXO
+  validation and verifies the BIP-340 signature before returning `tx_hex`.
+  `finalize_csv_vault_spend` can also be called directly with an external or
+  hardware BIP-340 signature over `plan.sighash_digest` (the external signer is
+  responsible for its own destination/fee policy before signing). Either way,
+  run `test_mempool_accept` / `broadcast_tx` before relying on a transaction —
+  node policy (e.g. dust limits) and consensus remain the final oracle.
+* For `CustomChainAdapter`, `TreasuryService.health()` (and `GET /v1/health`)
+  also includes a `"currency"` metadata object (`spec`, `unit_label`,
+  `base_decimals`, `credit_confirmations`, `decimals`, `curve`). Default
+  `BitcoindChain` has no `currency_metadata()` so default `health()` output is
+  unchanged.
+
+### 10.5 CLI flags, tests, and local limit fix
+
+Default daemon behavior is unchanged: `--chain-adapter` defaults to `"bitcoin"`
+(`BitcoindChain`). To run `treasuryd` with `CustomChainAdapter` on regtest:
+
+```sh
+bin/treasuryctl init --db /tmp/treasury.db \
+  --generate-master-key /tmp/treasury-master.key \
+  --out-admin-token-file /tmp/treasury-admin.tok --network regtest
+
+bin/treasuryd serve --db /tmp/treasury.db \
+  --master-key-file /tmp/treasury-master.key \
+  --socket /tmp/treasury-custom.sock --allow-tmp-socket \
+  --network regtest --chain-adapter custom --currency-unit-label unit \
+  --rpc-port 18443 --rpc-user USER --rpc-password PASS \
+  --watch-wallet treasury-watch-custom
+```
+
+(`--chain-adapter` / `TREASURY_CHAIN_ADAPTER` selects the adapter;
+`--currency-unit-label` / `TREASURY_CURRENCY_UNIT_LABEL` is display-only
+metadata — amounts and caps remain integer base units.)
+
+Live tests mirror `test_treasury_regtest.py` (private loopback `bitcoind` with
+`-listen=0 -dnsseed=0 -natpmp=0 -discover=0`, stdout/stderr to `DEVNULL`, unique
+watch wallet per test, node stopped and datadir deleted in teardown — run the
+whole test tree in **one** Python invocation because `/tmp` is a fresh tmpfs per
+bash sandbox):
+
+```sh
+PYTHONPATH=src /usr/bin/python3 -m unittest discover -s src -p 'test_treasury_chain_adapter.py' -v
+PYTHONPATH=src /usr/bin/python3 -m unittest discover -s src -p 'test_treasury_*.py'
+(cd dsh/plugins/dsh-treasury && node --test)
+```
+
+`test_treasury_chain_adapter.py` has 21 tests (13 offline unit/contract/policy
+tests, 7 live regtest tests through `TreasuryService` and UDS HTTP, 1 spawned
+`bin/treasuryd --chain-adapter custom` + `treasuryctl` + `SIGTERM` test), with
+**0 skips** when `bitcoind` is present (as on this host, Nix `bitcoin-31.1`). The
+offline tests cover signature parity of `ChainAdapter` vs `BitcoindChain` and
+`CustomChainAdapter` via `inspect.signature`, exact context-free conversion
+under corrupted `getcontext().prec` and extreme exponents, malformed backend
+outputs, broadcast error taxonomy pass-through, factory default parity, and
+vault policy attacks proving `KeyStore.sign_schnorr` is called **zero times**
+on forged destinations, non-CSV/multi-leaf leaves, opaque digests, spent
+outpoints, or malformed fields.
+
+On real Core 31.1 regtest consensus, the live tests prove: 0-conf deposits are
+surplus-only until 1 confirmation then credited once; BIP-340 Schnorr PSBT payouts
+through `pending_approval` and direct auto-withdrawal (including `amount ==
+auto_limit` executing and `amount == auto_limit + 1` pending); CSV pre-maturity
+`non-BIP68-final` rejection, BIP-68 disable-flag script `Locktime requirement not
+satisfied` rejection, wrong-leaf-key script failure after maturity, mature dust
+policy rejection (vs `non-BIP68-final` pre-maturity), and mature acceptance +
+block inclusion; BIP-125 RBF replacement policy for unconfirmed spends vs
+confirmed double-spend rejection; transport-uncertainty recovery broadcasting
+exact `tx_hex`; and PSBT top-up spoof rejection. With these 21 new tests, the full
+treasury Python suite is **105 tests, OK, 0 skipped**, and the plugin JS suite
+remains **29 tests, 29 pass**.
+
+One pre-existing lookup bug in PR #292 is fixed here: `service.py`
+`pay_external_request` previously read `auto_external_limit_sats` from
+`ledger.get_account(...)`, which returns raw SQLite columns
+(`max_external_auto_sats`), so `max_external_auto_sats` limits set via
+`/admin/limits` were silently ignored (always treated as 0). The lookup now
+accepts either key; default remains `0` (human approval required unless an
+admin explicitly raises the limit).
+
+### 10.6 Reconciliation with the crypto research document
+
+Full mapping between PR #293's `docs/research/crypto-wallet-integration.md`
+([PR #293](https://github.com/kiraboshi/agent-native-os/pull/293),
+`CurrencyBackend` = `ValueBackend` + `SettlementAdapter`, §9.4 gold-standard
+preimage rule, §11.3 Blueprint C, §13.2 `AGW` envelope, §17.2 treasury mapping,
+and Appendix A worksheet) and this adapter is written in
+[`docs/research/treasury-chain-adapter-reconciliation.md`](research/treasury-chain-adapter-reconciliation.md).
+The short version: `treasuryd` remains the single ledger of record for the UTXO
+asset pool; `SettlementAdapter` maps to `ChainAdapter` and `ValueBackend`'s
+internal bookkeeping maps to `Ledger`; `AGW` remains an illustrative off-chain
+envelope (not consensus and not user-chosen); and account/off-chain/mint-burn
+models must not be forced through UTXO pool accounting.

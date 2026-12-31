@@ -24,7 +24,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .chain import BitcoindChain
+from .adapter import CustomChainAdapter, CurrencySpec
+from .chain import CHAIN_SPECS, BitcoindChain
 from .errors import TreasuryError
 from .keystore import KeyStore, load_master_key
 from .ledger import Ledger, ROOT_ACCOUNT_ID
@@ -151,23 +152,48 @@ def http_call(target: str, token: str | None, method: str, path: str,
 
 
 def build_service_from_args(args: argparse.Namespace) -> tuple[TreasuryService, Ledger]:
-    mk = load_master_key(master_key_file=args.master_key_file,
-                         credentials_dir=getattr(args, "credentials_dir", None))
-    ks = KeyStore(mk)
-    ledger = Ledger(args.db, keystore=ks, network_hrp=_network_hrp(args.network),
-                    network_name=args.network, max_depth=getattr(args, "max_depth", 32))
     cookie = args.rpc_cookie_file
     pw = args.rpc_password
     if args.rpc_password_file and not pw:
         pw = Path(args.rpc_password_file).read_text(encoding="utf-8").strip()
-    chain = BitcoindChain(rpc_url=args.rpc_url, rpc_host="127.0.0.1", rpc_port=args.rpc_port,
-                          rpc_user=args.rpc_user, rpc_password=pw, rpc_cookie_file=cookie,
-                          network=args.network, watch_wallet=args.watch_wallet)
-    signer = HotPoolSigner(ks, lambda aid, inc=True: ledger.get_account(aid, include_enc=inc))
-    svc = TreasuryService(ledger=ledger, chain=chain, signer=signer,
-                          max_fee_rate_sat_vb=args.max_fee_rate_sat_vb,
-                          default_fee_rate_sat_vb=args.default_fee_rate_sat_vb,
-                          auth_ttl_seconds=args.auth_ttl_seconds)
+    kind = getattr(args, "chain_adapter", "bitcoin")
+    # Validate adapter spec/params BEFORE reading keys or creating/opening the SQLite ledger on disk.
+    spec: CurrencySpec | None = None
+    if kind == "custom":
+        net_spec = CHAIN_SPECS[args.network]
+        spec = CurrencySpec(
+            base_decimals=8, network=args.network,
+            chain_rpc_name=net_spec["rpc_chain"], hrp=net_spec["hrp"],
+            unit_label=getattr(args, "currency_unit_label", "sats"))
+    elif kind != "bitcoin":
+        raise TreasuryError("bad_chain_adapter", f"unknown chain adapter {kind!r}", status=400)
+
+    mk = load_master_key(master_key_file=args.master_key_file,
+                         credentials_dir=getattr(args, "credentials_dir", None))
+    ks = KeyStore(mk)
+    ledger: Ledger | None = None
+    try:
+        ledger = Ledger(args.db, keystore=ks, network_hrp=_network_hrp(args.network),
+                        network_name=args.network, max_depth=getattr(args, "max_depth", 32))
+        if kind == "bitcoin":
+            chain: Any = BitcoindChain(rpc_url=args.rpc_url, rpc_host="127.0.0.1", rpc_port=args.rpc_port,
+                                       rpc_user=args.rpc_user, rpc_password=pw, rpc_cookie_file=cookie,
+                                       network=args.network, watch_wallet=args.watch_wallet)
+        else:
+            assert spec is not None
+            chain = CustomChainAdapter(
+                spec=spec, rpc_url=args.rpc_url, rpc_host="127.0.0.1", rpc_port=args.rpc_port,
+                rpc_user=args.rpc_user, rpc_password=pw, rpc_cookie_file=cookie,
+                watch_wallet=args.watch_wallet)
+        signer = HotPoolSigner(ks, lambda aid, inc=True: ledger.get_account(aid, include_enc=inc))
+        svc = TreasuryService(ledger=ledger, chain=chain, signer=signer,
+                              max_fee_rate_sat_vb=args.max_fee_rate_sat_vb,
+                              default_fee_rate_sat_vb=args.default_fee_rate_sat_vb,
+                              auth_ttl_seconds=args.auth_ttl_seconds)
+    except BaseException:
+        if ledger is not None:
+            ledger.close()
+        raise
     return svc, ledger
 
 
@@ -403,6 +429,13 @@ def add_daemon_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--master-key-file", default=os.environ.get("TREASURY_MASTER_KEY_FILE"))
     p.add_argument("--credentials-dir", default=None)
     p.add_argument("--network", default="regtest", choices=["regtest", "signet", "testnet", "main"])
+    p.add_argument("--chain-adapter", default=os.environ.get("TREASURY_CHAIN_ADAPTER", "bitcoin"),
+                   choices=["bitcoin", "custom"],
+                   help="Chain adapter implementation (default bitcoin = BitcoindChain; "
+                        "custom = CustomChainAdapter for the confirmed 8-decimal UTXO currency profile)")
+    p.add_argument("--currency-unit-label",
+                   default=os.environ.get("TREASURY_CURRENCY_UNIT_LABEL", "sats"),
+                   help="Display-only unit label for --chain-adapter custom (amounts stay integer base units)")
     p.add_argument("--socket", default=os.environ.get("TREASURY_SOCKET", DEFAULT_SOCKET))
     p.add_argument("--socket-mode", default="0660")
     p.add_argument("--socket-group", default=None)
