@@ -185,15 +185,8 @@ let dsh_init root cid install =
 let cell_dsh_init_install_arg = Arg.(value & flag & info [ "install" ] ~doc:"Run dsh plugin install (pnpm)")
 let cell_dsh_init_t = Term.(const dsh_init $ root_arg_cell $ cell_id_arg $ cell_dsh_init_install_arg)
 
-let dsh_session root cid =
-  let j = Dsh_service.session ~root ~cell_id:cid in
-  print_json j;
-  if Json_util.bool_default "ok" j false then 0 else 1
-
-let dsh_prompt root cid text session mode =
-  let j = Dsh_service.prompt ~root ~cell_id:cid ~text ~mode ~session_id:session in
-  print_json j;
-  if Json_util.bool_default "ok" j false then 0 else 1
+let dsh_session root cid = print_cell_result (Dsh_service.session ~root ~cell_id:cid)
+let dsh_prompt root cid text session mode = print_cell_result (Dsh_service.prompt ~root ~cell_id:cid ~text ~mode ~session_id:session)
 
 let dsh_text_arg = Arg.(value & opt string "" & info [ "text" ] ~docv:"TEXT")
 let dsh_session_opt_arg = Arg.(value & opt (some string) None & info [ "session" ] ~docv:"SESSION_ID")
@@ -202,8 +195,7 @@ let cell_dsh_session_t = Term.(const dsh_session $ root_arg_cell $ cell_id_arg)
 let cell_dsh_prompt_t = Term.(const dsh_prompt $ root_arg_cell $ cell_id_arg $ dsh_text_arg $ dsh_session_opt_arg $ dsh_mode_arg)
 
 let cell_bootstrap root cid only online_timeout skip_online_wait =
-  print_json (Cell_bootstrap_service.run ~root ~cell_id:cid ~only ~online_timeout ~skip_online_wait ());
-  0
+  print_cell_result (Cell_bootstrap_service.run ~root ~cell_id:cid ~only ~online_timeout ~skip_online_wait ())
 
 let bootstrap_only_arg = Arg.(value & opt (some string) None & info [ "only" ] ~docv:"STEPS")
 let bootstrap_online_timeout_arg = Arg.(value & opt float 60.0 & info [ "online-timeout" ] ~docv:"SECONDS")
