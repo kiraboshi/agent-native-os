@@ -62,6 +62,7 @@ let normalize argv =
         ("--root", new_root) :: List.filter (fun (k, _) -> k <> "--host" && k <> "--root") globals
   in
   let global_args = List.concat_map (fun (k, v) -> if v = "" then [ k ] else [ k; v ]) globals in
+  let rest = List.map (fun a -> if a = "--n" then "-n" else a) rest in
   match rest with
   | "cell" :: action :: tail ->
       (* Pull the cell id out of `--id X`, `--id=X` or a positional c-xxxxxxxx. *)

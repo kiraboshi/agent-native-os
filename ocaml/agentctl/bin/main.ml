@@ -676,8 +676,8 @@ let audit_verify root session all central =
   let r = Audit_cli_service.verify ~root ~session ~all ~central in
   print_json r; if Json_util.bool_default "ok" r false then 0 else 1
 let audit_tail root session central agent n =
-  let r = Audit_cli_service.tail ~root ~session ~central ~agent ~n in
-  print_json r; 0
+  let lines = Audit_cli_service.tail ~root ~session ~central ~agent ~n in
+  List.iter print_endline lines; 0
 let audit_session_arg = Arg.(value & opt (some string) None & info [ "session" ] ~docv:"SESSION")
 let audit_all_arg = Arg.(value & flag & info [ "all" ] ~doc:"Verify all sessions")
 let audit_central_arg = Arg.(value & flag & info [ "central" ] ~doc:"Use host audit")

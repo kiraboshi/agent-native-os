@@ -6,6 +6,10 @@ let host_audit_path root = Host_audit.audit_path (runtime root)
 let session_audit_path root sid = State_store.session_audit_path (runtime root) sid
 
 let verify ~root ~session ~all ~central =
+  if not all && not central then
+    let sid = match session with Some s -> s | None -> (match Session_store.newest_session_id (runtime root) with Some s -> s | None -> "") in
+    Audit.verify_chain (session_audit_path root sid)
+  else
   let paths =
     (if all then
        State_store.all_sessions (runtime root) |> List.map (fun (sid, _) -> session_audit_path root sid)
@@ -18,6 +22,8 @@ let verify ~root ~session ~all ~central =
   `Assoc [ ("results", `List results); ("ok", `Bool ok) ]
 
 let tail ~root ~session ~central ~agent ~n =
-  let path = if central then host_audit_path root else match session with Some sid -> session_audit_path root sid | None -> host_audit_path root in
-  let lines = Audit_commands.tail_lines ~path ~n ~agent in
-  `Assoc [ ("path", `String path); ("lines", `List (List.map (fun l -> `String l) lines)) ]
+  let path =
+    if central then host_audit_path root
+    else match session with Some sid -> session_audit_path root sid | None -> (match Session_store.newest_session_id (runtime root) with Some s -> session_audit_path root s | None -> host_audit_path root)
+  in
+  Audit_commands.tail_lines ~path ~n ~agent
