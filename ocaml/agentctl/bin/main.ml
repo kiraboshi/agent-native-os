@@ -474,7 +474,12 @@ let host_create root hid force display_base port_base network_policy service_acc
     else match Sys.getenv_opt "AGENTCTL_STAGE_DIR" with Some v when String.trim v <> "" -> String.trim v | _ -> "/var/lib/agentctl-service"
   in
   match Host_commands.host_create ~root ~host_id:hid ~force ~display_base ~port_base ~network_policy ~service_account ~stage_dir with
-  | Ok j -> print_json j; 0 | Error e -> fail "host_error" e
+  | Ok j ->
+      Printf.eprintf "[agentctl] created nested host %s root=%s display-base=%d port-base=%d%s\n%!" hid
+        (Filename.concat (Filename.concat root "hosts") hid) display_base port_base
+        (match service_account with Some a when a <> "" -> " account=" ^ a | _ -> "");
+      print_json j; 0
+  | Error e -> fail "host_error" e
 
 let host_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"HOST_ID")
 let force_arg = Arg.(value & flag & info [ "force" ] ~doc:"Replace an existing host")
