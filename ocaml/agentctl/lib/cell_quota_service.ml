@@ -4,7 +4,7 @@ let http_health_netns ~cell ~port =
   if port <= 0 then None
   else
     let script = Printf.sprintf "python3 -c 'import urllib.request,json; print(urllib.request.urlopen(\"http://127.0.0.1:%d/health\", timeout=3).read().decode())'" port in
-    let argv = Session_isolation_service.wrap ~data:cell ~cmd:[ "/bin/sh"; "-c"; script ] in
+    let argv = Session_isolation_service.wrap ~session_dir:(Session_isolation_service.default_session_dir cell) ~data:cell ~cmd:[ "/bin/sh"; "-c"; script ] in
     let rc, out, _ = Cell_provision_service.run_command (Array.of_list argv) in
     if rc <> 0 then None else (try Some (Yojson.Safe.from_string (String.trim out)) with _ -> None)
 

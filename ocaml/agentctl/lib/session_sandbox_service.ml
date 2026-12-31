@@ -18,8 +18,15 @@ let args ~session_dir ~fs_grants ~device_grants ~unshare_user =
   let args = add_dirs args base_dirs in
   let args = List.fold_left (fun a p -> if Sys.file_exists p then a @ [ "--ro-bind"; p; p ] else a) args ro_roots in
   let args = args @ [ "--proc"; "/proc"; "--dev"; "/dev"; "--tmpfs"; "/dev/shm" ] in
-  let args = add_dirs args [ "/var"; "/var/lib"; "/tmp" ] in
+  let args = add_dirs args [ "/var"; "/var/lib"; "/var/lib/agent-native-os"; "/var/lib/agent-native-os/runtime"; "/var/lib/agent-native-os/runtime/sessions"; "/tmp" ] in
   let args = args @ [ "--bind"; session_dir; session_dir; "--bind"; "/tmp"; "/tmp" ] in
+  let evidence =
+    let rec up p n = if n = 0 then p else up (Filename.dirname p) (n - 1) in
+    (* session_dir = <root>/runtime/sessions/<sid> *)
+    let root = up session_dir 3 in
+    Filename.concat root "evidence"
+  in
+  let args = if Sys.file_exists evidence then add_dirs args (parent_dirs evidence) @ [ "--bind"; evidence; evidence ] else args in
   let args = List.fold_left (fun a g ->
       let path = match Json_util.member "path" g with Some (`String p) -> p | _ -> "" in
       let mode = match Json_util.member "mode" g with Some (`String m) -> m | _ -> "ro" in

@@ -33,7 +33,7 @@ let find_binary () =
 
 let port_open_netns ~cell ~port =
   let script = Printf.sprintf "python3 -c 'import socket; s=socket.create_connection((\"127.0.0.1\",%d),0.2); s.close()'" port in
-  let argv = Session_isolation_service.wrap ~data:cell ~cmd:[ "/bin/sh"; "-c"; script ] in
+  let argv = Session_isolation_service.wrap ~session_dir:(Session_isolation_service.default_session_dir cell) ~data:cell ~cmd:[ "/bin/sh"; "-c"; script ] in
   let rc, _, _ = Cell_provision_service.run_command (Array.of_list argv) in
   rc = 0
 

@@ -21,8 +21,8 @@ let add_to_cgroup ~data pid =
   | Some cg -> (try let oc = open_out_gen [ Open_creat; Open_wronly; Open_append ] 0o600 (Filename.concat cg "cgroup.procs") in output_string oc (string_of_int pid ^ "\n"); close_out oc with _ -> ())
   | None -> ()
 
-let child_cmd ~data cmd =
-  Session_isolation_service.wrap ~data ~cmd
+let child_cmd ~root ~sid ~data cmd =
+  Session_isolation_service.wrap ~session_dir:(State_store.session_dir (runtime root) sid) ~data ~cmd
 
 let env_of ~root ~sid ~data = List.map (fun (k, v) -> (k, v)) (Session_start_service.base_env (runtime root) sid data)
 
@@ -69,7 +69,7 @@ let run ~root ~session ~out =
         | Some ffmpeg ->
             let logp = Filename.concat out_dir "ffmpeg.log" in
             let fd = Unix.openfile logp [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600 in
-            let argv = child_cmd ~data:!data [ ffmpeg; "-y"; "-f"; "x11grab"; "-framerate"; "10"; "-video_size"; "1280x800"; "-i"; Printf.sprintf ":%d" (Json_util.int_default "display" !data 98); "-c:v"; "libx264"; "-preset"; "ultrafast"; "-pix_fmt"; "yuv420p"; mp4 ] in
+            let argv = child_cmd ~root ~sid:session ~data:!data [ ffmpeg; "-y"; "-f"; "x11grab"; "-framerate"; "10"; "-video_size"; "1280x800"; "-i"; Printf.sprintf ":%d" (Json_util.int_default "display" !data 98); "-c:v"; "libx264"; "-preset"; "ultrafast"; "-pix_fmt"; "yuv420p"; mp4 ] in
             let a = Array.of_list argv in
             (try
                let pid = Unix.create_process_env a.(0) a (Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) (env_of ~root ~sid:session ~data:!data))) Unix.stdin fd fd in
@@ -204,7 +204,7 @@ let run ~root ~session ~out =
                let xcap = Filename.concat out_dir "x11grab-final.png" in
                (match find_binary "import" with
                | Some imp ->
-                   let argv = child_cmd ~data:!data [ imp; "-display"; Printf.sprintf ":%d" (Json_util.int_default "display" !data 98); "-window"; "root"; xcap ] in
+                   let argv = child_cmd ~root ~sid:session ~data:!data [ imp; "-display"; Printf.sprintf ":%d" (Json_util.int_default "display" !data 98); "-window"; "root"; xcap ] in
                    let rc, _, _ = Demo_cua.run_cmd ~argv ~env:(env_of ~root ~sid:session ~data:!data) ~timeout:15.0 in
                    if rc = 0 && file_bytes xcap > 0 then step "x11_root_capture" [ ("file", `String xcap); ("bytes", `Int (file_bytes xcap)) ]
                | None -> ());

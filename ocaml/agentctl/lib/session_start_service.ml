@@ -89,7 +89,7 @@ let run ~root ~sid =
          let data =
            if pid_alive_name data "dbus" then data
            else (
-             let pid = spawn ~data ~runtime ~sid ~name:"dbus" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ]) ~env ~wait_port:None in
+             let pid = spawn ~data ~runtime ~sid ~name:"dbus" ~argv:(Session_isolation_service.wrap ~session_dir:sdir ~data ~cmd:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ]) ~env ~wait_port:None in
              let data = update_pid runtime sid data "dbus" pid in
              ignore (Audit_store.append_session_detail root sid ~event:"dbus_started" (`Assoc [ ("pid", `Int pid); ("socket", `String dbus_sock) ]));
              data)
@@ -104,7 +104,7 @@ let run ~root ~sid =
          let data =
            if pid_alive_name data "xvfb" && Sys.file_exists (Printf.sprintf "/tmp/.X11-unix/X%d" display) then data
            else (
-             let pid = spawn ~data ~runtime ~sid ~name:"xvfb" ~argv:(Session_isolation_service.wrap ~data ~cmd:xvfb_cmd) ~env ~wait_port:None in
+             let pid = spawn ~data ~runtime ~sid ~name:"xvfb" ~argv:(Session_isolation_service.wrap ~session_dir:sdir ~data ~cmd:xvfb_cmd) ~env ~wait_port:None in
              let data = update_pid runtime sid data "xvfb" pid in
              ignore (Audit_store.append_session_detail root sid ~event:"xvfb_started" (`Assoc [ ("pid", `Int pid); ("display", `String (Printf.sprintf ":%d" display)); ("screen", `String "1280x800x24"); ("xauthority", `String xauth) ]));
              data)
@@ -115,7 +115,7 @@ let run ~root ~sid =
          let data =
            if pid_alive_name data "http" then data
            else (
-             let pid = spawn ~data ~runtime ~sid ~name:"http" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ]) ~env ~wait_port:(Some http) in
+             let pid = spawn ~data ~runtime ~sid ~name:"http" ~argv:(Session_isolation_service.wrap ~session_dir:sdir ~data ~cmd:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ]) ~env ~wait_port:(Some http) in
              let data = update_pid runtime sid data "http" pid in
              ignore (Audit_store.append_session_detail root sid ~event:"http_started" (`Assoc [ ("pid", `Int pid); ("port", `Int http); ("root", `String www) ]));
              data)
@@ -124,7 +124,7 @@ let run ~root ~sid =
          let data =
            if pid_alive_name data "wm" then data
            else (
-             let pid = spawn ~data ~runtime ~sid ~name:"wm" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ]) ~env ~wait_port:None in
+             let pid = spawn ~data ~runtime ~sid ~name:"wm" ~argv:(Session_isolation_service.wrap ~session_dir:sdir ~data ~cmd:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ]) ~env ~wait_port:None in
              let data = update_pid runtime sid data "wm" pid in
              ignore (Audit_store.append_session_detail root sid ~event:"wm_started" (`Assoc [ ("pid", `Int pid); ("wm", `String wm); ("display", `String (Printf.sprintf ":%d" display)) ]));
              data)
@@ -142,7 +142,7 @@ let run ~root ~sid =
          let data =
            if pid_alive_name data "chrome" then data
            else (
-             let pid = spawn ~data ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp) in
+             let pid = spawn ~data ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~session_dir:sdir ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp) in
              let data = update_pid runtime sid data "chrome" pid in
              ignore (Audit_store.append_session_detail root sid ~event:"chrome_started" (`Assoc [ ("pid", `Int pid); ("user_data_dir", `String profile); ("cdp_port", `Int cdp); ("version", `Null) ]));
              data)

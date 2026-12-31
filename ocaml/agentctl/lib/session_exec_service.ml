@@ -19,7 +19,7 @@ let run ~root ~sid ~cmd ~timeout =
         | Ok cmd ->
             let env = Session_start_service.base_env (runtime root) sid data in
             let env = List.map (fun (k, v) -> (k, v)) env in
-            let full = Session_isolation_service.wrap ~data ~cmd in
+            let full = Session_isolation_service.wrap ~session_dir:(State_store.session_dir (runtime root) sid) ~data ~cmd in
             ignore (Audit_store.append_session_detail root sid ~event:"session.exec"(`Assoc [ ("cmd", `List (List.map (fun c -> `String c) cmd)); ("sandbox", `Bool (Json_util.bool_default "sandbox" data false)); ("network_mode", `String (Json_util.string_default "network_mode" data "host")) ]));
             let argv = Array.of_list full in
             let devnull = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
