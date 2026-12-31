@@ -1,0 +1,15 @@
+# Local-only DERP map used ONLY for hermetic restore drills and staging tests.
+# Never expose this map to production clients: it points at loopback (127.0.0.1).
+# Combine with `derp.paths: [<this file>]`, `derp.urls: []`, `derp.auto_update_enabled: false`
+# (0.29) or `derp.refresh_interval: 0` (0.30), plus `disable_check_updates: true` /
+# `check_updates: false` and `auto_update.check_client_versions: false` (0.30).
+regions:
+  999:
+    regionid: 999
+    regioncode: localdrill
+    regionname: Local Restore Drill Only
+    nodes:
+      - name: 999a
+        regionid: 999
+        hostname: 127.0.0.1
+        ipv4: 127.0.0.1

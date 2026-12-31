@@ -1,0 +1,91 @@
+# Headscale v0.29.x production reference config (Debian 13 + systemd .deb layout).
+# TLS is terminated by Caddy/nginx on 0.0.0.0:443 (and [::]:443); Headscale itself
+# listens ONLY on loopback HTTP. Every line here was verified with v0.29.9.
+
+server_url: "https://hs.example.com"
+listen_addr: "127.0.0.1:8080"
+metrics_listen_addr: "127.0.0.1:9090"
+
+# Keep gRPC local-only (used by 0.29 remote CLI if ever needed; loopback only).
+# Removed entirely in 0.30 — must be deleted before upgrading to 0.30.
+grpc_listen_addr: "127.0.0.1:50443"
+grpc_allow_insecure: false
+
+# Only trust X-Forwarded-For from the local reverse proxy.
+trusted_proxies:
+  - "127.0.0.1/32"
+  - "::1/128"
+
+noise:
+  private_key_path: "/var/lib/headscale/noise_private.key"
+
+prefixes:
+  v4: "100.64.0.0/10"
+  v6: "fd7a:115c:a1e0::/48"
+  allocation: "sequential"
+
+# Headscale's built-in GitHub update check makes CLI commands (even `help`) stall
+# ~30s when GitHub is unreachable on 0.29.7+ (issue #3639). Disable it and let the
+# release-scout agent do deliberate, scheduled release research instead.
+disable_check_updates: true
+
+node:
+  # Non-tagged nodes expire after 180 days (4320h); tagged nodes never expire by default.
+  # MUST be a quoted string with a unit — unquoted `180` silently defaults to NO expiry on 0.29!
+  expiry: "4320h"
+  ephemeral:
+    inactivity_timeout: "30m"
+
+database:
+  type: "sqlite"
+  sqlite:
+    path: "/var/lib/headscale/db.sqlite"
+    write_ahead_log: true
+
+unix_socket: "/var/run/headscale/headscale.sock"
+unix_socket_permission: "0770"
+
+# Default relay map is Tailscale Inc's public DERP map (free relays, refreshed every 3h).
+# For zero Tailscale Inc infrastructure dependency, set urls: [] and provide derp.paths
+# with your own DERP server(s) — or run embedded DERP with server_url https and UDP 3478 open.
+derp:
+  server:
+    enabled: false
+    region_id: 999
+    region_code: "headscale"
+    region_name: "Embedded DERP"
+    verify_clients: true
+    stun_listen_addr: "0.0.0.0:3478"
+    private_key_path: "/var/lib/headscale/derp_server_private.key"
+  urls:
+    - "https://controlplane.tailscale.com/derpmap/default"
+  paths: []
+  auto_update_enabled: true
+  update_frequency: "3h"
+
+policy:
+  mode: "file"
+  path: "/etc/headscale/policy.hujson"
+
+dns:
+  magic_dns: true
+  # Must be FQDN without trailing dot and NOT equal to or a parent of server_url host.
+  base_domain: "tailnet.internal"
+  # false = clients keep their local DNS servers for non-tailnet domains.
+  override_local_dns: false
+  nameservers:
+    global:
+      - "1.1.1.1"
+      - "9.9.9.9"
+
+log:
+  level: "info"
+  format: "text"
+
+logtail:
+  # Keep false: enabling sends client logs to Tailscale Inc even on Headscale.
+  enabled: false
+
+auto_update:
+  # Keep false for deterministic fleet client rollout coordinated with min-client checks.
+  enabled: false

@@ -1,0 +1,12 @@
+# Install to /etc/systemd/system/headscale-backup.timer (root:root 0644).
+[Unit]
+Description=Nightly Headscale backup timer
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=headscale-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,69 @@
+{
+  // Reference least-privilege policy for Headscale (policy.mode: file).
+  //
+  // Selector model:
+  //   - autogroup:member (untagged human laptops/phones) and tag:client workloads may call tcp:443 on tag:server
+  //   - tag:server  = internal servers exposing only tcp:443
+  //   - group:admins = human admins (SSH on tcp:22 via check mode, non-root users only)
+  //
+  // Important verified behaviors:
+  //   - Deny-by-default is explicit: rules below allow ONLY what is listed.
+  //     NEVER replace with {} or omit both "grants" and "acls" (both mean allow-all).
+  //   - tests with tag/user src are checked symbolically by `headscale check policy`
+  //     (offline on 0.30) and against LIVE resolved node IPs on server reload / check.
+  //     On an empty tailnet with zero tag:client nodes, server-side tests fail with
+  //     "source \"tag:client\" resolved to no IP addresses" — seed one tagged node per
+  //     tested tag (or temporarily adjust tests during initial bootstrap) before reload.
+  //   - On 0.29, SIGHUP reload APPLIES a policy whose live tests fail (verified on
+  //     v0.29.9). Always run `hs_ctl.sh policy-check <file>` first — on 0.29 that calls
+  //     `headscale policy check --file` which is NON-mutating and returns rc=1 on failed
+  //     tests without applying them (verified).
+
+  "groups": {
+    "group:admins": ["admin1@"],
+  },
+
+  "tagOwners": {
+    "tag:client": ["group:admins"],
+    "tag:server": ["group:admins"],
+  },
+
+  "grants": [
+    {
+      "src": ["autogroup:member"],
+      "dst": ["tag:server"],
+      "ip": ["tcp:443"],
+    },
+    {
+      "src": ["tag:client"],
+      "dst": ["tag:server"],
+      "ip": ["tcp:443"],
+    },
+    {
+      "src": ["group:admins"],
+      "dst": ["tag:server"],
+      "ip": ["tcp:22"],
+    },
+  ],
+
+  "ssh": [
+    {
+      "action": "check",
+      "src": ["group:admins"],
+      "dst": ["tag:server"],
+      "users": ["autogroup:nonroot"],
+    },
+  ],
+
+  "tests": [
+    {
+      "src": "tag:client",
+      "accept": ["tag:server:443"],
+      "deny": ["tag:server:22"],
+    },
+    {
+      "src": "admin1@",
+      "accept": ["tag:server:443", "tag:server:22"],
+    },
+  ],
+}

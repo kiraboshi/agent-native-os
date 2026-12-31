@@ -1,0 +1,78 @@
+# Headscale v0.30.x production reference config (verified with v0.30.0-beta.1 `check all`).
+# STRICT CONFIG: unknown or removed keys STOP startup with exit code 78 (EX_CONFIG),
+# and systemd unit has RestartPreventExitStatus=78 (will NOT auto-restart on config error).
+# Run `hs_ctl.sh config-check <file>` (runs offline `headscale check all`) before restart.
+
+server_url: "https://hs.example.com"
+listen_addr: "127.0.0.1:8080"
+metrics_listen_addr: "127.0.0.1:9090"
+
+# Quoted octal string REQUIRED — unquoted 0770 parses as 504 and fails validation.
+unix_socket: "/var/run/headscale/headscale.sock"
+unix_socket_permission: "0770"
+
+trusted_proxies:
+  - "127.0.0.1/32"
+  - "::1/128"
+
+# Inverted rename of 0.29 disable_check_updates (verified hint from `check all`).
+check_updates: false
+
+noise:
+  private_key_path: "/var/lib/headscale/noise_private.key"
+
+prefixes:
+  v4: "100.64.0.0/10"
+  v6: "fd7a:115c:a1e0::/48"
+  allocation: "sequential"
+
+node:
+  expiry: "4320h"
+  # New nodes require admin approval unless registered with pre-approved auth key:
+  device_approval: false
+  ephemeral:
+    inactivity_timeout: "30m"  # must exceed 65s
+
+database:
+  type: "sqlite"
+  sqlite:
+    path: "/var/lib/headscale/db.sqlite"
+    write_ahead_log: true
+
+derp:
+  server:
+    enabled: false
+  urls:
+    - "https://controlplane.tailscale.com/derpmap/default"
+  paths: []
+  # 0 replaces 0.29 derp.auto_update_enabled + derp.update_frequency.
+  refresh_interval: "3h"
+
+# NO grpc_listen_addr / grpc_allow_insecure (gRPC removed in 0.30).
+# NO tls_cert_path (TLS terminated at reverse proxy; tls.cert_path is the 0.30 key if native TLS needed).
+# NO oidc.client_secret_path — use oidc.client_secret: "file:${CREDENTIALS_DIRECTORY}/..." with LoadCredential.
+
+auto_update:
+  enabled: false
+  # Disable fetching https://pkgs.tailscale.com/stable/?mode=json at start and every 6h.
+  check_client_versions: false
+
+policy:
+  mode: "file"
+  path: "/etc/headscale/policy.hujson"
+
+dns:
+  magic_dns: true
+  base_domain: "tailnet.internal"
+  override_local_dns: false
+  nameservers:
+    global:
+      - "1.1.1.1"
+      - "9.9.9.9"
+
+log:
+  level: "info"
+  format: "text"
+
+logtail:
+  enabled: false
