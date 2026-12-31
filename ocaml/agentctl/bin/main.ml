@@ -991,4 +991,6 @@ let () =
   let rest = drop_vals [] rest in
   let normalized = Cli_compat.normalize rest in
   let argv' = Array.of_list (List.hd (Array.to_list argv) :: normalized) in
-  exit (Cmd.eval' ~argv:argv' main_cmd)
+  let rc = Cmd.eval' ~argv:argv' main_cmd in
+  (* argparse exits 2 on CLI usage errors; cmdliner uses 124 for cli_error. *)
+  exit (if rc = 124 then 2 else rc)
