@@ -510,8 +510,8 @@ let session_list root =
          in
          Printf.printf "%s\tstatus=%s\tdisplay=:%d\tcdp=%d\tprocs={%s}\n" sid status display cdp alive);
   0
-let session_create root display cdp http network service_account fail_closed sandbox fs_grants device_grants environment force =
-  match Session_create_service.create ~root ~display ~cdp_port:cdp ~http_port:http ~network_mode:network ~fail_closed ~sandbox ~fs_grants ~device_grants ~service_account ~force ~environment () with
+let session_create root display cdp http network service_account fail_closed sandbox fs_grants device_grants environment sandbox_config force =
+  match Session_create_service.create ~root ~display ~cdp_port:cdp ~http_port:http ~network_mode:network ~fail_closed ~sandbox ~fs_grants ~device_grants ~service_account ~force ~environment ~sandbox_config () with
   | Ok j ->
       Printf.eprintf "[agentctl] created session session-%d (display :%d, cdp 127.0.0.1:%d, http 127.0.0.1:%d%s)\n" display display cdp http
         (match service_account with Some a when a <> "" -> ", service account " ^ a | _ -> "");
@@ -565,10 +565,11 @@ let fs_grant_arg = Arg.(value & opt_all string [] & info [ "fs-grant" ] ~docv:"M
 let device_grant_arg = Arg.(value & opt_all string [] & info [ "device-grant" ] ~docv:"/ABS")
 let env_arg = Arg.(value & opt_all string [] & info [ "env" ] ~docv:"KEY=VALUE")
 let force_arg = Arg.(value & flag & info [ "force" ] ~doc:"Replace an existing session")
+let sandbox_config_arg = Arg.(value & opt (some string) None & info [ "sandbox-config" ] ~docv:"FILE")
 let session_start_t = Term.(const session_start_opt $ root_arg_cell $ session_id_opt_arg)
 let session_cua_t = Term.(const session_cua $ root_arg_cell $ session_id_arg)
 let session_list_t = Term.(const session_list $ root_arg_cell)
-let session_create_t = Term.(const session_create $ root_arg_cell $ display_arg $ cdp_arg $ http_arg $ network_arg $ service_account_arg $ fail_closed_arg $ sandbox_arg $ fs_grant_arg $ device_grant_arg $ env_arg $ force_arg)
+let session_create_t = Term.(const session_create $ root_arg_cell $ display_arg $ cdp_arg $ http_arg $ network_arg $ service_account_arg $ fail_closed_arg $ sandbox_arg $ fs_grant_arg $ device_grant_arg $ env_arg $ sandbox_config_arg $ force_arg)
 let session_status_t = Term.(const session_status_opt $ root_arg_cell $ session_id_opt_arg)
 let session_stop_t = Term.(const session_stop_opt $ root_arg_cell $ session_id_opt_arg)
 let session_destroy_t = Term.(const session_destroy_opt $ root_arg_cell $ session_id_opt_arg)

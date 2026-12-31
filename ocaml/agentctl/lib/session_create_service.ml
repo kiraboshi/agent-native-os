@@ -46,7 +46,7 @@ let port_in_use port =
 let normalize_fs_grants fs =
   List.map (fun g -> match g with `Assoc f -> `Assoc (List.map (fun (k, v) -> if k = "path" then (k, `String (try Unix.realpath (Json_util.string_default "path" g "") with _ -> Json_util.string_default "path" g "")) else (k, v)) f) | _ -> g) fs
 
-let create ?(host_id = None) ~root ~display ~cdp_port ~http_port ~network_mode ~fail_closed ~sandbox ~fs_grants ~device_grants ~service_account ~force ~environment () =
+let create ?(host_id = None) ?(sandbox_config = None) ~root ~display ~cdp_port ~http_port ~network_mode ~fail_closed ~sandbox ~fs_grants ~device_grants ~service_account ~force ~environment () =
   let host_id = match host_id with Some _ -> host_id | None -> (match Sys.getenv_opt "AGENTCTL_HOST" with Some h when String.trim h <> "" -> Some (String.trim h) | _ -> None) in
   let host_policy = host_policy_of_root root in
   let resolved_network =
@@ -71,6 +71,8 @@ let create ?(host_id = None) ~root ~display ~cdp_port ~http_port ~network_mode ~
       match parse_fs_grants fs_grants, parse_env environment with
       | Error e, _ | _, Error e -> Error e
       | Ok fs, Ok env ->
+          let policy_result = Sandbox_policy_service.load ~host_policy ~resolved_network:network_mode ~fs_grants:(List.map (fun g -> (Json_util.string_default "mode" g "rw", Json_util.string_default "path" g "")) fs) ~sandbox_config in
+          (match policy_result with Error e -> Error e | Ok _ ->
           if sandbox && not (Session_isolation_service.bwrap_available ()) then Error "agentctl: --sandbox requires the toolchain bubblewrap binary"
           else
             let preflight_ok = match service_account with
@@ -85,21 +87,28 @@ let create ?(host_id = None) ~root ~display ~cdp_port ~http_port ~network_mode ~
             match Session_store.create ~runtime:rt ~display ~cdp_port ~http_port ~network_mode with
             | Error e -> Error e
             | Ok data ->
+                let policy = Sandbox_policy_service.load ~host_policy ~resolved_network:network_mode ~fs_grants:(List.map (fun g -> (Json_util.string_default "mode" g "rw", Json_util.string_default "path" g "")) fs) ~sandbox_config in
+                let policy = match policy with Ok p -> Some p | Error _ -> None in
+                let fs =
+                  match policy with Some p -> Sandbox_policy_service.fold_mounts ~fs_grants:fs p | None -> fs
+                in
                 let data = match data with
                   | `Assoc f ->
                       let fs = normalize_fs_grants fs in
                       let fields =
                         [ ("fail_closed", `Bool fail_closed); ("sandbox", `Bool sandbox); ("fs_grants", `List fs); ("device_grants", `List (List.map (fun p -> `String p) device_grants)) ]
+                        @ (match policy with Some p -> [ ("sandbox_policy", p) ] | None -> [])
                         @ (match service_account with Some a -> [ ("service_account", `String a) ] | None -> [])
                         @ (match host_id with Some h -> [ ("host_id", `String h) ] | None -> [])
                         @ (match toolchain_record () with Some tc -> [ ("toolchain", tc) ] | None -> [])
                         @ (match env with [] -> [] | xs -> [ ("environment", `Assoc (List.map (fun (k, v) -> (k, `String v)) xs)) ])
                       in
-                      `Assoc (fields @ f)
+                      let override = List.map fst fields in
+                      `Assoc (fields @ List.filter (fun (k, _) -> not (List.mem k override)) f)
                   | _ -> data
                 in
                 State_store.write_session rt sid data;
                 (match service_account with
                 | Some _ -> (match Session_ownership_service.setup ~runtime:rt ~sid with Ok _ -> () | Error _ -> ())
                 | None -> ());
-                Ok data)
+                Ok data))
