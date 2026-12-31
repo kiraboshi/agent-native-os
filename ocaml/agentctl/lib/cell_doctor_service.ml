@@ -1,6 +1,6 @@
 (** P2 real cell doctor checks. *)
 
-let checkout_root () = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT")
+let checkout_root () = Paths.checkout_root ()
 
 let find_binary name =
   let path = Option.value ~default:"/usr/bin:/bin" (Sys.getenv_opt "PATH") in

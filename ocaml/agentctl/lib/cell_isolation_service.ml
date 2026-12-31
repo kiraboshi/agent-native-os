@@ -1,6 +1,6 @@
 (** P2 cell isolation argv builder and effective isolation state. *)
 
-let checkout_root () = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT")
+let checkout_root () = Paths.checkout_root ()
 
 let policy_of_cell cell = match Json_util.member "network" cell with Some n -> Json_util.string_default "policy" n "loopback-only" | None -> "loopback-only"
 

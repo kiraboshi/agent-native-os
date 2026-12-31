@@ -80,7 +80,7 @@ let spawn ~env ~root ~cell_id ~services =
   let cdir = State_store.cell_dir root cell_id in
   let run = Filename.concat cdir "run" in
   State_store.rec_mkdir run;
-  let checkout = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT") in
+  let checkout = Paths.checkout_root () in
   let supervisor_bin = Filename.concat checkout "src/cell_supervisor.py" in
   let python = if Sys.file_exists "/usr/bin/python3" then "/usr/bin/python3" else Option.value ~default:"python3" (Sys.getenv_opt "AGENTCTL_PYTHON") in
   let cell = match State_store.read_cell root cell_id with Ok c -> c | Error _ -> `Assoc [] in

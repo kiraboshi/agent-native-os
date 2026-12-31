@@ -41,3 +41,23 @@ let runtime_of_root root =
   match env_path "AGENTCTL_RUNTIME" with
   | Some p -> expand_home p
   | None -> Filename.concat root "runtime"
+
+let is_checkout_root dir =
+  Sys.file_exists (Filename.concat dir "spec/templates/prosody.cell.cfg.lua")
+  && Sys.file_exists (Filename.concat dir "dsh/cell-profile/cordis.patch.yml")
+
+(** Checkout carrying spec/templates, dsh/, scripts/: AGENTCTL_CHECKOUT, else
+    an ancestor of the executable path that looks like the checkout, else cwd. *)
+let checkout_root () =
+  match env_path "AGENTCTL_CHECKOUT" with
+  | Some p -> p
+  | None ->
+      let rec walk dir n =
+        if n <= 0 then None
+        else if is_checkout_root dir then Some dir
+        else
+          let parent = Filename.dirname dir in
+          if parent = dir then None else walk parent (n - 1)
+      in
+      let start = Filename.dirname (try Unix.realpath Sys.executable_name with _ -> Sys.executable_name) in
+      (match walk start 10 with Some d -> d | None -> Sys.getcwd ())

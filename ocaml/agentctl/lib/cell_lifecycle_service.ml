@@ -7,10 +7,7 @@ let logfile ~root cell_id name = Filename.concat (run_dir ~root cell_id) (name ^
 let path_env () =
   match Sys.getenv_opt "PATH" with Some p when p <> "" -> p | _ -> "/usr/bin:/bin"
 
-let checkout_root () =
-  match Sys.getenv_opt "AGENTCTL_CHECKOUT" with
-  | Some p when p <> "" -> p
-  | _ -> Sys.getcwd ()
+let checkout_root () = Paths.checkout_root ()
 
 
 let port_of_cell cell name default =

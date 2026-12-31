@@ -53,7 +53,7 @@ let config_path ~root cell_id =
   Filename.concat (Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "comms") "prosody") "prosody.cfg.lua"
 
 let template_path () =
-  let checkout = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT") in
+  let checkout = Paths.checkout_root () in
   Filename.concat (Filename.concat checkout "spec") "templates/prosody.cell.cfg.lua"
 
 let render_config ~root ~cell_id ~cell =

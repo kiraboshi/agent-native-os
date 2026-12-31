@@ -98,6 +98,8 @@ let session ~root ~cell_id =
               Dsh_session_contract.session_response ~cell_id ~session_id:sid))
 
 let prompt ~root ~cell_id ~text ~mode ~session_id =
+  if text = "" then Json_util.error "prompt_missing" "cell dsh prompt needs --text <prompt>"
+  else
   match State_store.read_cell root cell_id with
   | Error e -> Json_util.error "no_such_cell" e
   | Ok cell -> (

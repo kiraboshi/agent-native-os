@@ -121,5 +121,5 @@ let audit ~root ~cell_id =
        with _ -> ()));
   let leaks = List.rev !leaks in
   let count = List.length leaks in
-  if count > 0 then ignore (Audit_store.append_cell root cell_id ~action:"comms.token_leak" ~detail:(Token_leak_audit.audit_detail ~leaks));
+  if count > 0 then ignore (Audit_store.append_comms root cell_id ~action:"comms.token_leak" ~detail:(Token_leak_audit.audit_detail ~leaks));
   Token_leak_audit.response ~cell_id ~leaks

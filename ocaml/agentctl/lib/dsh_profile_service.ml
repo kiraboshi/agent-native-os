@@ -1,6 +1,6 @@
 (** P2 real DSH profile materialization. *)
 
-let checkout_root () = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT")
+let checkout_root () = Paths.checkout_root ()
 
 let replace_all ~sub ~by s =
   let re = Str.regexp_string sub in

@@ -27,7 +27,7 @@ let run_command_env argv env =
   (rc, String.trim out, String.trim err)
 
 let script_path () =
-  let checkout = Option.value ~default:(Sys.getcwd ()) (Sys.getenv_opt "AGENTCTL_CHECKOUT") in
+  let checkout = Paths.checkout_root () in
   Filename.concat checkout "scripts/provision-cell.sh"
 
 let run ~root ~cell_id ~mode =
