@@ -3,13 +3,15 @@
 Status: implemented in OCaml (`ocaml/agentctl`); `bin/agentctl`, the
 `agentos-task@.service` unit and the DSH `dsh-cell-agentctl` plugin all prefer
 the OCaml binary (the plugin falls back to the Python worker only when no OCaml
-binary is built or an explicit worker is configured). The Python sources stay
-for now because `src/agentosd.py` imports `agentctl` (`configure_host`,
-`controller_audit`, `verify_audit`, `host_audit_path`) and shells out to
-`src/agentctl.py`; porting the broker is the remaining step before removing
-`src/agentctl.py`. Parity is checked by running `src/test_agentctl_cell.py`
-against the OCaml binary (all CLI tests pass except cases that need a built
-llmproxy binary).
+binary is built or an explicit worker is configured). `src/agentosd.py` now invokes the same
+controller binary (OCaml preferred, `bin/agentctl`) and appends host audit
+events through `agentctl audit append`. The Python `src/agentctl.py`,
+`src/agentctl_cell.py` and `src/agentctl_cell_api.py` remain as the fallback
+path (`bin/agentctl` and the DSH plugin fall back when the OCaml binary is not
+built) and as the differential test harness: running
+`src/test_agentctl_cell.py` against the OCaml binary passes all CLI tests
+except cases that need a built llmproxy binary. Parity is checked by that
+harness; the OCaml `dune runtest` suite is the primary suite.
 
 Original plan (below) proposed. Scope: `bin/agentctl`, `src/agentctl.py`, `src/agentctl_cell.py`,
 `src/agentctl_cell_api.py`, and their DSH/systemd consumers.
