@@ -20,8 +20,19 @@ let start ~root ~cell_id =
         else
           Host_executor.spawn_detached_env ~argv:(Cell_isolation_service.wrap ~cell_id ~cell cmd) ~env ~log_path:(Cell_lifecycle_service.logfile ~root cell_id "dsh") ~pidfile:(Cell_lifecycle_service.pidfile ~root cell_id "dsh")
       in
-      let ok = Host_executor.wait_port ~port ~secs:30.0 () in
-      if not ok then Json_util.error "dsh_boot_failed" (Printf.sprintf "dsh did not open %d" port)
+      let ok =
+        if Cell_isolation_service.active ~cell then
+          let deadline = Unix.gettimeofday () +. 30.0 in
+          let rec loop () =
+            if Cell_probe_service.port_open ~root ~cell_id ~port ~host:"127.0.0.1" ~timeout:0.5 then true
+            else if Unix.gettimeofday () >= deadline then false
+            else (Unix.sleepf 0.25; loop ())
+          in
+          loop ()
+        else Host_executor.wait_port ~port ~secs:30.0 ()
+      in
+      if not ok then
+        Dsh_start_contract.boot_failed ~pid:(if pid > 0 then Some pid else None) ~port ~timeout:30
       else (
         let updated = match cell with `Assoc f -> let d = match List.assoc_opt "dsh" f with Some (`Assoc x) -> x | _ -> [] in `Assoc (("dsh", `Assoc (("pid", `Int pid) :: List.remove_assoc "pid" d)) :: List.remove_assoc "dsh" f) | _ -> cell in
         State_store.write_cell root cell_id updated;

@@ -10,6 +10,10 @@ let fail code msg =
   Printf.eprintf "%s\n%!" (Yojson.Safe.to_string (Json_util.error code msg));
   exit 1
 
+let print_cell_result j =
+  if Json_util.bool_default "ok" j true then (print_json j; 0)
+  else (Printf.eprintf "%s\n%!" (Yojson.Safe.to_string j); 1)
+
 let cell_list root =
   print_json (Cell_state.list_from_root root);
   0
@@ -168,8 +172,8 @@ let cell_stop root cid =
 let cell_start_t = Term.(const cell_start $ root_arg_cell $ cell_id_arg)
 let cell_stop_t = Term.(const cell_stop $ root_arg_cell $ cell_id_arg)
 
-let dsh_start root cid = print_json (Dsh_lifecycle_service.start ~root ~cell_id:cid); 0
-let dsh_stop root cid = print_json (Dsh_lifecycle_service.stop ~root ~cell_id:cid); 0
+let dsh_start root cid = print_cell_result (Dsh_lifecycle_service.start ~root ~cell_id:cid)
+let dsh_stop root cid = print_cell_result (Dsh_lifecycle_service.stop ~root ~cell_id:cid)
 let cell_dsh_start_t = Term.(const dsh_start $ root_arg_cell $ cell_id_arg)
 let cell_dsh_stop_t = Term.(const dsh_stop $ root_arg_cell $ cell_id_arg)
 
@@ -320,7 +324,7 @@ let comms_snapshot root cid =
 let comms_snapshot_t = Term.(const comms_snapshot $ root_arg_cell $ cell_id_arg)
 
 let comms_register root cid name =
-  match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_json (Comms_register_service.register ~root ~cell_id:cid ~cell ~name); 0
+  match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_cell_result (Comms_register_service.register ~root ~cell_id:cid ~cell ~name)
 
 let comms_audit root cid = print_json (Comms_register_service.audit ~root ~cell_id:cid); 0
 let shared_vhost root mode = print_json (Shared_vhost_service.run ~root ~mode); 0
@@ -342,7 +346,7 @@ let comms_audit_t = Term.(const comms_audit $ root_arg_cell $ cell_id_arg)
 let comms_shared_vhost_t = Term.(const comms_shared_vhost $ root_arg_cell $ comms_shared_mode_arg $ comms_shared_cell_arg)
 
 let comms_msgboard_start root cid =
-  match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_json (Msgboard_service.start ~root ~cell_id:cid ~cell); 0
+  match State_store.read_cell root cid with Error e -> fail "no_such_cell" e | Ok cell -> print_cell_result (Msgboard_service.start ~root ~cell_id:cid ~cell)
 let comms_msgboard_stop root cid =
   print_json (`Assoc [ ("ok", `Bool true); ("cell", `String cid); ("stopped", `Bool (Msgboard_service.stop ~root ~cell_id:cid)) ]); 0
 let comms_msgboard_start_t = Term.(const comms_msgboard_start $ root_arg_cell $ cell_id_arg)
