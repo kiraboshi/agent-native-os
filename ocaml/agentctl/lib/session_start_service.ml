@@ -44,6 +44,14 @@ let run ~root ~sid =
          if Session_start_contract.already_running ~status:(Json_util.string_default "status" data "") ~alive then
            Json_util.with_ok true (`Assoc [ ("session", `String sid); ("status", `String "running"); ("already_running", `Bool true) ])
          else (
+         (match Json_util.member "service_account" data with Some (`String _) -> (match Session_ownership_service.setup ~runtime ~sid with Ok _ -> () | Error _ -> ()) | _ -> ());
+         let tmp = Session_paths.tmp_dir sid in
+         State_store.rec_mkdir tmp;
+         (try Unix.chmod tmp 0o700 with _ -> ());
+         (match Json_util.member "service_account" data with
+          | Some (`String name) when name <> "" ->
+              (match Session_credentials_service.lookup ~name with Ok (uid, gid) -> (try Unix.chown tmp uid gid with _ -> ()) | Error _ -> ())
+          | _ -> ());
          let data = match data with `Assoc f -> `Assoc (("status", `String "starting") :: List.remove_assoc "status" f) | _ -> data in
          State_store.write_session runtime sid data;
          let data, _cg = Session_cgroup_service.ensure ~root ~sid ~data in
