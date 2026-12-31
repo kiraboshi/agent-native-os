@@ -33,9 +33,11 @@ let stop ~root ~cell_id =
   | Error e -> Json_util.error "no_such_cell" e
   | Ok _cell ->
       let pidfile = Cell_lifecycle_service.pidfile ~root cell_id "dsh" in
-      let stopped = match State_store.read_file pidfile with Some s -> (try int_of_string (String.trim s) with _ -> 0) | None -> 0 in
-      if Supervisor_service.supervisor_alive ~root cell_id then ignore (Supervisor_service.stop ~root ~cell_id ~name:"dsh")
-      else if stopped > 0 then ignore (Host_executor.stop_pid ~pid:stopped ~secs:10.0 ());
+      let stopped = match State_store.read_file pidfile with Some s -> int_of_string_opt (String.trim s) | None -> None in
+      (match stopped with
+      | Some _ when Supervisor_service.supervisor_alive ~root cell_id -> ignore (Supervisor_service.stop ~root ~cell_id ~name:"dsh")
+      | Some pid -> ignore (Host_executor.stop_pid ~pid ~secs:10.0 ())
+      | None -> if Supervisor_service.supervisor_alive ~root cell_id then ignore (Supervisor_service.stop ~root ~cell_id ~name:"dsh"));
       (try Unix.unlink pidfile with _ -> ());
-      ignore (Audit_store.append_cell root cell_id ~action:"dsh.stop" ~detail:(`Assoc [ ("pid", `Int stopped) ]));
-      Json_util.with_ok true (`Assoc [ ("stopped", `Int stopped) ])
+      ignore (Audit_store.append_cell root cell_id ~action:"dsh.stop" ~detail:(`Assoc [ ("pid", match stopped with Some p -> `Int p | None -> `Null) ]));
+      Json_util.with_ok true (`Assoc [ ("stopped", match stopped with Some p -> `Int p | None -> `Null) ])

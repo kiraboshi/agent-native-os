@@ -174,6 +174,13 @@ let cell_start root cid =
   if Json_util.bool_default "ok" j false then 0 else 1
 
 let cell_stop root cid =
+  (match State_store.read_cell root cid with
+  | Error e -> fail "no_such_cell" e
+  | Ok _ ->
+      print_json (Dsh_lifecycle_service.stop ~root ~cell_id:cid);
+      (match State_store.read_cell root cid with
+      | Ok cell -> print_json (Comms_service.stop ~root ~cell_id:cid ~cell)
+      | Error _ -> ()));
   let j = Cell_lifecycle_service.stop ~root ~cell_id:cid in
   print_json j;
   if Json_util.bool_default "ok" j false then 0 else 1
