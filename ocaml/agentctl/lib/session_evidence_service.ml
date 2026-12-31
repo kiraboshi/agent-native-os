@@ -7,8 +7,8 @@ let copy_file src dst =
   let rec loop () = match input ic buf 0 65536 with 0 -> () | n -> output oc buf 0 n; loop () in
   loop (); close_in ic; close_out oc
 
-let latest_demo_report runtime sid =
-  let ev = Filename.concat runtime "evidence" in
+let latest_demo_report root sid =
+  let ev = Filename.concat root "evidence" in
   if not (Sys.file_exists ev && Sys.is_directory ev) then None
   else
     let prefix = Printf.sprintf "demo-%s-" sid in
@@ -28,7 +28,7 @@ let run ~root ~sid ~out_opt =
   | Error e -> Json_util.error "no_such_session" e
   | Ok (_, _data) ->
       let sdir = State_store.session_dir runtime sid in
-      let out = match out_opt with Some p -> p | None -> Filename.concat (Filename.concat runtime "evidence") (Printf.sprintf "collect-%s-%s" sid (Evidence_collect_contract.timestamp_of_time (Unix.localtime (Unix.time ())))) in
+      let out = match out_opt with Some p -> p | None -> Filename.concat (Filename.concat root "evidence") (Printf.sprintf "collect-%s-%s" sid (Evidence_collect_contract.timestamp_of_time (Unix.localtime (Unix.time ())))) in
       State_store.rec_mkdir out;
       let copied = ref [] in
       List.iter (fun name ->
@@ -40,7 +40,7 @@ let run ~root ~sid ~out_opt =
             | _ -> Filename.concat sdir name
           in
           if Sys.file_exists src then (copy_file src (Filename.concat out name); copied := !copied @ [ name ])) [ "audit.jsonl"; "state.json"; "capability-manifest.json"; "desktop-capability-manifest.json" ];
-      (match latest_demo_report runtime sid with Some src -> copy_file src (Filename.concat out "latest-report.json"); copied := !copied @ [ "latest-report.json" ] | None -> ());
+      (match latest_demo_report root sid with Some src -> copy_file src (Filename.concat out "latest-report.json"); copied := !copied @ [ "latest-report.json" ] | None -> ());
       let audit_result = Audit.verify_chain (State_store.session_audit_path runtime sid) in
       State_store.atomic_write ~mode:0o600 (Filename.concat out "audit-verify.json") audit_result;
       copied := !copied @ [ "audit-verify.json" ];
