@@ -70,7 +70,7 @@ let make ~cell_id ~root ~created_at ~euid ~egid (spec : Spec.spec) (plan : Alloc
             ("ttl", `String spec.lifecycle_ttl);
             ("lease", `String spec.lifecycle_lease);
             ("on_ttl_expiry", `String spec.lifecycle_on_ttl_expiry);
-            ("snapshot_retention", `Int 3);
+            ("snapshot_retention", `Int spec.lifecycle_snapshot_retention);
             ("expires_at", `Null);
             ("last_activity", `Null);
           ]);
@@ -114,7 +114,7 @@ let apply_spec ~cell_id ~euid ~egid (cell : Yojson.Safe.t) (spec : Spec.spec) (p
               ("ttl", `String spec.lifecycle_ttl);
               ("lease", `String spec.lifecycle_lease);
               ("on_ttl_expiry", `String spec.lifecycle_on_ttl_expiry);
-              ("snapshot_retention", `Int 3);
+              ("snapshot_retention", `Int spec.lifecycle_snapshot_retention);
               ("expires_at", `Null);
               ("last_activity", `Null);
             ])

@@ -1,10 +1,8 @@
 (** State-only cell creation and removal (no process/privilege setup). *)
 
-let now_iso () = "1970-01-01T00:00:00Z"
+let now_iso () = Json_util.now_iso ()
 
-let new_cell_id () =
-  let n = Random.bits () land 0xffffffff in
-  Printf.sprintf "c-%08x" n
+let new_cell_id () = "c-" ^ Random_util.hex_bytes 4
 
 let mkdirs root cid =
   let cdir = State_store.cell_dir root cid in

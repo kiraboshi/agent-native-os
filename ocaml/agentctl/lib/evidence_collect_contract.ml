@@ -8,7 +8,7 @@ let timestamp_of_time tm =
 
 let report_id_now ?(time = Unix.time ()) () =
   report_id ~timestamp:(timestamp_of_time (Unix.localtime time))
-    ~suffix:(Printf.sprintf "%04x" (Random.bits () land 0xffff))
+    ~suffix:(Random_util.hex_bytes 2)
 
 let evidence_dir ~cell_dir = Filename.concat cell_dir "evidence"
 let report_dir ~cell_dir ~report_id = Filename.concat (evidence_dir ~cell_dir) report_id

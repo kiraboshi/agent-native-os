@@ -28,14 +28,19 @@ let read_json path =
       | exception Yojson.Json_error e -> Error e)
 
 let atomic_write ?(mode = 0o600) path (j : Yojson.Safe.t) =
-  rec_mkdir (Filename.dirname path);
-  let tmp = path ^ ".tmp" in
+  let tmp = Printf.sprintf "%s.%d.tmp" path (Unix.getpid ()) in
   let text = Yojson.Safe.pretty_to_string j ^ "\n" in
-  let oc = open_out_gen [ Open_creat; Open_trunc; Open_wronly; Open_binary ] mode tmp in
-  output_string oc text;
-  close_out oc;
-  Unix.chmod tmp mode;
-  Unix.rename tmp path
+  let rec attempt n =
+    rec_mkdir (Filename.dirname path);
+    try
+      let oc = open_out_gen [ Open_creat; Open_trunc; Open_wronly; Open_binary ] mode tmp in
+      output_string oc text;
+      close_out oc;
+      Unix.chmod tmp mode;
+      Unix.rename tmp path
+    with Sys_error _ when n > 0 -> attempt (n - 1)
+  in
+  attempt 3
 
 let session_dir runtime sid = Filename.concat (Filename.concat runtime "sessions") sid
 let session_state_path runtime sid = Filename.concat (session_dir runtime sid) "state.json"

@@ -24,7 +24,7 @@ let append ~root ~cell_id ~cell_rec =
   | Error _ -> false
   | Ok _ ->
       let runtime = Paths.runtime_of_root root in
-      ignore (Mirror_store.append_mirror_record ~runtime ~cid:cell_id ~cell_rec);
+      ignore (Mirror_store.append_mirror_record ~root ~runtime ~cid:cell_id ~cell_rec);
       true
 
 let listen ~root ~socket ~timeout =

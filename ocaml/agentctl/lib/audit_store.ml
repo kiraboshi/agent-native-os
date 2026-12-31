@@ -51,7 +51,7 @@ let append_cell root cell_id ~action ~detail =
   in
   let appended = append (State_store.cell_audit_path root cell_id) rec_ in
   let runtime = Paths.runtime_of_root root in
-  (try ignore (Mirror_store.append_mirror_record ~runtime ~cid:cell_id ~cell_rec:appended)
+  (try ignore (Mirror_store.append_mirror_record ~root ~runtime ~cid:cell_id ~cell_rec:appended)
    with _ -> ());
   appended
 

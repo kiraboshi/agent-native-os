@@ -30,7 +30,7 @@ let snapshot ~root ~cell_id ~force =
       | Ok () ->
           let tm = Unix.localtime (Unix.gettimeofday ()) in
           let ts = Printf.sprintf "%04d%02d%02d-%02d%02d%02d" (tm.Unix.tm_year + 1900) (tm.Unix.tm_mon + 1) tm.Unix.tm_mday tm.Unix.tm_hour tm.Unix.tm_min tm.Unix.tm_sec in
-          let suffix = String.sub (Digest.to_hex (Digest.string (Printf.sprintf "%s:%f" cell_id (Unix.gettimeofday ())))) 0 4 in
+          let suffix = Random_util.hex_bytes 2 in
           let sid = Cell_snapshot.snapshot_id ~timestamp:ts ~suffix in
           let dst = Cell_snapshot_clone_contract.snapshot_dir ~cell_dir:cdir ~sid in
           State_store.rec_mkdir dst;
