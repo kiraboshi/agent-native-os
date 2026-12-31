@@ -50,8 +50,27 @@ let clone ~root ~source_id ~target_spec ~_force =
           let updated = Cell_record.apply_spec ~cell_id:new_id ~euid:1000 ~egid:1000 cell spec plan in
           let updated = match updated with
             | `Assoc f ->
-                let fields = [ ("id", `String new_id); ("root", `String ndir); ("status", `String "created"); ("cloned_from", `String source_id) ] in
-                `Assoc (fields @ List.filter (fun (k, _) -> not (List.mem k [ "id"; "root"; "status"; "cloned_from" ])) f)
+                let fields =
+                  [
+                    ("id", `String new_id); ("root", `String ndir); ("status", `String "created");
+                    ("cloned_from", `String source_id); ("index", `Int plan.Alloc.index);
+                    ("display_base", `Int plan.Alloc.display_base); ("port_base", `Int plan.Alloc.port_base);
+                    ("ports", Cell_record.port_json plan);
+                  ]
+                in
+                let f = List.filter (fun (k, _) -> not (List.mem k [ "id"; "root"; "status"; "cloned_from"; "index"; "display_base"; "port_base"; "ports" ])) f in
+                let j = `Assoc (fields @ f) in
+                let domain = new_id ^ ".cells.local" in
+                let j = match j with
+                  | `Assoc g ->
+                      let xmpp = match List.assoc_opt "xmpp" g with Some (`Assoc x) -> x | _ -> [] in
+                      let xmpp = ("domain", `String domain) :: ("c2s_port", `Int plan.Alloc.xmpp_c2s) :: ("muc_domain", `String ("conference." ^ domain)) :: List.remove_assoc "domain" (List.remove_assoc "c2s_port" (List.remove_assoc "muc_domain" xmpp)) in
+                      let mb = match List.assoc_opt "msgboard" g with Some (`Assoc m) -> m | _ -> [] in
+                      let mb = ("port", `Int plan.Alloc.msgboard) :: List.remove_assoc "port" mb in
+                      `Assoc (("xmpp", `Assoc xmpp) :: ("msgboard", `Assoc mb) :: List.remove_assoc "xmpp" (List.remove_assoc "msgboard" g))
+                  | _ -> j
+                in
+                j
             | _ -> updated
           in
           State_store.write_cell root new_id updated;
