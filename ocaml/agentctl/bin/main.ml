@@ -10,11 +10,6 @@ let fail code msg =
   print_endline (Yojson.Safe.to_string (Json_util.error code msg));
   exit 1
 
-let load_cell root cid =
-  match State_store.read_cell root cid with
-  | Ok j -> j
-  | Error e -> fail "no_such_cell" e
-
 let cell_list root =
   print_json (Cell_state.list_from_root root);
   0
@@ -44,25 +39,9 @@ let cell_mirror root args socket timeout =
   if sub = "listen" then (print_json (Cell_mirror_service.listen ~root ~socket ~timeout); 0)
   else
   let cid = match cid with Some c -> c | None -> fail "no_such_cell" "cell id required" in
-  let cell = load_cell root cid in
-  let cdir = State_store.cell_dir root cid in
-  let spool = Filename.concat (Filename.concat cdir "mirror") "spool" in
-  let records =
-    if Sys.file_exists spool && Sys.is_directory spool then
-      Sys.readdir spool |> Array.to_list |> List.filter (fun n -> Filename.check_suffix n ".json") |> List.sort String.compare
-    else []
-  in
-  let lag =
-    let seqs = List.filter_map (fun n -> match int_of_string_opt (Filename.chop_suffix n ".json") with Some i -> Some i | None -> None) records in
-    match List.sort compare seqs with [] -> 0 | xs -> if List.hd xs > 1 then List.nth xs (List.length xs - 1) - List.length xs + 1 else 0
-  in
-  let parent = Cell_audit.mirror_verify (Filename.concat (Filename.concat (Filename.concat (Filename.dirname root) "runtime") "cells") ("mirror-" ^ cid ^ ".jsonl")) in
-  let integrity = match Json_util.member "mirror" cell with Some m -> Json_util.string_default "integrity" m "" | None -> "" in
-  let quarantined = Json_util.string_default "status" cell "" = "QUARANTINED" in
-  print_json (Cell_audit.mirror_view ~cell_id:cid ~integrity ~spool_records:(List.length records) ~lag ~quarantined ~spool_dir:spool ~parent_mirror:parent);
-  0
-
-
+  (match Cell_mirror_service.status ~root ~cell_id:cid with
+  | Ok j -> print_json j; 0
+  | Error e -> fail "no_such_cell" e)
 
 let cell_quota_show root args =
   let non_cid = List.filter (fun a -> not (String.starts_with ~prefix:"c-" a)) args in
