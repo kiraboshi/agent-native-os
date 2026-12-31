@@ -37,6 +37,7 @@ let start ~root ~sid =
         let env = base_env runtime sid data in
         let logdir = Filename.concat (State_store.session_dir runtime sid) "logs" in
         let pid = Host_executor.spawn_detached_env ~argv:[ launcher; "--launch-immediately" ] ~env ~log_path:(Filename.concat logdir "atspi.log") ~pidfile:(Filename.concat logdir "atspi.pid") in
+        (match State_store.read_session runtime sid with Ok (_, d) -> ignore (Session_cgroup_service.add_pid ~data:d pid) | Error _ -> ());
         let dbus_send = Option.value ~default:"dbus-send" (find_binary "dbus-send") in
         let rec wait n = if bus_ready ~dbus_send then true else if n <= 0 then false else (Unix.sleepf 0.2; wait (n - 1)) in
         if wait 75 then (

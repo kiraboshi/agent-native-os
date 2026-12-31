@@ -14,9 +14,10 @@ let base_env runtime sid data =
   let display = Printf.sprintf ":%d" (Json_util.int_default "display" data 98) in
   [ ("HOME", home); ("XDG_CONFIG_HOME", Filename.concat home ".config"); ("XDG_CACHE_HOME", Filename.concat home ".cache"); ("XDG_DATA_HOME", Filename.concat home ".local/share"); ("XDG_STATE_HOME", Filename.concat home ".local/state"); ("XDG_RUNTIME_DIR", Filename.concat home ".runtime"); ("DISPLAY", display) ]
 
-let spawn ~runtime ~sid ~name ~argv ~env ~wait_port =
+let spawn ~data ~runtime ~sid ~name ~argv ~env ~wait_port =
   let log = Filename.concat (logs_dir runtime sid) (name ^ ".log") in
   let pid = Host_executor.spawn_detached_env ~argv ~env ~log_path:log ~pidfile:(pidfile runtime sid name) in
+  ignore (Session_cgroup_service.add_pid ~data pid);
   let ok = match wait_port with None -> true | Some p -> Host_executor.wait_port ~port:p ~secs:20.0 () in
   if not ok then failwith (Printf.sprintf "%s did not become ready" name)
   else pid
@@ -45,6 +46,11 @@ let run ~root ~sid =
          else (
          let data = match data with `Assoc f -> `Assoc (("status", `String "starting") :: List.remove_assoc "status" f) | _ -> data in
          State_store.write_session runtime sid data;
+         let data, _cg = Session_cgroup_service.ensure ~root ~sid ~data in
+         State_store.write_session runtime sid data;
+         (match Json_util.member "pids" data with
+          | Some (`Assoc xs) -> List.iter (fun (_, v) -> match v with `Int p -> ignore (Session_cgroup_service.add_pid ~data p) | _ -> ()) xs
+          | _ -> ());
          let display = Json_util.int_default "display" data 98 in
          let http = Json_util.int_default "http_port" data 18765 in
          let cdp = Json_util.int_default "cdp_port" data 9225 in
@@ -77,7 +83,7 @@ let run ~root ~sid =
          let data =
            if pid_alive_name data "dbus" then data
            else (
-             let pid = spawn ~runtime ~sid ~name:"dbus" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ]) ~env ~wait_port:None in
+             let pid = spawn ~data ~runtime ~sid ~name:"dbus" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ]) ~env ~wait_port:None in
              let data = update_pid runtime sid data "dbus" pid in
              ignore (Audit_store.append_session_detail root sid ~event:"dbus_started" (`Assoc [ ("pid", `Int pid); ("socket", `String dbus_sock) ]));
              data)
@@ -92,7 +98,7 @@ let run ~root ~sid =
          let data =
            if pid_alive_name data "xvfb" && Sys.file_exists (Printf.sprintf "/tmp/.X11-unix/X%d" display) then data
            else (
-             let pid = spawn ~runtime ~sid ~name:"xvfb" ~argv:(Session_isolation_service.wrap ~data ~cmd:xvfb_cmd) ~env ~wait_port:None in
+             let pid = spawn ~data ~runtime ~sid ~name:"xvfb" ~argv:(Session_isolation_service.wrap ~data ~cmd:xvfb_cmd) ~env ~wait_port:None in
              let data = update_pid runtime sid data "xvfb" pid in
              ignore (Audit_store.append_session_detail root sid ~event:"xvfb_started" (`Assoc [ ("pid", `Int pid); ("display", `String (Printf.sprintf ":%d" display)); ("screen", `String "1280x800x24"); ("xauthority", `String xauth) ]));
              data)
@@ -103,7 +109,7 @@ let run ~root ~sid =
          let data =
            if pid_alive_name data "http" then data
            else (
-             let pid = spawn ~runtime ~sid ~name:"http" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ]) ~env ~wait_port:(Some http) in
+             let pid = spawn ~data ~runtime ~sid ~name:"http" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ]) ~env ~wait_port:(Some http) in
              let data = update_pid runtime sid data "http" pid in
              ignore (Audit_store.append_session_detail root sid ~event:"http_started" (`Assoc [ ("pid", `Int pid); ("port", `Int http); ("root", `String www) ]));
              data)
@@ -112,7 +118,7 @@ let run ~root ~sid =
          let data =
            if pid_alive_name data "wm" then data
            else (
-             let pid = spawn ~runtime ~sid ~name:"wm" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ]) ~env ~wait_port:None in
+             let pid = spawn ~data ~runtime ~sid ~name:"wm" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ]) ~env ~wait_port:None in
              let data = update_pid runtime sid data "wm" pid in
              ignore (Audit_store.append_session_detail root sid ~event:"wm_started" (`Assoc [ ("pid", `Int pid); ("wm", `String wm); ("display", `String (Printf.sprintf ":%d" display)) ]));
              data)
@@ -130,7 +136,7 @@ let run ~root ~sid =
          let data =
            if pid_alive_name data "chrome" then data
            else (
-             let pid = spawn ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp) in
+             let pid = spawn ~data ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp) in
              let data = update_pid runtime sid data "chrome" pid in
              ignore (Audit_store.append_session_detail root sid ~event:"chrome_started" (`Assoc [ ("pid", `Int pid); ("user_data_dir", `String profile); ("cdp_port", `Int cdp); ("version", `Null) ]));
              data)

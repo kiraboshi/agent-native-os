@@ -80,7 +80,9 @@ let run ~root ~sid =
         else
           try
             let dp_pid = Host_executor.spawn_detached_env ~argv:(bounded_argv ~cua ~socket ~pidfile:(Filename.concat logdir "cua.pid") ~manifest:dp) ~env ~log_path:(Filename.concat logdir "cua.log") ~pidfile:(Filename.concat logdir "cua.pid") in
+            ignore (Session_cgroup_service.add_pid ~data dp_pid);
             let bp_pid = Host_executor.spawn_detached_env ~argv:(bounded_argv ~cua ~socket:browser_socket ~pidfile:(Filename.concat logdir "cua-browser.pid") ~manifest:bp) ~env ~log_path:(Filename.concat logdir "cua-browser.log") ~pidfile:(Filename.concat logdir "cua-browser.pid") in
+            ignore (Session_cgroup_service.add_pid ~data bp_pid);
             let wait_socket path =
               let rec loop n = if Sys.file_exists path then true else if n <= 0 then false else (Unix.sleepf 0.1; loop (n - 1)) in loop 100
             in
@@ -103,6 +105,7 @@ let run ~root ~sid =
       else (
         ignore (Audit_store.append_session_detail root sid ~event:"cua_bounded_failed"(`Assoc [ ("reason", `String "bounded runtime unavailable") ]));
         let pid = Host_executor.spawn_detached_env ~argv:(standard_argv ~cua ~socket ~pidfile) ~env ~log_path:(Filename.concat logdir "cua.log") ~pidfile in
+        ignore (Session_cgroup_service.add_pid ~data pid);
         let rec wait_socket n = if Sys.file_exists socket then true else if n <= 0 then false else (Unix.sleepf 0.1; wait_socket (n - 1)) in
         if not (wait_socket 150) then failwith "CUA daemon socket did not appear";
         if not (status_ok ~cua ~socket) then failwith "Cua Driver status failed";

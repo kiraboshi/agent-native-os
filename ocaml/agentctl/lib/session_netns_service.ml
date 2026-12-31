@@ -20,6 +20,7 @@ let start ~runtime ~sid data =
         let log = Filename.concat (Filename.concat (State_store.session_dir runtime sid) "logs") "netns.log" in
         let pidfile = Filename.concat (Filename.concat (State_store.session_dir runtime sid) "logs") "netns.pid" in
         let pid = Host_executor.spawn_detached_env ~argv:[ unshare; "--net"; "--"; sleep; "infinity" ] ~env:[ ("PATH", "/usr/bin:/bin"); ("LANG", "C.UTF-8") ] ~log_path:log ~pidfile in
+        ignore (Session_cgroup_service.add_pid ~data pid);
         let rec wait n =
           if Sys.file_exists (ns_path pid) then true else if n <= 0 then false else (Unix.sleepf 0.1; wait (n - 1))
         in
