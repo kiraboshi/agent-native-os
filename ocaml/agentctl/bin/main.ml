@@ -226,15 +226,12 @@ let cell_fleet_t = Term.(const cell_fleet $ root_arg_cell $ cell_fleet_sub_arg $
 
 let cell_provision root cid mode =
   let j = Cell_provision_service.run ~root ~cell_id:cid ~mode in
-  print_json j;
-  if Json_util.int_default "rc" j 0 = 0 then 0 else 1
+  print_cell_result j
 
 let provision_mode_arg = Arg.(value & opt string "check" & info [ "mode" ] ~docv:"MODE")
 let cell_provision_t = Term.(const cell_provision $ root_arg_cell $ cell_id_arg $ provision_mode_arg)
 
-let cell_evidence root cid =
-  print_json (Evidence_collect_service.run ~root ~cell_id:cid);
-  0
+let cell_evidence root cid = print_cell_result (Evidence_collect_service.run ~root ~cell_id:cid)
 
 let cell_evidence_t = Term.(const cell_evidence $ root_arg_cell $ cell_id_arg)
 
