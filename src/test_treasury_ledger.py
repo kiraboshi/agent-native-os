@@ -33,8 +33,7 @@ class LedgerTestCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.ledger.close()
-        import shutil
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        __import__("shutil").rmtree(self.tmpdir, ignore_errors=True)
 
     # ---------------- helpers ----------------
 
@@ -605,25 +604,19 @@ class LedgerTestCase(unittest.TestCase):
             Ledger(self.db_path, keystore=KeyStore(os.urandom(32)), clock=lambda: self.clock_val)
 
     def test_max_depth_enforced_and_cycle_free_ids(self) -> None:
-        small = Ledger(os.path.join(self.tmpdir, "shallow.db"), keystore=self.ks,
-                       network_hrp="bcrt", max_depth=3, clock=lambda: self.clock_val)
-        try:
-            self.fund_root(100_000, "81")
-            l = self.ledger
-            a1 = l.allocate(caller_account_id=ROOT_ACCOUNT_ID, child_ref="d1", amount_sats=50_000,
-                            idempotency_key="depth-alloc-01")["to_account_id"]
-            a2 = l.allocate(caller_account_id=a1, child_ref="d2", amount_sats=40_000,
-                            idempotency_key="depth-alloc-02")["to_account_id"]
-            a3 = l.allocate(caller_account_id=a2, child_ref="d3", amount_sats=30_000,
-                            idempotency_key="depth-alloc-03")["to_account_id"]
-            self.assertEqual(len(l.ancestors(a3)), 4)  # root + 3 levels
-            # Now set a tight depth limiter on this ledger instance for next level:
-            l.max_depth = 4
-            self.assertTreasuryErr("max_tree_depth_exceeded", l.allocate,
-                                   caller_account_id=a3, child_ref="d4", amount_sats=10_000,
-                                   idempotency_key="depth-alloc-04")
-        finally:
-            small.close()
+        self.fund_root(100_000, "81")
+        l = self.ledger
+        a1 = l.allocate(caller_account_id=ROOT_ACCOUNT_ID, child_ref="d1", amount_sats=50_000,
+                        idempotency_key="depth-alloc-01")["to_account_id"]
+        a2 = l.allocate(caller_account_id=a1, child_ref="d2", amount_sats=40_000,
+                        idempotency_key="depth-alloc-02")["to_account_id"]
+        a3 = l.allocate(caller_account_id=a2, child_ref="d3", amount_sats=30_000,
+                        idempotency_key="depth-alloc-03")["to_account_id"]
+        self.assertEqual(len(l.ancestors(a3)), 4)  # root + 3 levels
+        l.max_depth = 4
+        self.assertTreasuryErr("max_tree_depth_exceeded", l.allocate,
+                               caller_account_id=a3, child_ref="d4", amount_sats=10_000,
+                               idempotency_key="depth-alloc-04")
 
     def test_randomized_tree_workload_preserves_conservation_every_step(self) -> None:
         import random
@@ -709,6 +702,41 @@ class LedgerTestCase(unittest.TestCase):
                 ).fetchone()["n"]
                 self.assertEqual(bad_post, 0)
         self.assertTrue(self.ledger.verify_chain()["ok"])
+
+
+
+    def test_cli_client_flags_accepted_in_any_position(self) -> None:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from treasury.cli import build_parser
+        p = build_parser()
+        cases = [
+            (["--socket", "/tmp/a.sock", "--token-file", "/tmp/t1", "root-address"], "/tmp/t1", "/tmp/a.sock"),
+            (["--socket", "/tmp/a.sock", "admin", "--token-file", "/tmp/t2", "overview"], "/tmp/t2", "/tmp/a.sock"),
+            (["admin", "--socket", "/tmp/a.sock", "approve", "--token-file", "/tmp/t3", "auth_x", "--yes"], "/tmp/t3", "/tmp/a.sock"),
+            (["admin", "approve", "auth_x", "--yes", "--token-file", "/tmp/t4", "--socket", "/tmp/b.sock"], "/tmp/t4", "/tmp/b.sock"),
+        ]
+        for argv, exp_tok, exp_sock in cases:
+            a = p.parse_args(argv)
+            self.assertEqual(getattr(a, "token_file", None), exp_tok, argv)
+            self.assertEqual(getattr(a, "socket", None), exp_sock, argv)
+
+    def test_systemd_unit_and_provision_script_dry_run(self) -> None:
+        import subprocess
+        root = Path(__file__).resolve().parent.parent
+        unit = root / "systemd/treasuryd.service"
+        self.assertTrue(unit.is_file())
+        if __import__("shutil").which("systemd-analyze"):
+            r = subprocess.run(["systemd-analyze", "verify", str(unit)],
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        script = root / "scripts/provision-treasury.sh"
+        r2 = subprocess.run(["/bin/sh", "-n", str(script)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        # Dry-run (default) must succeed as non-root and write nothing
+        r3 = subprocess.run([str(script), "--check"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+        self.assertIn("Dry run complete", r3.stdout)
 
 
 if __name__ == "__main__":

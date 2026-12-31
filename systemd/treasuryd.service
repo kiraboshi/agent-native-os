@@ -1,0 +1,68 @@
+[Unit]
+Description=agent-native-os full-reserve recursive treasury bank (treasuryd)
+After=network.target
+# Optional: uncomment when bitcoind runs on the same machine as a systemd unit.
+# After=bitcoind.service
+
+[Service]
+Type=simple
+User=agentos-treasury
+Group=agentos-treasury
+
+# /run/agent-native-os/treasury (0750) and /var/lib/agent-native-os/treasury (0700),
+# both owned by agentos-treasury:agentos-treasury.
+RuntimeDirectory=agent-native-os/treasury
+RuntimeDirectoryMode=0750
+StateDirectory=agent-native-os/treasury
+StateDirectoryMode=0700
+
+# Decrypted by systemd into $CREDENTIALS_DIRECTORY/treasury_master_key (0400 root).
+# Provision once with scripts/provision-treasury.sh or systemd-creds (see docs/treasury-bank.md).
+LoadCredentialEncrypted=treasury_master_key:/etc/credstore.encrypted/treasury_master_key
+
+# Keep SQLite DB/WAL/SHM files at 0600; start_server explicitly chmods socket to 0660.
+UMask=0077
+
+# Default network=regtest for safe first bring-up; change --network and
+# --rpc-cookie-file for signet/testnet/main after testing with real hardware keys.
+# Place the RPC cookie at /etc/agent-native-os/treasury/rpc.cookie (0640 root:agentos-treasury)
+# because ProtectHome=yes hides user home directories from this unit.
+ExecStart=/usr/bin/python3 /opt/agent-native-os/src/treasuryd.py serve \
+    --db /var/lib/agent-native-os/treasury/treasury.db \
+    --socket /run/agent-native-os/treasury/treasury.sock \
+    --socket-mode 0660 \
+    --network regtest \
+    --rpc-cookie-file /etc/agent-native-os/treasury/rpc.cookie \
+    --watch-wallet treasury-watch
+
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+
+# Hardening: treasuryd needs only its own state dir, runtime socket, and loopback
+# HTTP RPC to bitcoind. It never touches USB/PCSC directly (hardware wallets sign
+# PSBTs offline on the human's machine, or on a separate signer bridge host).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

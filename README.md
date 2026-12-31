@@ -107,6 +107,13 @@ agentos --agent-id <your-id> session destroy --session session-203   # free the 
   `sandbox-isolation` prompt section), `dsh-xmpp-wake`, and
   `dsh-cell-agentctl` (a `cell` tool + `agentctl-cell` skill that drives the
   `agentctl cell` CLI).
+- **Recursive Treasury bank (`treasuryd` + `@local/dsh-treasury`)**: a
+  hardware-wallet-anchored full-reserve budget ledger (`src/treasury/`) where
+  each agent principal owns a dedicated secp256k1 keypair and BIP-86 Taproot
+  deposit address, parent agents allocate budgets to direct child accounts
+  recursively, and external cash-outs require admin approval above a default
+  zero auto limit. Includes a DSH tool bundle under `dsh/plugins/dsh-treasury/`,
+  hardened `systemd/treasuryd.service`, and `docs/treasury-bank.md`.
 
 ## Layout
 
@@ -116,6 +123,8 @@ bin/agentos                           broker client CLI (python3 src/agentos.py)
 bin/agentosd                          broker daemon (python3 src/agentosd.py)
 ocaml/agentctl/                       controller (OCaml): lifecycle, CUA, audit, demo, cells, api-worker
 src/agentctl.py                       Python fallback controller (same CLI; used when the OCaml binary is not built)
+bin/treasuryd, bin/treasuryctl        treasury bank daemon and operator CLI wrappers
+src/treasury/                         full-reserve ledger, chain adapter, PSBT signers, HTTP server
 src/agentos.py                        broker client: JSON over the Unix socket
 src/agentosd.py                       root broker: agents, grants, quotas, units
 systemd/agentosd.service              broker service unit
@@ -133,6 +142,7 @@ www/index.html                        local test page used by the demo
 spec/SPEC.md                          full design contract
 spec/bounded-manifest.md              bounded capability manifest notes
 docs/knowledge-system.md              knowledge system architecture (library + session memory)
+docs/treasury-bank.md                 hardware-wallet reserve & recursive agent budgets (design, threat model, runbook)
 evidence/*.txt                        small probe notes (kept in git)
 runtime/                              per-session state (gitignored)
 hosts/                                nested host roots (gitignored)

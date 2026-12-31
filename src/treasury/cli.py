@@ -429,6 +429,7 @@ def add_client_common(p: argparse.ArgumentParser) -> None:
 
 def build_parser(prog: str = "treasuryctl", default_command: str | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description="Treasury bank operator CLI")
+    add_client_common(parser)  # allow --socket / --token-file before top-level subcommand too
     sub = parser.add_subparsers(dest="top_cmd")
 
     p_serve = sub.add_parser("serve", help="Run treasuryd server")
