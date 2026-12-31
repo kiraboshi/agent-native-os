@@ -1,7 +1,7 @@
 (** P2 real cell evidence collection. *)
 
 let run ~root ~cell_id =
-  let ts = Evidence_collect_contract.timestamp_of_time (Unix.localtime (Unix.time ())) in
+  let ts = Json_util.now_iso () in
   let report_id = Evidence_collect_contract.report_id_now () in
   match Evidence_collect_contract.collect_for_cell ~root ~cell_id ~report_id ~ts with
   | Error e -> Json_util.error "no_such_cell" e
