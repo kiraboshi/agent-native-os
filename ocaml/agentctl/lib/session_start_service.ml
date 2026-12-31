@@ -9,10 +9,7 @@ let logs_dir runtime sid = Filename.concat (session_dir runtime sid) "logs"
 let home_dir runtime sid = Filename.concat (session_dir runtime sid) "home"
 let pidfile runtime sid name = Filename.concat (logs_dir runtime sid) (name ^ ".pid")
 
-let base_env runtime sid data =
-  let home = home_dir runtime sid in
-  let display = Printf.sprintf ":%d" (Json_util.int_default "display" data 98) in
-  [ ("HOME", home); ("XDG_CONFIG_HOME", Filename.concat home ".config"); ("XDG_CACHE_HOME", Filename.concat home ".cache"); ("XDG_DATA_HOME", Filename.concat home ".local/share"); ("XDG_STATE_HOME", Filename.concat home ".local/state"); ("XDG_RUNTIME_DIR", Filename.concat home ".runtime"); ("DISPLAY", display) ]
+let base_env runtime sid data = Session_env_service.base_env ~runtime ~sid ~data
 
 let spawn ~data ~runtime ~sid ~name ~argv ~env ~wait_port =
   let log = Filename.concat (logs_dir runtime sid) (name ^ ".log") in
@@ -65,7 +62,8 @@ let run ~root ~sid =
          let env = base_env runtime sid data in
          let sdir = session_dir runtime sid in
          State_store.rec_mkdir (logs_dir runtime sid);
-         let xauth = Filename.concat sdir "Xauthority" in
+         let xauth = Session_paths.xauthority sdir in
+         State_store.rec_mkdir (Filename.dirname xauth);
          let cookie = String.sub (Digest.to_hex (Digest.string (string_of_float (Unix.gettimeofday ())))) 0 16 in
          let oc = open_out xauth in output_string oc cookie; close_out oc; Unix.chmod xauth 0o600;
          let xauth_bin = Option.value ~default:"xauth" (find_binary "xauth") in
