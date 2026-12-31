@@ -535,10 +535,26 @@ let session_create root display cdp http network service_account fail_closed san
       0
   | Error e -> fail "session_error" e
 let session_cua root sid = print_json (Session_cua_service.run ~root ~sid); 0
-let session_start root sid = print_json (Session_start_service.run ~root ~sid); 0
+let session_start root sid =
+  let j = Session_start_service.run ~root ~sid in
+  if Json_util.bool_default "ok" j false then (Printf.eprintf "[agentctl] session %s running\n" sid; flush stderr; 0)
+  else (print_json j; 1)
 let session_status root sid = match Session_status.status_view ~runtime:(session_runtime root) ~sid with Ok j -> print_json j; 0 | Error e -> fail "no_such_session" e
-let session_stop root sid = print_json (Session_stop_service.run ~root ~sid); 0
-let session_destroy root sid = print_json (Session_destroy_service.run ~root ~sid); 0
+let session_stop root sid =
+  let j = Session_stop_service.run ~root ~sid in
+  let foreign = match Json_util.member "foreign" j with Some (`List l) -> List.filter_map (function `String s -> Some s | _ -> None) l | _ -> [] in
+  if foreign <> [] then (
+    Printf.eprintf "[agentctl] session %s: could not signal %s (owned by another UID; use the service-account controller/root)\n" sid (String.concat ", " foreign);
+    flush stderr;
+    1)
+  else if Json_util.bool_default "ok" j false then (Printf.eprintf "[agentctl] session %s stopped\n" sid; flush stderr; 0)
+  else (print_json j; 1)
+let session_destroy root sid =
+  let existed = Sys.file_exists (State_store.session_state_path (session_runtime root) sid) in
+  let j = Session_destroy_service.run ~root ~sid in
+  if existed then (Printf.eprintf "[agentctl] session %s stopped\n" sid; flush stderr);
+  if Json_util.bool_default "ok" j false then (Printf.eprintf "[agentctl] session %s destroyed\n" sid; flush stderr; 0)
+  else (print_json j; 1)
 
 let session_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"SESSION_ID")
 let session_id_opt_arg = Arg.(value & pos 0 (some string) None & info [] ~docv:"SESSION_ID")
