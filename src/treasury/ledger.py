@@ -290,7 +290,11 @@ class Ledger:
             finally:
                 conn.close()
         self._last_ts_ms = int(prev_max or 0)
-        self._init_db()
+        try:
+            self._init_db()
+        except BaseException:
+            self.close()
+            raise
 
     def db(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -737,16 +741,23 @@ class Ledger:
         with self.lock:
             c = self.db()
             ids = self._subtree_ids_tx(c, root_aid)
+            if not ids:
+                return []
             qmarks = ",".join("?" for _ in ids)
             rows = c.execute(f"SELECT * FROM accounts WHERE id IN ({qmarks})", tuple(ids)).fetchall()
             now = self._wall_ms()
             items = [self._public_account_tx(c, r, now) for r in rows]
-            items.sort(key=lambda x: (len(x["id"] or ""), x["account_id"]))
+            by_id = {x["account_id"]: x for x in items}
             depth_map: dict[str, int] = {}
             for item in items:
+                aid = item["account_id"]
+                d = 0
                 pp = item["parent_account_id"]
-                depth_map[item["account_id"]] = 0 if pp is None or pp not in depth_map else depth_map[pp] + 1
-            items.sort(key=lambda x: depth_map[x["account_id"]])
+                while pp and pp in by_id and d <= len(items):
+                    d += 1
+                    pp = by_id[pp]["parent_account_id"]
+                depth_map[aid] = d
+            items.sort(key=lambda x: (depth_map[x["account_id"]], x["account_id"]))
             return items
 
     def _reserved_sats_tx(self, c: sqlite3.Connection, aid: str,
@@ -926,11 +937,17 @@ class Ledger:
         caller_kind: str = "parent", now_ms: int | None = None,
     ) -> dict:
         now = self._now_ms()
+        now_wall = self._wall_ms()
         prow = self._get_row_tx(c, parent_id, include_enc=False)
         if prow is None or prow["kind"] != "account":
             raise TreasuryError("parent_not_found", f"parent account {parent_id} not found", status=404)
-        if prow["status"] != "active" or self._is_frozen_or_inherited_tx(c, parent_id) is not None:
-            raise TreasuryError("parent_not_active", "parent account is frozen or closed", status=403)
+        inh = self._is_frozen_or_inherited_tx(c, parent_id)
+        if prow["status"] == "closed" or inh == "closed":
+            raise TreasuryError("account_closed", "parent account is closed", status=409)
+        if prow["status"] == "frozen" or inh == "frozen":
+            raise TreasuryError("account_frozen", "parent account is frozen", status=403)
+        if prow["status"] != "active":
+            raise TreasuryError("parent_not_active", f"parent status {prow['status']}", status=409)
         ancestors = self._ancestor_ids_tx(c, parent_id)
         if len(ancestors) >= self.max_depth:
             raise TreasuryError("max_tree_depth_exceeded",
@@ -946,7 +963,7 @@ class Ledger:
         exp_ms = None
         if ttl_seconds is not None:
             ttl = require_int_field(ttl_seconds, "ttl_seconds", minimum=1, maximum=2592000)
-            exp_ms = now + ttl * 1000
+            exp_ms = now_wall + ttl * 1000
 
         def _insert() -> str:
             aid = "acct_" + secrets.token_hex(16)
@@ -1203,8 +1220,15 @@ class Ledger:
         parent_row = self._get_row_tx(c, parent_id, include_enc=False)
         if parent_row is None or parent_row["kind"] != "account":
             raise TreasuryError("not_found", "parent budget account not found", status=404)
-        if parent_row["is_root"] and not enforce_limits:
-            pass  # human admin reserve action
+        if enforce_limits:
+            self._check_outflow_policy_tx(
+                c, parent_row, amount_sats, now_ms=now, now_wall_ms=now_wall,
+                purpose="allocate")
+        avail = int(parent_row["balance_sats"]) - self._reserved_sats_tx(c, parent_id, now_wall)
+        if amount_sats > avail:
+            raise TreasuryError("insufficient_balance",
+                                f"available budget {max(0, avail)} sats insufficient for {amount_sats} sats",
+                                status=409)
 
         created = False
         if child_account_id is not None:
@@ -1239,17 +1263,6 @@ class Ledger:
             tgt_res = self._get_row_tx(c, child_id, include_enc=False)
             if self._is_frozen_or_inherited_tx(c, child_id) in ("frozen",) or tgt_res["status"] == "frozen":
                 raise TreasuryError("recipient_frozen", "target child is frozen", status=403)
-
-        fresh_parent = self._get_row_tx(c, parent_id, include_enc=False)
-        if enforce_limits:
-            self._check_outflow_policy_tx(
-                c, fresh_parent, amount_sats, now_ms=now, now_wall_ms=now_wall,
-                purpose="allocate")
-        avail = int(fresh_parent["balance_sats"]) - self._reserved_sats_tx(c, parent_id, now_wall)
-        if amount_sats > avail:
-            raise TreasuryError("insufficient_balance",
-                                f"available budget {max(0, avail)} sats insufficient for {amount_sats} sats",
-                                status=409)
 
         exp_ms_after = None
         if ttl_ms is not None:
@@ -1719,19 +1732,14 @@ class Ledger:
                              actor_label: str = "human-admin") -> dict:
         if decision not in ("approved", "denied"):
             raise TreasuryError("bad_request", "decision must be 'approved' or 'denied'")
+        expired_commit = False
         with self._txn() as c:
             r = c.execute("SELECT * FROM authorizations WHERE id=?",
                           (authorization_id,)).fetchone()
             if r is None:
                 raise TreasuryError("authorization_not_found", "authorization not found", status=404)
             now_wall = self._wall_ms()
-            if r["state"] != "pending_approval":
-                if r["state"] in ("approved", "denied") and int(r["expires_at_ms"]) <= now_wall and r["state"] == "approved":
-                    c.execute("UPDATE authorizations SET state='expired' WHERE id=? AND state='approved'",
-                              (authorization_id,))
-                raise TreasuryError("authorization_not_pending",
-                                    f"authorization state is {r['state']}, not pending_approval", status=409)
-            if int(r["expires_at_ms"]) <= now_wall:
+            if r["state"] == "pending_approval" and int(r["expires_at_ms"]) <= now_wall:
                 now_t = self._now_ms()
                 c.execute("UPDATE authorizations SET state='expired', decided_at_ms=? WHERE id=?",
                           (now_wall, authorization_id))
@@ -1739,27 +1747,33 @@ class Ledger:
                     "type": "authorization_expired", "authorization_id": authorization_id,
                     "intent_digest": r["intent_digest"],
                 }, now_t)
-                raise TreasuryError("authorization_expired", "authorization TTL expired", status=409)
-            now = self._now_ms()
-            if decision == "approved":
-                acct = self._get_row_tx(c, r["account_id"], include_enc=False)
-                if acct is None or acct["status"] != "active" or self._is_frozen_or_inherited_tx(
-                        c, r["account_id"]) is not None:
-                    raise TreasuryError("account_frozen", "account is not active for approval", status=403)
-            cur = c.execute(
-                "UPDATE authorizations SET state=?, decided_at_ms=? WHERE id=? AND state='pending_approval'",
-                (decision, now_wall, authorization_id))
-            if cur.rowcount != 1:
-                raise TreasuryError("authorization_not_pending", "concurrent decision won", status=409)
-            p = json.loads(r["payload_json"])
-            self._append_audit_tx(c, "event", {
-                "type": "authorization_decision", "authorization_id": authorization_id,
-                "account_id": r["account_id"], "decision": decision, "actor": actor_label,
-                "intent_digest": r["intent_digest"], "to_address": p["to_address"],
-                "amount_sats": int(p["amount_sats"]), "max_fee_sats": int(p["max_fee_sats"]),
-            }, now)
-            row = c.execute("SELECT * FROM authorizations WHERE id=?", (authorization_id,)).fetchone()
-            return self._public_auth_tx(row)
+                expired_commit = True
+            else:
+                if r["state"] != "pending_approval":
+                    raise TreasuryError("authorization_not_pending",
+                                        f"authorization state is {r['state']}, not pending_approval", status=409)
+                now = self._now_ms()
+                if decision == "approved":
+                    acct = self._get_row_tx(c, r["account_id"], include_enc=False)
+                    if acct is None or acct["status"] != "active" or self._is_frozen_or_inherited_tx(
+                            c, r["account_id"]) is not None:
+                        raise TreasuryError("account_frozen", "account is not active for approval", status=403)
+                cur = c.execute(
+                    "UPDATE authorizations SET state=?, decided_at_ms=? WHERE id=? AND state='pending_approval'",
+                    (decision, now_wall, authorization_id))
+                if cur.rowcount != 1:
+                    raise TreasuryError("authorization_not_pending", "concurrent decision won", status=409)
+                p = json.loads(r["payload_json"])
+                self._append_audit_tx(c, "event", {
+                    "type": "authorization_decision", "authorization_id": authorization_id,
+                    "account_id": r["account_id"], "decision": decision, "actor": actor_label,
+                    "intent_digest": r["intent_digest"], "to_address": p["to_address"],
+                    "amount_sats": int(p["amount_sats"]), "max_fee_sats": int(p["max_fee_sats"]),
+                }, now)
+        if expired_commit:
+            # Raised AFTER transaction commit so 'expired' status + audit event persist.
+            raise TreasuryError("authorization_expired", "authorization TTL expired", status=409)
+        return self.get_authorization(authorization_id) or {}
 
     # ------------------------------------------------------------------
     # Chain UTXO mirror and full-reserve deposit accounting
@@ -2086,17 +2100,29 @@ class Ledger:
                     "ON CONFLICT(outpoint) DO NOTHING",
                     (cop, int(cvs), cspk, txid.lower(), now))
 
+            # Upsert by immutable txid: an ABORTED row with identical txid (deterministic
+            # inputs+outputs produce the same txid on retry) is reactivated in place.
             c.execute(
                 "INSERT INTO prepared_payouts(txid, lock_id, payer_account_id, authorization_id, "
                 "status, tx_hex, amount_sats, fee_sats, input_sats, change_sats, destination_sats_json, "
                 "inputs_json, change_outputs_json, memo, idem_key, request_digest, journal_seq, created_at_ms) "
-                "VALUES(?,?,?,?,'prepared',?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+                "VALUES(?,?,?,?,'prepared',?,?,?,?,?,?,?,?,?,?,?,NULL,?) "
+                "ON CONFLICT(txid) DO UPDATE SET "
+                "lock_id=excluded.lock_id, payer_account_id=excluded.payer_account_id, "
+                "authorization_id=excluded.authorization_id, status='prepared', "
+                "idem_key=excluded.idem_key, request_digest=excluded.request_digest, "
+                "memo=excluded.memo, created_at_ms=excluded.created_at_ms "
+                "WHERE prepared_payouts.status='aborted'",
                 (txid.lower(), lock_id, payer_account_id, authorization_id, tx_hex.lower(),
                  amount_sats, fee_sats, inputs_total, change_sats,
                  canonical_json(destination_sats).decode("utf-8"),
                  canonical_json(clean_inputs).decode("utf-8"),
                  canonical_json(change_outputs).decode("utf-8"),
                  self._clean_note(memo), idem_key, request_digest, now))
+            chk = c.execute("SELECT status FROM prepared_payouts WHERE txid=?", (txid.lower(),)).fetchone()
+            if chk is None or chk["status"] != "prepared":
+                raise TreasuryError("payout_already_settled",
+                                    "a non-aborted prepared payout with this txid already exists", status=409)
             self._append_audit_tx(c, "event", {
                 "type": "payout_prepared", "txid": txid.lower(), "payer_account_id": payer_account_id,
                 "amount_sats": amount_sats, "fee_sats": fee_sats, "change_sats": change_sats,
