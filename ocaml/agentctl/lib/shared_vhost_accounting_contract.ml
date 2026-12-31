@@ -58,3 +58,24 @@ let accounting_default_accounts = 0
 let accounting_default_bytes = 0
 let accounting_scan_recursive = true
 let accounting_count_files = true
+
+let dir_bytes p =
+  let rec go p =
+    if not (Sys.file_exists p) then 0
+    else if Sys.is_directory p then Sys.readdir p |> Array.to_list |> List.fold_left (fun a n -> a + go (Filename.concat p n)) 0
+    else (try (Unix.stat p).st_size with _ -> 0)
+  in
+  go p
+
+let count_dat p =
+  if not (Sys.file_exists p && Sys.is_directory p) then 0
+  else Sys.readdir p |> Array.to_list |> List.filter (fun n -> Filename.check_suffix n ".dat") |> List.length
+
+let budget_for_cell ~root ~cell =
+  let xmpp = match Json_util.member "xmpp" cell with Some x -> x | None -> `Assoc [] in
+  let shared = Filename.concat (Paths.runtime_of_root root) "xmpp-shared" in
+  let domain = match Json_util.member "xmpp" cell with Some x -> Json_util.string_default "domain" x "" | None -> "" in
+  let data_dir = Msgboard_argv_contract.shared_vhost_data_dir ~shared_xmpp_dir:shared ~domain in
+  let accounts = count_dat (Filename.concat data_dir "accounts") in
+  let bytes = dir_bytes data_dir in
+  budget ~accounts ~bytes ~accounts_max:(accounts_max ~xmpp) ~bytes_max:(bytes_max ~xmpp)

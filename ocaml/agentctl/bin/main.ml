@@ -255,10 +255,24 @@ let cell_exec root cid _cmd =
 let exec_cmd_arg = Arg.(value & pos_all string [] & info [] ~docv:"COMMAND")
 let cell_exec_t = Term.(const cell_exec $ root_arg_cell $ cell_id_arg $ exec_cmd_arg)
 
-let comms_start root cid =
+let comms_start root cid xmpp =
   match State_store.read_cell root cid with
   | Error e -> fail "no_such_cell" e
   | Ok cell ->
+      let cell =
+        if xmpp = Some "shared-vhost" then (
+          let updated =
+            match cell with
+            | `Assoc f ->
+                let x = match List.assoc_opt "xmpp" f with Some (`Assoc xf) -> xf | _ -> [] in
+                let x = ("mode", `String "shared-vhost") :: List.remove_assoc "mode" x in
+                `Assoc (("xmpp", `Assoc x) :: List.remove_assoc "xmpp" f)
+            | _ -> cell
+          in
+          State_store.write_cell root cid updated;
+          updated)
+        else cell
+      in
       print_cell_result (Comms_service.start ~root ~cell_id:cid ~cell)
 
 let comms_stop root cid =
@@ -309,7 +323,8 @@ let comms_status root cid =
       print_json j;
       0
 
-let comms_start_t = Term.(const comms_start $ root_arg_cell $ cell_id_arg)
+let comms_start_xmpp_arg = Arg.(value & opt (some string) None & info [ "xmpp" ] ~docv:"MODE")
+let comms_start_t = Term.(const comms_start $ root_arg_cell $ cell_id_arg $ comms_start_xmpp_arg)
 let comms_stop_t = Term.(const comms_stop $ root_arg_cell $ cell_id_arg)
 let comms_status_t = Term.(const comms_status $ root_arg_cell $ cell_id_arg)
 

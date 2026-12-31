@@ -9,16 +9,20 @@ let data_dir_of_cell root _cell_id cell =
 
 let dir_stats dir =
   let total = ref 0 in
-  let accounts = ref 0 in
   let rec walk p =
-    if Sys.file_exists p && Sys.is_directory p then (
-      Array.iter (fun n -> walk (Filename.concat p n)) (Sys.readdir p))
-    else if Sys.file_exists p && not (Sys.is_directory p) then (
-      (try total := !total + (Unix.stat p).st_size with _ -> ());
-      if Filename.check_suffix p ".dat" then incr accounts)
+    if Sys.file_exists p && Sys.is_directory p then
+      Array.iter (fun n -> walk (Filename.concat p n)) (Sys.readdir p)
+    else if Sys.file_exists p && not (Sys.is_directory p) then
+      (try total := !total + (Unix.stat p).st_size with _ -> ())
   in
   if Sys.file_exists dir then walk dir;
-  (!accounts, !total)
+  let acc_dir = Filename.concat dir "accounts" in
+  let accounts =
+    if Sys.file_exists acc_dir && Sys.is_directory acc_dir then
+      Sys.readdir acc_dir |> Array.to_list |> List.filter (fun n -> Filename.check_suffix n ".dat") |> List.length
+    else 0
+  in
+  (accounts, !total)
 
 let accounting ~root ~cell_id ~cell =
   let data_dir = data_dir_of_cell root cell_id cell in

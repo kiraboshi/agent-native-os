@@ -23,14 +23,36 @@ let render_shared_vhost ~root ~cell_id ~cell =
 let register ~root ~cell_id ~cell ~name =
   if name = "" then Json_util.error "usage" "agentctl: --name required"
   else
-    let cfg =
+    let shared_vhost =
       match Json_util.member "xmpp" cell with
-      | Some x when Json_util.string_default "mode" x "" = "shared-vhost" -> render_shared_vhost ~root ~cell_id ~cell
-      | _ ->
-          let c = Comms_service.config_path ~root cell_id in
-          if not (Sys.file_exists c) then c
-          else c
+      | Some x -> Json_util.string_default "mode" x "" = "shared-vhost"
+      | None -> false
     in
+    let shared_cfg = Filename.concat (shared_root ~root) "prosody.cfg.lua" in
+    if shared_vhost && not (Sys.file_exists shared_cfg) then
+      Json_util.error "bad_state" "shared-vhost config not rendered; run cell comms shared-vhost render first"
+    else
+    let cfg = if shared_vhost then shared_cfg else Comms_service.config_path ~root cell_id in
+    let budget_fail =
+      if shared_vhost then (
+        let bcheck = Shared_vhost_accounting_contract.budget_for_cell ~root ~cell in
+        let accounts = Json_util.int_default "accounts" bcheck 0 in
+        let accounts_max = Json_util.int_default "accounts_max" bcheck 0 in
+        let at_cap = accounts_max > 0 && accounts >= accounts_max in
+        let ok = Json_util.bool_default "ok" bcheck true in
+        if (not ok) || at_cap then (
+          let over = match Json_util.member "over" bcheck with Some (`List l) -> List.filter_map (function `String s -> Some s | _ -> None) l | _ -> [] in
+          let over = if at_cap && not (List.mem "accounts" over) then over @ [ "accounts" ] else over in
+          let bytes = Json_util.int_default "bytes" bcheck 0 in
+          let bytes_max = Json_util.int_default "bytes_max" bcheck 0 in
+          ignore (Audit_store.append_cell root cell_id ~action:"budget_exceeded" ~detail:(`Assoc ([ ("scope", `String "shared-vhost-account"); ("over", `List (List.map (fun s -> `String s) over)); ("accounts", `Int accounts); ("accounts_max", `Int accounts_max); ("bytes", `Int bytes); ("bytes_max", `Int bytes_max); ("ok", `Bool ok) ])));
+          Some (Json_util.error "budget_exceeded" (Printf.sprintf "shared-vhost budget exceeded (%s): accounts %d/%d, bytes %d/%d" (String.concat ", " over) accounts accounts_max bytes bytes_max)))
+        else None)
+      else None
+    in
+    match budget_fail with
+    | Some err -> err
+    | None ->
     if not (Sys.file_exists cfg) then Json_util.error "bad_state" "comms not rendered yet; run cell comms start first"
     else
       let domain = Comms_service.domain_of_cell cell in

@@ -123,15 +123,17 @@ let normalize argv =
           | None -> rest_args
         else rest_args
       in
-      let pos, flags = split_positionals_flags rest_args in
+      let before_dashdash, after_dashdash =
+        match List.find_index (fun a -> a = "--") rest_args with
+        | Some i -> (List.filteri (fun j _ -> j < i) rest_args, List.filteri (fun j _ -> j > i) rest_args)
+        | None -> (rest_args, [])
+      in
+      let pos, flags = split_positionals_flags before_dashdash in
       let pos = match !id with Some v -> pos @ [ v ] | None -> pos in
-      if action = "bridge" then
+      if action = "exec" then base @ pos @ flags @ global_args @ [ "--" ] @ after_dashdash
+      else if action = "bridge" then
         let extra = match !id with Some v -> [ "--cell"; v ] | None -> [] in
         base @ pos @ flags @ extra @ global_args
-      else if action = "exec" then
-        let id_args = match !id with Some v -> [ v ] | None -> [] in
-        let flags = List.filter (fun a -> a <> "--") flags in
-        base @ id_args @ flags @ global_args @ [ "--" ] @ pos
       else base @ pos @ flags @ global_args
   | "exec" :: tail ->
       let id = ref None in
