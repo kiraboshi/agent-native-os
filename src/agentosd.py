@@ -3,9 +3,9 @@
 
 The broker is deliberately small and boring: it owns the registry, per-agent
 tokens, the per-session Linux UID allocation, the fleet quota, and the systemd
-task units.  Actual desktop work is still done by the existing controller
-(`src/agentctl.py`); the broker only starts it with the right identity and
-state root.
+task units.  Actual desktop work is still done by the controller binary
+(`bin/agentctl` — the OCaml `agentctl`, falling back to `src/agentctl.py`);
+the broker only starts it with the right identity and state root.
 
 Transport: newline-delimited JSON over a root-owned Unix socket.  Agent
 operations authenticate with a bearer token whose SHA-256 is in SQLite; admin
