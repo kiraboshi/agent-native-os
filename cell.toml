@@ -1,0 +1,35 @@
+version = 1
+
+[account]
+tier = "same-uid"              # "same-uid" (P0) | "service-account" (P1, needs root)
+
+[resources]
+pids_max = 4096
+memory_max = "8G"
+cpu_max = "400000 100000"
+max_depth = 1
+
+[network]
+policy = "loopback-only"       # "none" | "netns" | "loopback-only"
+egress = []
+
+[comms]
+stack = "prosody+msgboard"
+
+[xmpp]
+mode = "per-cell"              # "per-cell" | "shared-vhost" (documented degrade)
+shared_accounts_max = 50       # shared-vhost per-VirtualHost budget (accounts)
+shared_bytes_max = 104857600   # shared-vhost per-VirtualHost budget (bytes)
+
+[dsh]
+profile = "cell"
+root_agent_role = "cell-lead"
+fleet_size_max = 8
+tokens_per_hour = 2000000
+concurrent_sessions = 4
+
+[lifecycle]
+ttl = "8h"
+lease = "30m"
+snapshot_retention = 3
+on_ttl_expiry = "snapshot-destroy"   # "destroy" | "snapshot-destroy" | "stop"

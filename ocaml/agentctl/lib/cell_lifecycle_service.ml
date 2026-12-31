@@ -238,8 +238,10 @@ let start ~root ~cell_id =
             in
             State_store.write_cell root cell_id updated_with_quota;
             ignore (Audit_store.append_cell root cell_id ~action:"cell.quota.proxy" ~detail:(`Assoc [ ("port", `Int qport); ("started", `Bool qs) ]));
-            let _dsh_pid, dsh_ok = start_dsh ~root ~cell_id ~cell in
-            if not dsh_ok then Json_util.error "dsh_boot_failed" "dsh did not open port"
+            let dsh_pid, dsh_ok = start_dsh ~root ~cell_id ~cell in
+            if not dsh_ok then
+              Dsh_start_contract.boot_failed ~pid:(if dsh_pid > 0 then Some dsh_pid else None)
+                ~port:(if Cell_isolation_service.active ~cell then 30 + 3080 else port_of_cell cell "dsh_web" 3080) ~timeout:30
             else
               let updated = Cell_lifecycle_commands.active_update ~cell ~last_activity:(Json_util.now_iso ()) in
               State_store.write_cell root cell_id updated;

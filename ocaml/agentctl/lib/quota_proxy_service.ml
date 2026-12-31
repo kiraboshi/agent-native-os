@@ -46,6 +46,9 @@ let port_open ~port =
   with _ -> false
 
 let start ~root ~cell_id ~cell =
+  let gw = Cell_quota_gateway_service.gateway_url () in
+  if gw <> "" then `Assoc [ ("started", `Bool false); ("skipped", `String "shared-gateway"); ("gateway", `String gw) ]
+  else
   let port = quota_port ~cell in
   let isolated = Cell_isolation_service.active ~cell in
   let port_probe () = if isolated then Cell_probe_service.port_open ~root ~cell_id ~port ~host:"127.0.0.1" ~timeout:0.5 else port_open ~port in
