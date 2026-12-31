@@ -76,7 +76,7 @@ let render_config ~root ~cell_id ~cell =
   let pid = Filename.concat (State_store.cell_dir root cell_id) "comms/prosody/prosody.pid" in
   let iso = Cell_isolation_service.active ~cell in
   let c2s = if iso then 5222 else port_of_cell cell "xmpp_c2s" 5222 in
-  let comp = if iso then 5347 else (match Json_util.member "port_base" cell with Some (`Int p) -> p | _ -> 0) + 5347 in
+  let comp = if iso then 5222 + 3 else (match Json_util.member "port_base" cell with Some (`Int p) -> p | _ -> 0) + 3 in
   let domain = domain_of_cell cell in
   let cfg =
     match State_store.read_file (template_path ()) with
@@ -169,7 +169,7 @@ let start ~root ~cell_id ~cell =
         ignore (Audit_store.append_cell root cell_id ~action:"budget_exceeded" ~detail:(`Assoc [ ("scope", `String "shared-vhost"); ("budget", match budget with Some b -> b | None -> `Assoc []) ]));
         err
     | None ->
-    let already_open = if shared_vhost then false else if iso then Cell_probe_service.port_open ~root ~cell_id ~port:c2s ~host:"127.0.0.1" ~timeout:0.5 else port_open ~port:c2s in
+    let already_open = if shared_vhost then false else if iso then false else port_open ~port:c2s in
     if already_open then
       Comms_commands_contract.port_in_use_error ~port:c2s
     else
@@ -183,7 +183,12 @@ let start ~root ~cell_id ~cell =
           let services =
             match Msgboard_service.argv_for ~root ~cell with
             | None -> services
-            | Some mb -> services @ [ ("msgboard", mb @ [ "serve"; "--data-dir"; Msgboard_service.board_data_dir ~root ~cell_id; "--host"; "127.0.0.1"; "--port"; string_of_int mport ]) ]
+            | Some mb ->
+                let data = Msgboard_service.board_data_dir ~root ~cell_id in
+                State_store.rec_mkdir data;
+                if not (Sys.file_exists (Filename.concat data "board.db")) then
+                  ignore (Cell_provision_service.run_command (Array.of_list (mb @ [ "init"; "--data-dir"; data ])));
+                services @ [ ("msgboard", mb @ [ "serve"; "--data-dir"; data; "--host"; "127.0.0.1"; "--port"; string_of_int mport ]) ]
           in
           let run = run_dir ~root cell_id in
           let cdir = State_store.cell_dir root cell_id in
@@ -203,7 +208,11 @@ let start ~root ~cell_id ~cell =
       let ok = if shared_vhost then true else wait_port c2s in
       if not ok then Json_util.error "comms_failed" (Printf.sprintf "prosody did not open %d in 20s" c2s)
       else (
-        ignore (Msgboard_service.start ~root ~cell_id ~cell);
+        let mb_ok = match Msgboard_service.argv_for ~root ~cell with
+          | None -> true
+          | Some _ -> if iso then wait_port mport else (ignore (Msgboard_service.start ~root ~cell_id ~cell); true)
+        in
+        if not mb_ok then Json_util.error "comms_failed" (Printf.sprintf "msgboard did not open %d" mport) else
         let started = ref [] in
         started := [ ("prosody", `Assoc [ ("c2s_port", `Int c2s); ("domain", `String (domain_of_cell cell)) ]) ];
         started := !started @ [ ("msgboard", `Assoc [ ("port", `Int mport); ("operator_token", `String (Filename.concat (Msgboard_service.board_data_dir ~root ~cell_id) "operator.token")) ]) ];

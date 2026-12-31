@@ -221,7 +221,6 @@ let start ~root ~cell_id =
           let comms = Comms_service.start ~root ~cell_id ~cell in
           if not (Json_util.bool_default "ok" comms false) then comms
           else
-            let _mb = Msgboard_service.start ~root ~cell_id ~cell in
             let quota = Quota_proxy_service.start ~root ~cell_id ~cell in
             let qs = Json_util.bool_default "started" quota false in
             let qport = Quota_proxy_service.quota_port ~cell in

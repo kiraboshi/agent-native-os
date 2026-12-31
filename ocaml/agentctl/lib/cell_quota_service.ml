@@ -64,9 +64,12 @@ let proxy ~root ~cell_id ~cell =
       updated
     else cell
   in
-  if gw <> "" then `Assoc [ ("started", `Bool false); ("skipped", `String "shared-gateway"); ("gateway", `String gw) ]
+  if gw <> "" then
+    let setup = Cell_quota_setup_service.setup_gateway ~root ~cell_id ~cell ~gateway:gw in
+    let proxy = `Assoc [ ("started", `Bool false); ("skipped", `String "shared-gateway"); ("gateway", `String gw) ] in
+    `Assoc [ ("ok", `Bool true); ("cell", `String cell_id); ("setup", setup); ("proxy", proxy) ]
   else
-  let setup = if gw <> "" then Cell_quota_setup_service.setup_gateway ~root ~cell_id ~cell ~gateway:gw else Cell_quota_setup_service.setup ~root ~cell_id ~cell in
+  let setup = Cell_quota_setup_service.setup ~root ~cell_id ~cell in
   rewrite_profile ~root ~cell_id ~cell;
   let j = Quota_proxy_service.start ~root ~cell_id ~cell in
   let proxy = match j with `Assoc f -> `Assoc (List.remove_assoc "ok" (List.remove_assoc "cell" f)) | _ -> `Assoc [] in
