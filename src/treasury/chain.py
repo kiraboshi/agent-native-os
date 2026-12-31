@@ -364,44 +364,63 @@ class BitcoindChain:
 
     def broadcast_signed_topup_psbt(self, signed_psbt_b64: str,
                                     expected_dest_scripts_hex: set[str],
-                                    max_fee_sats: int) -> dict:
-        """Verify a hardware-wallet signed PSBT pays ONLY allowed pool scripts, then broadcast.
+                                    max_fee_sats: int, min_pool_sats: int = 1) -> dict:
+        """Verify a hardware-wallet signed PSBT top-up into pool, then broadcast.
 
-        Uses ``psbt.verify_psbt_policy`` against every input's resolved prevout so
-        callers cannot spoof ``witness_utxo`` values. Requires that input prevouts
-        are externally verified via ``gettxout`` before trusting their values:
-        we cross-check every ``witness_utxo`` against node UTXO state when
-        ``non_witness_utxo`` is not present.
+        A human hardware wallet funding the reserve keeps its own change output
+        back to the human wallet — non-pool outputs are therefore permitted, BUT:
+          1. every input's prevout value & script are cross-checked live against
+             bitcoind ``gettxout`` (no caller-supplied witness_utxo spoofing),
+          2. pool-bound outputs must total at least ``min_pool_sats`` sats,
+          3. total fee ``inputs - outputs`` must be non-negative and within
+             ``max_fee_sats``,
+          4. signatures are extracted via ``psbt.merge_signatures`` into a clean
+             template PSBT containing ONLY prevout data (attacker-supplied
+             ``final_scriptwitness`` or extra non-signature fields are dropped),
+          5. finalized non-witness bytes must equal unsigned tx, and mempool
+             ``testmempoolaccept`` must accept the transaction.
+
+        Only outputs actually paying tracked pool scripts are credited by the
+        subsequent chain UTXO sync (external change never enters the ledger).
         """
         from . import psbt as psbt_mod
+        from .signers import extract_signature_candidate_maps
         p = psbt_mod.psbt_from_base64(signed_psbt_b64)
         tx = psbt_mod.get_unsigned_tx(p)
-        expected_prevouts: list[psbt_mod.PrevoutExpectation] = []
+        clean_maps: list[dict[bytes, bytes]] = []
+        total_in = 0
         for i, tin in enumerate(tx.vin):
             txid = tin.prev_txid_le[::-1].hex()
             po, _ = psbt_mod.psbt_prevout(p, i)
             live = self.gettxout(txid, tin.vout, include_mempool=True)
-            if live is None or live["value_sats"] != po.value_sats or live["script_pubkey_hex"] != po.script_pubkey.hex():
+            if (live is None or live["value_sats"] != po.value_sats
+                    or live["script_pubkey_hex"] != po.script_pubkey.hex()):
                 raise TreasuryError("topup_prevout_mismatch",
                                     f"input {i} prevout value/script does not match live chain UTXO", status=400)
-            expected_prevouts.append(psbt_mod.PrevoutExpectation(
-                outpoint=f"{txid}:{tin.vout}", value_sats=po.value_sats, script_pubkey=po.script_pubkey))
-        dest = {}
-        for tout in tx.vout:
-            hx = tout.script_pubkey.hex()
-            if hx not in expected_dest_scripts_hex:
-                raise TreasuryError("topup_unexpected_output",
-                                    "signed top-up PSBT pays a non-pool output", status=400)
-            dest[hx] = dest.get(hx, 0) + tout.value_sats
-        pol = psbt_mod.verify_psbt_policy(p, expected_prevouts, b"", dest, max_fee_sats)
+            clean_maps.append({psbt_mod.K_WITNESS_UTXO: coin.ser_txout(po)})
+            total_in += po.value_sats
+
+        clean_template = psbt_mod.psbt_from_unsigned_tx(tx, clean_maps)
         out_sum = sum(o.value_sats for o in tx.vout)
-        fee = in_sum - out_sum
-        fee = pol["fee_sats"]
+        pool_received = sum(o.value_sats for o in tx.vout
+                            if o.script_pubkey.hex() in expected_dest_scripts_hex)
+        if pool_received < max(1, int(min_pool_sats)):
+            raise TreasuryError("topup_unexpected_output",
+                                f"signed top-up PSBT pays {pool_received} sats to pool, "
+                                f"below required {min_pool_sats}", status=400)
+        fee = total_in - out_sum
         if out_sum <= 0 or fee < 0 or fee > max_fee_sats:
             raise TreasuryError("topup_fee_policy_failed",
                                 f"topup fee {fee} invalid or exceeds {max_fee_sats}", status=400)
-        fin = psbt_mod.finalize_psbt(p)
-        if fin.serialize(include_witness=False).hex() != tx.serialize(include_witness=False).hex():
+        try:
+            cand_maps = extract_signature_candidate_maps(p)
+            candidate_only_sigs = psbt_mod.psbt_from_unsigned_tx(tx, cand_maps)
+            merged = psbt_mod.merge_signatures(clean_template, [candidate_only_sigs])
+            fin = psbt_mod.finalize_psbt(merged)
+        except ValueError as exc:
+            raise TreasuryError("topup_signature_invalid",
+                                f"topup PSBT signature verification failed: {str(exc)[:120]}", status=400) from exc
+        if fin.serialize(include_witness=False) != tx.serialize(include_witness=False):
             raise TreasuryError("topup_tx_mutated", "finalized tx differs from unsigned tx", status=400)
         tx_hex = fin.serialize(include_witness=True).hex()
         acc = self.test_mempool_accept(tx_hex)
@@ -409,4 +428,5 @@ class BitcoindChain:
             raise TreasuryError("topup_mempool_rejected",
                                 f"topup rejected by mempool policy: {acc['reject_reason']}", status=400)
         txid = self.broadcast_tx(tx_hex, fin.txid_hex())
-        return {"txid": txid, "fee_sats": fee, "pool_received_sats": out_sum}
+        return {"txid": txid, "fee_sats": fee, "pool_received_sats": pool_received,
+                "tx_total_output_sats": out_sum}

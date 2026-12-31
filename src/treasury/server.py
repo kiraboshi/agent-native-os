@@ -452,16 +452,18 @@ class TreasuryRequestHandler(BaseHTTPRequestHandler):
                 return {"swept": swept}
 
         if path == "/admin/psbt/import-signed" and method == "POST":
-            check_keys(body, context="import-signed", allowed={"psbt_base64", "max_fee_sats"},
+            check_keys(body, context="import-signed", allowed={"psbt_base64", "max_fee_sats", "min_pool_sats"},
                        required={"psbt_base64"})
             b64 = require_str(body["psbt_base64"], "psbt_base64", max_len=8 * 1024 * 1024)
             max_fee = body.get("max_fee_sats", 10_000)
             require_int_field(max_fee, "max_fee_sats", minimum=0, maximum=MAX_SATS)
+            min_pool = body.get("min_pool_sats", 1)
+            require_int_field(min_pool, "min_pool_sats", minimum=1, maximum=MAX_SATS)
             scripts = set()
             for a in ledger.tracked_addresses(include_root=True):
                 scripts.add(coin.address_to_scriptpubkey(a, ledger.network_hrp).hex())
             with s:
-                out = svc.chain.broadcast_signed_topup_psbt(b64, scripts, int(max_fee))
+                out = svc.chain.broadcast_signed_topup_psbt(b64, scripts, int(max_fee), int(min_pool))
                 synced = svc._sync_pool_unlocked()
             return {"broadcast": out, "pool_sync": {"liabilities_sats": synced["liabilities_sats"],
                                                     "chain_utxo_sats": synced["chain_utxo_sats"]}}
@@ -488,6 +490,14 @@ class TreasuryHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         socketserver.UnixStreamServer.server_bind(self)
         self.server_name = "treasuryd"
         self.server_port = 0
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            # Each HTTP connection runs in its own worker thread; close that
+            # thread's thread-local SQLite connection so GC never sees an open DB.
+            self.ledger.close()
 
     def server_close(self) -> None:
         try:

@@ -185,3 +185,42 @@ class HardwarePsbtAdapter:
 
 def psbt_bytes_to_b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
+
+
+def extract_signature_candidate_maps(p: psbt.Psbt) -> list[dict[bytes, bytes]]:
+    """Return maps containing ONLY signature-key entries derived from ``p``.
+
+    Wallets (including Bitcoin Core ``walletprocesspsbt``) often finalize complete
+    inputs into ``final_scriptwitness`` (0x08) rather than ``tap_key_sig`` (0x13).
+    We convert key-path stacks ``[sig]`` into ``tap_key_sig`` candidates and P2WPKH
+    stacks ``[sig, pub]`` into ``partial_sig`` candidates — WITHOUT trusting them:
+    callers pass these maps through ``psbt.merge_signatures`` which cryptographically
+    re-verifies every signature against prevouts before including anything.
+    Script-path ``0x14`` and ECDSA ``0x02`` entries already present are also passed
+    through for ``merge_signatures`` verification. All non-signature fields are dropped.
+    """
+    out: list[dict[bytes, bytes]] = []
+    for i, m in enumerate(p.input_maps):
+        cand: dict[bytes, bytes] = {}
+        for k, v in m.items():
+            kb = bytes(k)
+            if kb == psbt.K_TAP_KEY_SIG:
+                cand[kb] = bytes(v)
+            elif kb[0] == psbt.INPUT_TAP_SCRIPT_SIG and len(kb) == 65:
+                cand[kb] = bytes(v)
+            elif kb[0] == psbt.INPUT_PARTIAL_SIG and len(kb) == 34:
+                cand[kb] = bytes(v)
+        if psbt.K_FINAL_SCRIPTWITNESS in m:
+            try:
+                stack, end = coin.parse_witness_stack(bytes(m[psbt.K_FINAL_SCRIPTWITNESS]), 0)
+                sp = psbt.psbt_prevout(p, i)[0].script_pubkey
+                if end == len(m[psbt.K_FINAL_SCRIPTWITNESS]) and stack:
+                    if len(stack) == 1 and len(sp) == 34 and sp[:2] == b"\x51\x20":
+                        cand.setdefault(psbt.K_TAP_KEY_SIG, stack[0])
+                    elif len(stack) == 2 and len(sp) == 22 and sp[:2] == b"\x00\x14":
+                        if coin.hash160(stack[1]) == sp[2:]:
+                            cand.setdefault(psbt._key(psbt.INPUT_PARTIAL_SIG, stack[1]), stack[0])
+            except Exception:
+                pass  # malformed witness -> contributes no candidate signatures
+        out.append(cand)
+    return out
