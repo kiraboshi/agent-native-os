@@ -1275,3 +1275,8 @@
  (name test_seccomp_bpf)
  (modules test_seccomp_bpf)
  (libraries agentctl_core yojson unix))
+
+(test
+ (name test_audit_append)
+ (modules test_audit_append)
+ (libraries agentctl_core yojson unix str))
