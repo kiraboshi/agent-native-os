@@ -1270,3 +1270,8 @@
  (libraries agentctl_core))
 
 
+
+(test
+ (name test_seccomp_bpf)
+ (modules test_seccomp_bpf)
+ (libraries agentctl_core yojson unix))

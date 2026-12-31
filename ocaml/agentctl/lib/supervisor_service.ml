@@ -96,13 +96,29 @@ let spawn ~env ~root ~cell_id ~services =
       (try Unix.chown d uid gid with _ -> ())) dirs);
   let cgroup = cgroup_dir ~cell in
   let base = Supervisor_contract.supervisor_argv ~python ~supervisor_bin ~run_dir:cdir ~log:(Filename.concat run "supervisor.log") ~cgroup services in
-  let argv = Cell_isolation_service.wrap ~cell_id ~cell base in
+  let seccomp_fd =
+    if Cell_isolation_service.active ~cell then (
+      let bpf = Filename.concat run "seccomp.bpf" in
+      Seccomp_bpf.open_fd bpf)
+    else None
+  in
+  let argv = Cell_isolation_service.wrap ?seccomp_fd:(Option.map Obj.magic seccomp_fd) ~cell_id ~cell base in
   let pid =
     match env with
     | Some e -> Host_executor.spawn_detached_env ~argv ~env:e ~log_path:(Filename.concat run "supervisor.out.log") ~pidfile:(Supervisor_contract.supervisor_pid_path ~run_dir:run)
     | None -> Host_executor.spawn_detached ~argv ~log_path:(Filename.concat run "supervisor.out.log") ~pidfile:(Supervisor_contract.supervisor_pid_path ~run_dir:run)
   in
-  (match cgroup with Some _ -> place_tree_in_cgroup ~cell ~pid | None -> ());
+  (match seccomp_fd with Some fd -> (try Unix.close fd with _ -> ()) | None -> ());
+  (match cgroup with
+  | Some _ ->
+      (* Python parity: bwrap spawns the supervisor a moment after fork; rescan
+         the pid tree for up to 6s so the whole tree lands in the cgroup. *)
+      let deadline = Unix.gettimeofday () +. 6.0 in
+      while Unix.gettimeofday () < deadline do
+        List.iter (fun p -> ignore (place_in_cgroup ~cell ~pid:p)) (pid_tree pid);
+        Unix.sleepf 0.15
+      done
+  | None -> ());
   pid
 
 let stop_supervisor ~root ~cell_id =
