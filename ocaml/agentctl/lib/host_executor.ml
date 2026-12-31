@@ -49,6 +49,8 @@ let spawn_logged ~argv ~log_path ~pidfile =
   pid
 
 let spawn_detached_env ~argv ~env:(env : (string * string) list) ~log_path ~pidfile =
+  State_store.rec_mkdir (Filename.dirname log_path);
+  State_store.rec_mkdir (Filename.dirname pidfile);
   match Unix.fork () with
   | 0 ->
       ignore (Unix.setsid ());
@@ -70,6 +72,8 @@ let spawn_detached_env ~argv ~env:(env : (string * string) list) ~log_path ~pidf
       pid
 
 let spawn_detached ~argv ~log_path ~pidfile =
+  State_store.rec_mkdir (Filename.dirname log_path);
+  State_store.rec_mkdir (Filename.dirname pidfile);
   match Unix.fork () with
   | 0 ->
       ignore (Unix.setsid ());
