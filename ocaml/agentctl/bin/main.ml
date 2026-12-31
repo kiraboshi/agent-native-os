@@ -152,10 +152,7 @@ let cell_destroy root cid confirm yes =
 
 let cell_id_arg = Arg.(required & pos 0 (some string) None & info [] ~docv:"CELL_ID")
 let root_arg_cell = Arg.(value & opt string "" & info [ "root" ] ~docv:"DIR" ~doc:"Controller state root")
-let cell_start root cid =
-  let j = Cell_lifecycle_service.start ~root ~cell_id:cid in
-  print_json j;
-  if Json_util.bool_default "ok" j false then 0 else 1
+let cell_start root cid = print_cell_result (Cell_lifecycle_service.start ~root ~cell_id:cid)
 
 let cell_stop root cid =
   (match State_store.read_cell root cid with

@@ -219,6 +219,7 @@ let start ~root ~cell_id =
           let key_id = Json_util.string_opt "key_id" setup in
           ignore (Cell_quota_service.rewrite_profile ~root ~cell_id ~cell);
           let comms = Comms_service.start ~root ~cell_id ~cell in
+          print_endline (Yojson.Safe.pretty_to_string comms);
           if not (Json_util.bool_default "ok" comms false) then comms
           else
             let quota = Quota_proxy_service.start ~root ~cell_id ~cell in
@@ -239,14 +240,15 @@ let start ~root ~cell_id =
             State_store.write_cell root cell_id updated_with_quota;
             ignore (Audit_store.append_cell root cell_id ~action:"cell.quota.proxy" ~detail:(`Assoc [ ("port", `Int qport); ("started", `Bool qs) ]));
             let dsh_pid, dsh_ok = start_dsh ~root ~cell_id ~cell in
+            let dsh_port = if Cell_isolation_service.active ~cell then 30 + 3080 else port_of_cell cell "dsh_web" 3080 in
             if not dsh_ok then
-              Dsh_start_contract.boot_failed ~pid:(if dsh_pid > 0 then Some dsh_pid else None)
-                ~port:(if Cell_isolation_service.active ~cell then 30 + 3080 else port_of_cell cell "dsh_web" 3080) ~timeout:30
-            else
+              Dsh_start_contract.boot_failed ~pid:(if dsh_pid > 0 then Some dsh_pid else None) ~port:dsh_port ~timeout:30
+            else (
+              print_endline (Yojson.Safe.pretty_to_string (`Assoc [ ("ok", `Bool true); ("pid", `Int dsh_pid); ("port", `Int dsh_port) ]));
               let updated = Cell_lifecycle_commands.active_update ~cell ~last_activity:(Json_util.now_iso ()) in
               State_store.write_cell root cell_id updated;
               ignore (Audit_store.append_cell root cell_id ~action:"cell.start" ~detail:(`Assoc []));
-              Cell_lifecycle_commands.start_response ~cell_id
+              Cell_lifecycle_commands.start_response ~cell_id)
         with Failure e -> Json_util.error "cell_error" e
 
 let stop ~root ~cell_id =
