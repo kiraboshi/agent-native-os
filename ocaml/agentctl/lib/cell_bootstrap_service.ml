@@ -83,6 +83,7 @@ let run ?(online_timeout = 60.0) ?(skip_online_wait = false) ~root ~cell_id ~onl
                   | Error e -> fail "comms" e
                   | Ok c -> (
                       let r = Comms_service.start ~root ~cell_id ~cell:c in
+                      print_endline (Yojson.Safe.pretty_to_string r);
                       if Json_util.bool_default "ok" r false then (match ok_step "comms" (`Assoc []) with Ok () -> loop rest | Error e -> Error e)
                       else fail "comms" "comms_start failed"))
               | "dsh" -> (
