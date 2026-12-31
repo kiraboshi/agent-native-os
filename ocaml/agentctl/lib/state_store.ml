@@ -29,7 +29,7 @@ let read_json path =
 
 let atomic_write ?(mode = 0o600) path (j : Yojson.Safe.t) =
   let tmp = Printf.sprintf "%s.%d.tmp" path (Unix.getpid ()) in
-  let text = Yojson.Safe.pretty_to_string j ^ "\n" in
+  let text = Json_util.py_pretty_sorted j in
   let rec attempt n =
     rec_mkdir (Filename.dirname path);
     try

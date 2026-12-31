@@ -68,3 +68,24 @@ let sorted_json (j : Yojson.Safe.t) : string =
     | other -> Yojson.Safe.to_string other
   in
   go j
+
+(** Python json.dumps(obj, indent=2, sort_keys=True) style (no trailing newline). *)
+let py_pretty_sorted (j : Yojson.Safe.t) : string =
+  let rec go indent = function
+    | `Assoc [] -> "{}"
+    | `Assoc fields ->
+        let fields = List.sort (fun (a, _) (b, _) -> String.compare a b) fields in
+        let pad = String.make (indent + 2) ' ' in
+        "{\n" ^ String.concat ",\n" (List.map (fun (k, v) -> pad ^ Yojson.Safe.to_string (`String k) ^ ": " ^ go (indent + 2) v) fields) ^ "\n" ^ String.make indent ' ' ^ "}"
+    | `List [] -> "[]"
+    | `List xs ->
+        let pad = String.make (indent + 2) ' ' in
+        "[\n" ^ String.concat ",\n" (List.map (fun v -> pad ^ go (indent + 2) v) xs) ^ "\n" ^ String.make indent ' ' ^ "]"
+    | `String s -> Yojson.Safe.to_string (`String s)
+    | `Int i -> string_of_int i
+    | `Intlit s -> s
+    | `Float f -> Yojson.Safe.to_string (`Float f)
+    | `Bool b -> if b then "true" else "false"
+    | `Null -> "null"
+  in
+  go 0 j
