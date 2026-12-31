@@ -66,16 +66,44 @@ let run ~root ~sid =
            | _ -> false
          in
          let data = if pid_alive_name data "netns" then data else match Session_netns_service.start ~runtime ~sid data with Some npid -> update_pid runtime sid data "netns" npid | None -> data in
-         let data = if pid_alive_name data "dbus" then data else update_pid runtime sid data "dbus" (spawn ~runtime ~sid ~name:"dbus" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ]) ~env ~wait_port:None) in
+         let data =
+           if pid_alive_name data "dbus" then data
+           else (
+             let pid = spawn ~runtime ~sid ~name:"dbus" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ dbus_bin; "--address"; "unix:path=" ^ dbus_sock; "--nofork"; "--nopidfile"; "--session" ]) ~env ~wait_port:None in
+             let data = update_pid runtime sid data "dbus" pid in
+             ignore (Audit_store.append_session_detail root sid ~event:"dbus_started" (`Assoc [ ("pid", `Int pid); ("socket", `String dbus_sock) ]));
+             data)
+         in
          ignore (Session_egress_service.apply ~data);
          let xvfb_cmd = [ xvfb; Printf.sprintf ":%d" display; "-screen"; "0"; "1280x800x24"; "-auth"; xauth; "-nolisten"; "tcp"; "-noreset" ] in
-         let data = if pid_alive_name data "xvfb" && Sys.file_exists (Printf.sprintf "/tmp/.X11-unix/X%d" display) then data else update_pid runtime sid data "xvfb" (spawn ~runtime ~sid ~name:"xvfb" ~argv:(Session_isolation_service.wrap ~data ~cmd:xvfb_cmd) ~env ~wait_port:None) in
+         let data =
+           if pid_alive_name data "xvfb" && Sys.file_exists (Printf.sprintf "/tmp/.X11-unix/X%d" display) then data
+           else (
+             let pid = spawn ~runtime ~sid ~name:"xvfb" ~argv:(Session_isolation_service.wrap ~data ~cmd:xvfb_cmd) ~env ~wait_port:None in
+             let data = update_pid runtime sid data "xvfb" pid in
+             ignore (Audit_store.append_session_detail root sid ~event:"xvfb_started" (`Assoc [ ("pid", `Int pid); ("display", `String (Printf.sprintf ":%d" display)); ("screen", `String "1280x800x24"); ("xauthority", `String xauth) ]));
+             data)
+         in
          let http_bin = Option.value ~default:"python3" (find_binary "python3") in
          let www = Option.value ~default:(Filename.concat sdir "www") (Sys.getenv_opt "AGENTCTL_WWW_DIR") in
          State_store.rec_mkdir www;
-         let data = if pid_alive_name data "http" then data else update_pid runtime sid data "http" (spawn ~runtime ~sid ~name:"http" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ]) ~env ~wait_port:(Some http)) in
+         let data =
+           if pid_alive_name data "http" then data
+           else (
+             let pid = spawn ~runtime ~sid ~name:"http" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ http_bin; "-m"; "http.server"; string_of_int http; "--bind"; "127.0.0.1"; "--directory"; www ]) ~env ~wait_port:(Some http) in
+             let data = update_pid runtime sid data "http" pid in
+             ignore (Audit_store.append_session_detail root sid ~event:"http_started" (`Assoc [ ("pid", `Int pid); ("port", `Int http); ("root", `String www) ]));
+             data)
+         in
          let wm = Option.value ~default:"xfwm4" (find_binary "xfwm4") in
-         let data = if pid_alive_name data "wm" then data else update_pid runtime sid data "wm" (spawn ~runtime ~sid ~name:"wm" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ]) ~env ~wait_port:None) in
+         let data =
+           if pid_alive_name data "wm" then data
+           else (
+             let pid = spawn ~runtime ~sid ~name:"wm" ~argv:(Session_isolation_service.wrap ~data ~cmd:[ wm; "--compositor=off"; Printf.sprintf "--display=:%d" display ]) ~env ~wait_port:None in
+             let data = update_pid runtime sid data "wm" pid in
+             ignore (Audit_store.append_session_detail root sid ~event:"wm_started" (`Assoc [ ("pid", `Int pid); ("wm", `String wm); ("display", `String (Printf.sprintf ":%d" display)) ]));
+             data)
+         in
          let data =
            if pid_alive_name data "atspi" then data
            else
@@ -86,7 +114,14 @@ let run ~root ~sid =
          let profile = Filename.concat sdir "chrome-profile" in
          State_store.rec_mkdir profile;
          let chrome_cmd = [ chrome; "--no-sandbox"; "--disable-dev-shm-usage"; "--disable-gpu"; "--force-renderer-accessibility"; "--password-store=basic"; "--no-first-run"; "--no-default-browser-check"; "--user-data-dir=" ^ profile; Printf.sprintf "--remote-debugging-port=%d" cdp; "--remote-debugging-address=127.0.0.1"; Printf.sprintf "http://127.0.0.1:%d/index.html" http ] in
-         let data = if pid_alive_name data "chrome" then data else update_pid runtime sid data "chrome" (spawn ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp)) in
+         let data =
+           if pid_alive_name data "chrome" then data
+           else (
+             let pid = spawn ~runtime ~sid ~name:"chrome" ~argv:(Session_isolation_service.wrap ~data ~cmd:chrome_cmd) ~env ~wait_port:(Some cdp) in
+             let data = update_pid runtime sid data "chrome" pid in
+             ignore (Audit_store.append_session_detail root sid ~event:"chrome_started" (`Assoc [ ("pid", `Int pid); ("user_data_dir", `String profile); ("cdp_port", `Int cdp); ("version", `Null) ]));
+             data)
+         in
          let cua_ready = pid_alive_name data "cua" && (Json_util.string_default "cua_mode" data "standard" <> "bounded" || pid_alive_name data "cua_browser") in
          let cua =
            if cua_ready then Json_util.with_ok true (`Assoc [ ("already_running", `Bool true); ("cua_mode", `String (Json_util.string_default "cua_mode" data "standard")) ])
@@ -104,7 +139,7 @@ let run ~root ~sid =
          ignore (wait_window 100);
          let data = match data with `Assoc f -> `Assoc (("status", `String "running") :: List.remove_assoc "status" f) | _ -> data in
          State_store.write_session runtime sid data;
-         ignore (Audit_store.append_session_detail root sid ~event:"session_started"(`Assoc [ ("session", `String sid) ]));
+         ignore (Audit_store.append_session_detail root sid ~event:"session_started" (`Assoc [ ("pids", match Json_util.member "pids" data with Some v -> v | None -> `Assoc []) ]));
          Json_util.with_ok true (`Assoc [ ("session", `String sid); ("status", `String "running"); ("pids", (match Json_util.member "pids" data with Some v -> v | None -> `Assoc [])) ]))
        with Failure e ->
          (match State_store.read_session runtime sid with
