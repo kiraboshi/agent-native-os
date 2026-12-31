@@ -53,6 +53,7 @@ let normalize argv =
     match host_opt with
     | None -> globals
     | Some (_, h) ->
+        if h <> "" then Unix.putenv "AGENTCTL_HOST" h;
         let base =
           match root_opt with
           | Some (_, r) when r <> "" -> r

@@ -47,6 +47,7 @@ let normalize_fs_grants fs =
   List.map (fun g -> match g with `Assoc f -> `Assoc (List.map (fun (k, v) -> if k = "path" then (k, `String (try Unix.realpath (Json_util.string_default "path" g "") with _ -> Json_util.string_default "path" g "")) else (k, v)) f) | _ -> g) fs
 
 let create ?(host_id = None) ~root ~display ~cdp_port ~http_port ~network_mode ~fail_closed ~sandbox ~fs_grants ~device_grants ~service_account ~force ~environment () =
+  let host_id = match host_id with Some _ -> host_id | None -> (match Sys.getenv_opt "AGENTCTL_HOST" with Some h when String.trim h <> "" -> Some (String.trim h) | _ -> None) in
   let host_policy = host_policy_of_root root in
   let resolved_network =
     match Session_create_validation.network_mode ~host_policy ~requested:(Some network_mode) with
