@@ -1011,6 +1011,24 @@ let () =
   in
   let rest = drop_vals [] rest in
   let normalized = Cli_compat.normalize rest in
+  (* Python raises SystemExit("agentctl cell: cell id required") (exit 1) when a
+     cell action that needs an id gets none; cmdliner would exit 2. *)
+  let cell_id_optional =
+    match normalized with
+    | "cell" :: "comms" :: "shared-vhost" :: _ -> true
+    | "cell" :: "mirror" :: "listen" :: _ -> true
+    | "cell" :: "bridge" :: ("status" | "listen" | "drain") :: _ -> true
+    | "cell" :: ("gc" | "fleet" | "doctor" | "init-spec" | "create" | "list") :: _ -> true
+    | _ -> false
+  in
+  (match normalized with
+  | "cell" :: action :: tail
+    when (not cell_id_optional)
+         && List.mem action [ "show"; "status"; "destroy"; "comms"; "dsh"; "bootstrap"; "provision"; "audit"; "mirror"; "quota"; "evidence"; "start"; "stop"; "snapshot"; "clone"; "reprovision"; "exec" ]
+         && not (List.exists (fun a -> String.starts_with ~prefix:"c-" a) tail) ->
+      Printf.eprintf "agentctl cell: cell id required\n%!";
+      exit 1
+  | _ -> ());
   let argv' = Array.of_list (List.hd (Array.to_list argv) :: normalized) in
   let rc = Cmd.eval' ~argv:argv' main_cmd in
   (* argparse exits 2 on CLI usage errors; cmdliner uses 124 for cli_error. *)
