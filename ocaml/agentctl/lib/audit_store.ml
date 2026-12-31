@@ -54,3 +54,17 @@ let append_cell root cell_id ~action ~detail =
   (try ignore (Mirror_store.append_mirror_record ~runtime ~cid:cell_id ~cell_rec:appended)
    with _ -> ());
   appended
+
+let append_comms root cell_id ~action ~detail =
+  let path = Filename.concat (Filename.concat (Filename.concat (State_store.cell_dir root cell_id) "comms") "audit") "comms.jsonl" in
+  let rec_ =
+    `Assoc
+      [
+        ("cell_id", `String cell_id);
+        ("ts", `String (now_iso ()));
+        ("actor", `String "cell-controller");
+        ("action", `String action);
+        ("detail", detail);
+      ]
+  in
+  append path rec_

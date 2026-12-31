@@ -46,6 +46,7 @@ let register ~root ~cell_id ~cell ~name =
         let jid = Comms_accounts.jid ~name ~domain in
         let detail = Comms_accounts.audit_detail ~jid ~password:pw in
         ignore (Audit_store.append_cell root cell_id ~action:"comms.account.create" ~detail);
+        ignore (Audit_store.append_comms root cell_id ~action:"comms.account.create" ~detail);
         Comms_accounts.register_response ~jid)
 
 let audit ~root ~cell_id =

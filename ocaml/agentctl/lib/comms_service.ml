@@ -217,6 +217,7 @@ let start ~root ~cell_id ~cell =
         let updated = Comms_commands_contract.active_status_update ~cell ~last_activity:(Json_util.now_iso ()) in
         State_store.write_cell root cell_id updated;
         ignore (Audit_store.append_cell root cell_id ~action:"comms.start" ~detail:started);
+        ignore (Audit_store.append_comms root cell_id ~action:"comms.start" ~detail:(`Assoc [ ("c2s_port", `Int c2s); ("msgboard", `Int mport) ]));
         `Assoc [ ("ok", `Bool true); ("cell", `String cell_id); ("started", started) ])
 
 let stop ~root ~cell_id ~cell =
@@ -224,4 +225,5 @@ let stop ~root ~cell_id ~cell =
   let updated = if Json_util.string_default "status" cell "" = "active" then Comms_commands_contract.stopped_status_update ~cell else cell in
   if updated != cell then State_store.write_cell root cell_id updated;
   ignore (Audit_store.append_cell root cell_id ~action:"comms.stop" ~detail:(`Assoc [ ("stopped", `List (List.map (fun p -> `Int p) stopped)) ]));
+  ignore (Audit_store.append_comms root cell_id ~action:"comms.stop" ~detail:(`Assoc [ ("stopped", `List (List.map (fun p -> `Int p) stopped)) ]));
   Comms_commands_contract.stop_response ~cell_id ~stopped
