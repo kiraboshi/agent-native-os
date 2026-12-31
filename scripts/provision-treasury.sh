@@ -84,6 +84,11 @@ if [ ! -f "$CRED_PATH" ]; then
 fi
 
 install -m 0644 "$REPO_DIR/systemd/treasuryd.service" /etc/systemd/system/treasuryd.service
+# Ensure unprivileged service user can read Python modules and execute wrappers
+# even if checkout was created under a strict 0077 umask.
+chmod 0755 "$REPO_DIR/src/treasuryd.py" "$REPO_DIR/bin/treasuryd" "$REPO_DIR/bin/treasuryctl"
+chmod 0755 "$REPO_DIR/src" "$REPO_DIR/src/treasury"
+find "$REPO_DIR/src/treasury" -maxdepth 1 -name '*.py' -exec chmod 0644 {} +
 systemctl daemon-reload
 echo "Provisioning complete (daemon NOT started). Review systemd/treasuryd.service network/rpc flags, then:"
 echo "  sudo systemctl enable --now treasuryd"

@@ -596,6 +596,9 @@ Clean up Terminal A (`$BC stop`) and `rm -rf "$D" "$T"`.
 
 1. Place this checkout at `/opt/agent-native-os` (or adjust `ExecStart` path in
    `systemd/treasuryd.service` to your install root).
+   Ensure Python sources and wrappers are readable by the unprivileged service
+   user (`0644` `.py` files, `0755` dirs and wrappers — `scripts/provision-treasury.sh --apply`
+   sets this on `src/treasury` and the wrappers automatically).
 2. Run the provisioning script first in dry-run, then with `--apply`:
 
    ```sh
