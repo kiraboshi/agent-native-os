@@ -96,13 +96,12 @@ let spawn ~env ~root ~cell_id ~services =
       (try Unix.chown d uid gid with _ -> ())) dirs);
   let cgroup = cgroup_dir ~cell in
   let base = Supervisor_contract.supervisor_argv ~python ~supervisor_bin ~run_dir:cdir ~log:(Filename.concat run "supervisor.log") ~cgroup services in
+  let bpf_path = Filename.concat run "seccomp.bpf" in
   let seccomp_fd =
-    if Cell_isolation_service.active ~cell then (
-      let bpf = Filename.concat run "seccomp.bpf" in
-      Seccomp_bpf.open_fd bpf)
-    else None
+    if Cell_isolation_service.active ~cell then Seccomp_bpf.open_fd bpf_path else None
   in
-  let argv = Cell_isolation_service.wrap ?seccomp_fd:(Option.map Obj.magic seccomp_fd) ~cell_id ~cell base in
+  let seccomp_path = if seccomp_fd <> None then Some bpf_path else None in
+  let argv = Cell_isolation_service.wrap ?seccomp_fd:(Option.map Obj.magic seccomp_fd) ?seccomp_path ~cell_id ~cell base in
   let pid =
     match env with
     | Some e -> Host_executor.spawn_detached_env ~argv ~env:e ~log_path:(Filename.concat run "supervisor.out.log") ~pidfile:(Supervisor_contract.supervisor_pid_path ~run_dir:run)

@@ -48,7 +48,7 @@ let bwrap_args ~cell_dir ~checkout_root ?dsh_runtime ?msgboard_stage ?(root = fa
   let args = add_dir_chain args cell_dir in
   args @ [ "--bind"; cell_dir; cell_dir ]
 
-let wrap_cell_argv ~cell_id ~cell_dir ~checkout_root ?dsh_runtime ?msgboard_stage ?(root = false) ?(egress_ready = false) ?seccomp_fd ?(tier = "same-uid") ?(uid = 0) ?(gid = 0) argv =
+let wrap_cell_argv ~cell_id ~cell_dir ~checkout_root ?dsh_runtime ?msgboard_stage ?(root = false) ?(egress_ready = false) ?seccomp_fd ?seccomp_path ?(tier = "same-uid") ?(uid = 0) ?(gid = 0) argv =
   if tier = "same-uid" && not egress_ready then
     (* The Python implementation only activates isolation when bwrap is
        available; callers pass egress_ready=false for the normal tier-1 path. *)
@@ -69,10 +69,20 @@ let wrap_cell_argv ~cell_id ~cell_dir ~checkout_root ?dsh_runtime ?msgboard_stag
         @ setpriv_args uid gid @ argv
       else argv
     in
+    let via_sudo = (not root) && egress_ready in
     let args = bwrap_args ~cell_dir ~checkout_root ?dsh_runtime ?msgboard_stage ~root ~egress_ready () in
-    let args = match seccomp_fd with Some fd -> args @ [ "--seccomp"; string_of_int fd ] | None -> args in
+    let args =
+      match seccomp_fd with
+      | None -> args
+      | Some fd -> if via_sudo then (match seccomp_path with Some _ -> args @ [ "--seccomp"; "3" ] | None -> args) else args @ [ "--seccomp"; string_of_int fd ]
+    in
     let wrapped = "bwrap" :: args @ [ "--" ] @ inner in
-    if egress_ready then netns_enter_argv ~root cell_id wrapped else wrapped
+    if via_sudo && seccomp_path <> None && seccomp_fd <> None then
+      let p = Option.get seccomp_path in
+      let q = if String.contains p ' ' || String.contains p '\'' then "'" ^ String.concat "'\\''" (String.split_on_char '\'' p) ^ "'" else p in
+      [ "sudo"; "-n"; "/usr/bin/nsenter"; "--net=" ^ netns_path cell_id; "--"; "/bin/sh"; "-c"; Printf.sprintf "exec \"$@\" 3<%s" q; "cell-seccomp" ] @ wrapped
+    else if egress_ready then netns_enter_argv ~root cell_id wrapped
+    else wrapped
 
 let pid_alive pid =
   if pid <= 0 then false

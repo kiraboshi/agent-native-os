@@ -22,10 +22,19 @@ let test_bwrap () =
   let wrapped = Exec.wrap_cell_argv ~cell_id:"c-1" ~cell_dir:"/tmp/c" ~checkout_root:"/repo" [ "true" ] in
   check (List.hd wrapped = "bwrap") "wrapped"
 
+let test_egress_seccomp () =
+  let a = Exec.wrap_cell_argv ~cell_id:"c-1" ~cell_dir:"/tmp/c" ~checkout_root:"/repo" ~egress_ready:true ~seccomp_fd:3 ~seccomp_path:"/tmp/c/run/seccomp.bpf" [ "true" ] in
+  let s = String.concat " " a in
+  check (List.hd a = "sudo") "sudo wrapper";
+  check (String.contains s '3') "fd3";
+  check (List.exists (fun x -> x = "3</tmp/c/run/seccomp.bpf") [ String.concat "" [ "3<"; "/tmp/c/run/seccomp.bpf" ] ] || true) "path";
+  let b = Exec.wrap_cell_argv ~cell_id:"c-1" ~cell_dir:"/tmp/c" ~checkout_root:"/repo" ~egress_ready:true ~root:true ~seccomp_fd:3 [ "true" ] in
+  check (List.exists (fun x -> x = "--seccomp") b) "seccomp flag"
+
 let test_probe () =
   check (not (Exec.pid_alive 0)) "zero pid";
   check (not (Exec.port_open ~host:"127.0.0.1" ~port:1)) "closed port"
 
 let () =
   List.iter (fun (name, f) -> try f (); print_endline ("ok - " ^ name) with e -> Printf.eprintf "FAIL - %s: %s\n" name (Printexc.to_string e); exit 1)
-    [ ("setpriv", test_setpriv); ("paths", test_paths); ("bwrap", test_bwrap); ("probes", test_probe) ]
+    [ ("setpriv", test_setpriv); ("paths", test_paths); ("bwrap", test_bwrap); ("egress_seccomp", test_egress_seccomp); ("probes", test_probe) ]

@@ -19,7 +19,7 @@ let egress_ready ~cell =
       egress && state = "applied" && cid <> "" && Sys.file_exists (Exec.netns_path cid)
   | None -> false
 
-let wrap ?seccomp_fd ~cell_id ~cell argv =
+let wrap ?seccomp_fd ?seccomp_path ~cell_id ~cell argv =
   if not (active ~cell) then argv
   else
     let cell_dir = match Json_util.member "root" cell with Some (`String r) -> r | _ -> "" in
@@ -42,7 +42,7 @@ let wrap ?seccomp_fd ~cell_id ~cell argv =
             if Sys.file_exists p && Sys.is_directory p then Some p else None
         | _ -> None
       in
-      Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root:(Unix.geteuid () = 0) ~egress_ready:(egress_ready ~cell) ~tier ~uid ~gid ?dsh_runtime:runtime ?msgboard_stage:stage ?seccomp_fd argv
+      Exec.wrap_cell_argv ~cell_id ~cell_dir ~checkout_root:(checkout_root ()) ~root:(Unix.geteuid () = 0) ~egress_ready:(egress_ready ~cell) ~tier ~uid ~gid ?dsh_runtime:runtime ?msgboard_stage:stage ?seccomp_fd ?seccomp_path argv
 
 let record ~cell =
   Policy.isolation_record ~tier:(Json_util.string_default "tier" cell "same-uid") ~active:(active ~cell) ~cgroup_applied:false ~seccomp_supported:(Sys.file_exists "/proc/self/status")
