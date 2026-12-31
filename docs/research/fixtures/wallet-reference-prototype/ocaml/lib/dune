@@ -1,0 +1,4 @@
+(library
+ (name wallet_core_lib)
+ (wrapped false)
+ (libraries digestif))

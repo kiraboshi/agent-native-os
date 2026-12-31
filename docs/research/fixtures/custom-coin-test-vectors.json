@@ -1,0 +1,180 @@
+{
+  "bech32m_hrp": "agm",
+  "bech32m_body20_hex": "56475aa75463474c0285df5dbf2bcab73da65135",
+  "bech32m_address": "agm1q2er44f65vdr5cq59mawm7272ku76v5f4fclzka",
+  "base58check_version_hex": "3d",
+  "base58check_address": "RgUzetk7eiGRHdmCHcM9ZJXhJyjemuApjT",
+  "slip0010": [
+    {
+      "path": "m",
+      "private_hex": "2b4be7f19ee27bbf30c667b642d5f4aa69fd169872f8fc3059c08ebae2eb19e7",
+      "public_hex_slip0010": "00a4b2856bfec510abab89753fac1ac0e1112364e7d250545963f135f2a33188ed"
+    },
+    {
+      "path": "m/0'",
+      "private_hex": "68e0fe46dfb67e368c75379acec591dad19df3cde26e63b93a8e704f1dade7a3",
+      "public_hex_slip0010": "008c8a13df77a28f3445213a0f432fde644acaa215fc72dcdf300d5efaa85d350c"
+    },
+    {
+      "path": "m/0'/1'",
+      "private_hex": "b1d0bad404bf35da785a64ca1ac54b2617211d2777696fbffaf208f746ae84f2",
+      "public_hex_slip0010": "001932a5270f335bed617d5b935c80aedb1a35bd9fc1e31acafd5372c30f5c1187"
+    },
+    {
+      "path": "m/0'/1'/2'",
+      "private_hex": "92a5b23c0b8a99e37d07df3fb9966917f5d06e02ddbd909c7e184371463e9fc9",
+      "public_hex_slip0010": "00ae98736566d30ed0e9d2f4486a64bc95740d89c7db33f52121f8ea8f76ff0fc1"
+    }
+  ],
+  "agcoin_v1": {
+    "private_seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "ed25519_public_key_hex": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+    "body_hex": "4147434f494e5458000102010b6569703135353a383435330a6e61746976653a616761e1249c1b45529f38b6da6a53bc3d4925bc5881d88a3ba9ab6ea669dd92079e9c03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b822222222222222222222222222222222222222222222222222222222222222220000000000bc614e00000000000007d00102030405060708090a0b0c0d0e0f10000000006b35fbe0000000006b35fc1c0f7265712d303138662d632d74657374",
+    "body_len_bytes": 195,
+    "body_sha256_hex": "5e3e2d4ee1146f000f74e1fccf2ead175aa6dce73728bd49cc98988704acdb06",
+    "sign_domain_ascii": "AGW:sign:v1:",
+    "signature_hex": "16fcc4375f61d26abfb230f4662850f580365e89dca0b722b34a35c9b7b9c3847e119db2461c7c146c5972d9d98c5e3276ef80971510fd75846aa2d18dd9d10e",
+    "canonical_fields": [
+      {
+        "name": "magic",
+        "start": 0,
+        "end": 8,
+        "encoding": "raw bytes[8]",
+        "hex": "4147434f494e5458"
+      },
+      {
+        "name": "wire_format_version",
+        "start": 8,
+        "end": 10,
+        "value": 1,
+        "encoding": "uint16 big-endian",
+        "hex": "0001"
+      },
+      {
+        "name": "signature_suite_constant",
+        "start": 10,
+        "end": 11,
+        "value": 2,
+        "meaning": "0x02 = RFC 8032 Ed25519 pure signature suite (finite protocol enum, not parser string)",
+        "hex": "02",
+        "encoding": "uint8 enum constant"
+      },
+      {
+        "name": "tx_kind",
+        "start": 11,
+        "end": 12,
+        "value": 1,
+        "meaning": "0x01 = Spend proposal/policy transfer kind",
+        "hex": "01",
+        "encoding": "uint8 enum constant"
+      },
+      {
+        "name": "network_caip2_u8_length",
+        "start": 12,
+        "end": 13,
+        "value": 11,
+        "encoding": "uint8"
+      },
+      {
+        "name": "network_caip2",
+        "start": 13,
+        "end": 24,
+        "encoding": "ascii text (u8 byte length prefixed)",
+        "text": "eip155:8453",
+        "hex": "6569703135353a38343533"
+      },
+      {
+        "name": "asset_unit_id_u8_length",
+        "start": 24,
+        "end": 25,
+        "value": 10,
+        "encoding": "uint8"
+      },
+      {
+        "name": "asset_unit_id",
+        "start": 25,
+        "end": 35,
+        "encoding": "ascii text (u8 byte length prefixed)",
+        "text": "native:aga",
+        "hex": "6e61746976653a616761"
+      },
+      {
+        "name": "network_magic_32B",
+        "start": 35,
+        "end": 67,
+        "encoding": "raw bytes[32]",
+        "hex": "e1249c1b45529f38b6da6a53bc3d4925bc5881d88a3ba9ab6ea669dd92079e9c"
+      },
+      {
+        "name": "sender_ed25519_pubkey_32B",
+        "start": 67,
+        "end": 99,
+        "encoding": "raw bytes[32]",
+        "hex": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+      },
+      {
+        "name": "recipient_address_32B",
+        "start": 99,
+        "end": 131,
+        "encoding": "raw bytes[32]",
+        "hex": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      {
+        "name": "amount_minor",
+        "start": 131,
+        "end": 139,
+        "value": 12345678,
+        "encoding": "uint64 big-endian",
+        "hex": "0000000000bc614e"
+      },
+      {
+        "name": "max_fee_minor",
+        "start": 139,
+        "end": 147,
+        "value": 2000,
+        "encoding": "uint64 big-endian",
+        "hex": "00000000000007d0"
+      },
+      {
+        "name": "nonce_16_random_or_unique_bytes",
+        "start": 147,
+        "end": 163,
+        "encoding": "raw bytes[16]",
+        "hex": "0102030405060708090a0b0c0d0e0f10"
+      },
+      {
+        "name": "not_before_epoch_seconds",
+        "start": 163,
+        "end": 171,
+        "value": 1798700000,
+        "encoding": "uint64 big-endian",
+        "hex": "000000006b35fbe0"
+      },
+      {
+        "name": "not_after_epoch_seconds_strict_exclusive",
+        "start": 171,
+        "end": 179,
+        "value": 1798700060,
+        "encoding": "uint64 big-endian",
+        "hex": "000000006b35fc1c"
+      },
+      {
+        "name": "idempotency_key_ascii_u8_length",
+        "start": 179,
+        "end": 180,
+        "value": 15,
+        "encoding": "uint8"
+      },
+      {
+        "name": "idempotency_key_ascii",
+        "start": 180,
+        "end": 195,
+        "encoding": "ascii text (u8 byte length prefixed)",
+        "text": "req-018f-c-test",
+        "hex": "7265712d303138662d632d74657374"
+      }
+    ],
+    "sign_domain_byte_length": 12,
+    "full_sign_message_byte_length": 207
+  }
+}
