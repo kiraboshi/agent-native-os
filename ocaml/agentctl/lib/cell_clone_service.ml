@@ -20,7 +20,7 @@ let clone ~root ~source_id ~target_spec ~_force =
       (match Cell_snapshot.clone_allowed ~source_status:status with
       | Error (code, msg) -> Error (code ^ ": " ^ msg)
       | Ok () ->
-          let new_id = "c-" ^ String.sub (Digest.to_hex (Digest.string (Printf.sprintf "%s:%f" source_id (Unix.gettimeofday ())))) 0 8 in
+          let new_id = "c-" ^ Random_util.hex_bytes 4 in
           let sdir = State_store.cell_dir root source_id in
           let ndir = State_store.cell_dir root new_id in
           let ignore_names = Cell_snapshot_clone_contract.clone_ignore_patterns in
@@ -35,8 +35,16 @@ let clone ~root ~source_id ~target_spec ~_force =
             else State_store.copy_file src dst
           in
           (try cp sdir ndir with exn -> rm_rf ndir; raise exn);
+          let spec_text =
+            match target_spec with
+            | Some p -> (
+                match State_store.read_file p with
+                | Some t -> t
+                | None -> rm_rf ndir; failwith ("agentctl cell: cannot read spec: " ^ p))
+            | None -> Spec.default_toml
+          in
           let cell = match State_store.read_cell root new_id with Ok c -> c | Error _ -> source in
-          let spec = match target_spec with Some p -> Spec.parse (Option.value ~default:Spec.default_toml (State_store.read_file p)) | None -> Spec.parse Spec.default_toml in
+          let spec = Spec.parse spec_text in
           let alloc_path = Filename.concat (Paths.runtime_of_root root) "controller/alloc.json" in
           let plan = Alloc_store.with_locked_registry alloc_path (fun r -> let taken = Alloc_store.registry_uids ~root r in let p = Alloc_store.allocate_plan r ~taken_uids:taken in (p, Alloc_store.record_cell r ~cell_id:new_id ~index:p.index ~created_at:(Json_util.now_iso ()))) in
           let updated = Cell_record.apply_spec ~cell_id:new_id ~euid:1000 ~egid:1000 cell spec plan in
