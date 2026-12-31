@@ -25,7 +25,7 @@ let base_view ~id ~status ~host_id ~host_root ~service_account ~display ~cdp_por
       ("host_id", match host_id with Some h -> `String h | None -> `Null);
       ("host_root", `String host_root);
       ("service_account", match service_account with Some a -> `String a | None -> `Null);
-      ("display", `Int display);
+      ("display", `String display);
       ("cdp_port", `Int cdp_port);
       ("http_port", `Int http_port);
       ("screen", `String screen);

@@ -12,7 +12,8 @@ let status_view ~runtime ~sid =
   match State_store.read_session runtime sid with
   | Error e -> Error e
   | Ok (_, data) ->
-      let display = Json_util.int_default "display" data 0 in
+      let display_int = Json_util.int_default "display" data 0 in
+      let display = Printf.sprintf ":%d" display_int in
       let cdp = Json_util.int_default "cdp_port" data 0 in
       let http = Json_util.int_default "http_port" data 0 in
       let sdir = State_store.session_dir runtime sid in
@@ -32,7 +33,7 @@ let status_view ~runtime ~sid =
              live)
       in
       ignore pids;
-      let xvfb_socket = Sys.file_exists (Printf.sprintf "/tmp/.X11-unix/X%d" display) in
+      let xvfb_socket = Sys.file_exists (Printf.sprintf "/tmp/.X11-unix/X%d" display_int) in
       let cdp_open = Exec.port_open ~host:"127.0.0.1" ~port:cdp in
       let http_open = Exec.port_open ~host:"127.0.0.1" ~port:http in
       let cua_socket = Session_paths.cua_socket sid in
