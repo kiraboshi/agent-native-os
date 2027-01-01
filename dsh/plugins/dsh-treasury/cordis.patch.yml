@@ -1,0 +1,15 @@
+# Inserts the treasury bank account plugin. The treasuryd service is reached
+# over its Unix socket by default (loopback http://127.0.0.1:<port> or
+# http://localhost:<port> also supported). Tokens are never written here: the
+# plugin reads the account bearer token from process.env[tokenEnv] at call time.
+# allowTmpSocket defaults to false so sockets cannot point into world-writable
+# /tmp or /var/tmp unless an operator explicitly opts in (tests/dev only).
+- insert:
+    - id: treasury
+      name: '@local/dsh-treasury'
+      config:
+        serviceUrl: unix:/run/agent-native-os/treasury/treasury.sock
+        tokenEnv: TREASURY_ACCOUNT_TOKEN
+        maxResultBytes: 32768
+        timeoutMs: 20000
+        allowTmpSocket: false

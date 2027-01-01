@@ -271,6 +271,12 @@ module Suite (H : HARNESS) = struct
         check_str_list "paths" [ "a.md"; "dir/b.md"; "threads/t1/turn-1" ] (expect_ok (S.list_paths st ~base_id:b.id ~generation:1));
         check_str_list "under dir" [ "dir/b.md" ]
           (List.map (fun (d : search_doc) -> d.path) (expect_ok (S.list_docs_under st ~base_id:b.id ~generation:1 ~area:"pages" ~prefix:"dir")));
+        check_str_list "under dir with trailing slash" [ "dir/b.md" ]
+          (List.map (fun (d : search_doc) -> d.path) (expect_ok (S.list_docs_under st ~base_id:b.id ~generation:1 ~area:"pages" ~prefix:"dir/")));
+        check_str_list "turn under thread prefix with trailing slash" [ "threads/t1/turn-1" ]
+          (List.map (fun (d : search_doc) -> d.path) (expect_ok (S.list_docs_under st ~base_id:b.id ~generation:1 ~area:"turns" ~prefix:"threads/t1/")));
+        check_str_list "partial segment prefix with trailing slash does not overmatch" []
+          (List.map (fun (d : search_doc) -> d.path) (expect_ok (S.list_docs_under st ~base_id:b.id ~generation:1 ~area:"turns" ~prefix:"threads/t/")));
         check_str_list "under all" [ "a.md"; "dir/b.md" ]
           (List.map (fun (d : search_doc) -> d.path) (expect_ok (S.list_docs_under st ~base_id:b.id ~generation:1 ~area:"pages" ~prefix:"")));
         expect_ok (S.delete_path st ~base_id:b.id ~generation:1 ~path:"a.md");
@@ -781,4 +787,3 @@ module Suite (H : HARNESS) = struct
 
   let cases = List.map (fun (n, f) -> Alcotest.test_case n `Quick f) tests
 end
-

@@ -142,7 +142,6 @@ let create ~net ~sw ~database_url ~size ~statement_timeout : t =
   in
   let close_conn c =
     try Pgx_eio.close c with
-    | Eio.Cancel.Cancelled _ as e -> raise e
     | _ -> ()
   in
   {
@@ -157,44 +156,107 @@ let create ~net ~sw ~database_url ~size ~statement_timeout : t =
     statement_timeout;
   }
 
+(** Run pure state updates under [p.mu] without [use_rw]: [use_rw] marks the
+    mutex [Poisoned] on any exception (including cancellation). [lock] +
+    [Fun.protect unlock] always releases [p.mu] and never poisons it.
+    [fn] must not perform I/O or yield. *)
+let with_mu (p : t) (fn : unit -> 'a) : 'a =
+  Eio.Mutex.lock p.mu;
+  Fun.protect ~finally:(fun () -> Eio.Mutex.unlock p.mu) fn
+
+(** Best-effort socket close outside the pool mutex, shielded from
+    cancellation so cleanup on a cancelled fibre always completes. *)
+let safe_close_conn (p : t) (c : Pgx_eio.t) : unit =
+  Eio.Cancel.protect (fun () -> try p.close_conn c with _ -> ())
+
 let release_slot (p : t) =
-  Eio.Mutex.use_rw ~protect:false p.mu (fun () ->
-      p.total <- p.total - 1;
+  with_mu p (fun () ->
+      if p.total > 0 then p.total <- p.total - 1;
       Eio.Condition.broadcast p.cond)
 
+(** Escape single quotes for the SET statement_timeout string literal. *)
+let sql_literal (s : string) : string =
+  "'" ^ String.concat "''" (String.split_on_char '\'' s) ^ "'"
+
+(** Open and initialise a connection after reserving a slot in [p.total].
+    [p.mu] is NOT held. Any failure releases the slot and closes the socket. *)
+let open_slot (p : t) : conn =
+  match p.open_conn () with
+  | exception e ->
+      let bt = Printexc.get_raw_backtrace () in
+      Eio.Cancel.protect (fun () -> release_slot p);
+      Printexc.raise_with_backtrace e bt
+  | c ->
+      (try
+         Eio.Cancel.protect (fun () ->
+             Pgx_eio.execute_unit c ("SET statement_timeout = " ^ sql_literal p.statement_timeout));
+         { c; healthy = true }
+       with exn ->
+         let bt = Printexc.get_raw_backtrace () in
+         Eio.Cancel.protect (fun () ->
+             safe_close_conn p c;
+             release_slot p);
+         Printexc.raise_with_backtrace exn bt)
+
 (** Acquire a connection: an idle one, or a fresh one within capacity, else
-    wait for a returned connection. *)
+    wait for a returned connection. Waits with [Condition.await] so [p.mu]
+    is released while suspended; cancellation never poisons [p.mu] and
+    never leaves [p.mu] held by a sleeping fibre. *)
 let acquire (p : t) : conn =
-  let rec attempt () =
-    let slot =
-      Eio.Mutex.use_rw ~protect:false p.mu (fun () ->
-          match Queue.take_opt p.idle with
-          | Some c -> `Idle c
-          | None ->
-              if p.closed then `Closed
-              else if p.total < p.capacity then (
-                p.total <- p.total + 1;
-                `Open)
-              else `Wait)
+  let rec loop () =
+    let decision =
+      with_mu p (fun () ->
+          if p.closed then `Closed
+          else
+            match Queue.take_opt p.idle with
+            | Some c -> `Idle c
+            | None ->
+                if p.total < p.capacity then (
+                  p.total <- p.total + 1;
+                  `Open)
+                else `Wait)
     in
-    match slot with
+    match decision with
     | `Idle c -> c
     | `Closed -> failwith "pool closed"
     | `Wait ->
-        Eio.Mutex.use_rw ~protect:false p.mu (fun () ->
-            let rec wait () = if p.total >= p.capacity && Queue.is_empty p.idle then (Eio.Condition.await_no_mutex p.cond; wait ()) in
-            wait ());
-        attempt ()
-    | `Open -> (
-        match p.open_conn () with
-        | c ->
-            Pgx_eio.execute_unit c ("SET statement_timeout = '" ^ p.statement_timeout ^ "'");
-            { c; healthy = true }
-        | exception e ->
-            release_slot p;
-            raise e)
+        (* Condition.await unlocks p.mu while suspended and re-locks it before
+           returning or raising (including on cancellation). *)
+        Eio.Mutex.lock p.mu;
+        (try
+           while p.total >= p.capacity && Queue.is_empty p.idle && not p.closed do
+             Eio.Condition.await p.cond p.mu
+           done;
+           Eio.Mutex.unlock p.mu
+         with exn ->
+           Eio.Mutex.unlock p.mu;
+           raise exn);
+        loop ()
+    | `Open -> open_slot p
   in
-  attempt ()
+  loop ()
+
+(** Take a connection out of the pool and keep it until [checkin] (used for
+    the duration of a transaction, which may span several [with_conn]
+    calls). *)
+let checkout (p : t) : conn = acquire p
+
+(** Return a connection taken with [checkout]. Unhealthy connections (or
+    ones returned after close) are closed outside [p.mu] and never reused. *)
+let checkin (p : t) (c : conn) : unit =
+  Eio.Cancel.protect (fun () ->
+      let keep =
+        with_mu p (fun () ->
+            if c.healthy && not p.closed then (
+              Queue.push c p.idle;
+              Eio.Condition.broadcast p.cond;
+              true)
+            else (
+              if p.total > 0 then p.total <- p.total - 1;
+              Eio.Condition.broadcast p.cond;
+              false))
+      in
+      if not keep then safe_close_conn p c.c)
 
 (** Run [f] with a connection. The connection is returned to the pool when
     [f] returns normally; if [f] raises, the connection is closed (its
@@ -203,34 +265,33 @@ let with_conn (p : t) (f : conn -> 'a) : 'a =
   let c = acquire p in
   match f c with
   | v ->
-      Eio.Mutex.use_rw ~protect:false p.mu (fun () ->
-          if c.healthy && not p.closed then Queue.push c p.idle else p.total <- p.total - 1;
-          Eio.Condition.broadcast p.cond);
+      checkin p c;
       v
   | exception e ->
+      let bt = Printexc.get_raw_backtrace () in
       c.healthy <- false;
-      p.close_conn c.c;
-      release_slot p;
-      raise e
+      checkin p c;
+      Printexc.raise_with_backtrace e bt
 
-(** Take a connection out of the pool and keep it until [checkin] (used for
-    the duration of a transaction, which may span several [with_conn]
-    calls). *)
-let checkout (p : t) : conn = acquire p
-
-(** Return a connection taken with [checkout]. *)
-let checkin (p : t) (c : conn) : unit =
-  Eio.Mutex.use_rw ~protect:false p.mu (fun () ->
-      if c.healthy && not p.closed then Queue.push c p.idle else p.total <- p.total - 1;
-      Eio.Condition.broadcast p.cond)
-
-(** Mark a connection unusable (e.g. a failed ROLLBACK). *)
+(** Mark a connection unusable (e.g. a failed ROLLBACK); it is closed and
+    discarded by [checkin] (never returned to [idle]). *)
 let kill (_p : t) (c : conn) : unit = c.healthy <- false
 
-(** Close all idle connections and refuse new ones. *)
+(** Close all idle connections and refuse new ones; wakes all waiters.
+    Connections still checked out are closed when returned. Idempotent. *)
 let close (p : t) : unit =
-  Eio.Mutex.use_rw ~protect:false p.mu (fun () ->
-      p.closed <- true;
-      Queue.iter (fun c -> p.close_conn c.c) p.idle;
-      Queue.clear p.idle;
-      Eio.Condition.broadcast p.cond)
+  Eio.Cancel.protect (fun () ->
+      let idle_list =
+        with_mu p (fun () ->
+            if p.closed then []
+            else (
+              p.closed <- true;
+              let count = Queue.length p.idle in
+              let acc = ref [] in
+              Queue.iter (fun c -> acc := c :: !acc) p.idle;
+              Queue.clear p.idle;
+              p.total <- max 0 (p.total - count);
+              Eio.Condition.broadcast p.cond;
+              !acc))
+      in
+      List.iter (fun c -> safe_close_conn p c.c) idle_list)
