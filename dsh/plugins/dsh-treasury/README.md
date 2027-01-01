@@ -1,7 +1,10 @@
 # @local/dsh-treasury
 
 Native DSH tools for an agent session's own **Treasury bank account** on
-`treasuryd` in `agent-native-os`.
+`treasuryd` in `agent-native-os`. Canonical bank/HTTP/approval contracts are in
+[`docs/treasury-bank.md`](../../../docs/treasury-bank.md); cross-track currency
+questions and landing order live in
+[`docs/research/crypto-wallet-integration.md`](../../../docs/research/crypto-wallet-integration.md).
 
 In the Treasury model, the hardware wallet is the physical root reserve vault.
 Above it, `treasuryd` maintains a tree of agent bank accounts: each account has
@@ -81,9 +84,13 @@ rather than running with unsafe transport or config).
 Bearer tokens are provisioned **out-of-band by the operator/admin**, never minted
 or returned by these tools:
 
-- Operator admin CLI: `treasuryctl admin issue-token` (child account token
-  creation is also referred to as `treasuryctl admin create-token` in server CLI
-  wording — see `treasury_allocate` tool description).
+- Operator admin CLI: `treasuryctl admin create-token --account-id <acct_...>
+  --out-token-file <path>` and `treasuryctl admin issue-token` are **exact aliases**
+  for the same command (both call `POST /admin/tokens`; `src/treasury/cli.py` maps
+  both names to one handler). Passing `--out-token-file` writes the token to an
+  atomic `0600` file and omits it from stdout JSON; omitting that flag prints the
+  raw token to stdout (never do that where stdout is logged or read by a model).
+  Account tokens are **credentials** (`tok_...`), not currency issuance.
 - The operator exports the issued token into the DSH session's launch
   environment under the variable named by `tokenEnv` (default
   `TREASURY_ACCOUNT_TOKEN`). Never put token values into `cordis.patch.yml`,
@@ -121,7 +128,11 @@ any HTTP call (`error.code === 'bad_request'`).
 - Render text shows `available_sats` and `balance_sats` in integer sats plus exact
   8-decimal non-exponent BTC (`sats / 10^8`) and `taproot_address` so the account
   can also be funded directly on-chain. Spendable budget is `available_sats`;
-  `reserved_sats` is locked.
+  `reserved_sats` is locked. **Unit-label caveat:** all plugin tool descriptions
+  and render strings hardcode `sats` and 8-decimal `BTC` scaling. Even when
+  `treasuryd` runs `--chain-adapter custom --currency-unit-label <label>`, the
+  plugin never reads `/v1/health.currency.unit_label` and still prints `sats` /
+  `BTC` (integer base units remain authoritative).
 
 ### 2. `treasury_overview` (read-only)
 
@@ -157,8 +168,14 @@ Allocates from caller's own `available_sats` to a **direct child** account.
   `idempotency_key`, `note`, `authorization_id`.
 - **Normal mode**: exactly one of `to_account_id` (`^acct_[0-9a-f]{32}$`, internal
   0-fee transfer) or `to_address` (client-side format check
-  `^(bc1|tb1|bcrt1)[a-z0-9]{11,87}$` case-insensitive; server verifies network and
-  bech32m checksum and surfaces `wrong_network_address` as `ok: false`), plus
+  `^(bc1|tb1|bcrt1)[a-z0-9]{11,87}$` case-insensitive; server verifies network HRP
+  and checksum — **BIP-173 Bech32 for witness v0** (`bc1q`/`tb1q`/`bcrt1q` P2WPKH or
+  P2WSH) or **BIP-350 Bech32m for witness v1+** (`bc1p`/`bcrt1p` Taproot) — so
+  `bc1q`/`bcrt1q` v0 destinations are valid external payouts too even though
+  account and vault addresses are Bech32m P2TR. Server rejects wrong-network or
+  bad checksums with `wrong_network_address` / `bad_address` (HTTP 400) and
+  rejects paying back into any tracked pool address with
+  `destination_is_pool_address` (HTTP 400); plugin surfaces each as `ok: false`), plus
   `amount_sats` (positive integer), `idempotency_key` (required), `note` (optional
   <=160 chars).
 - **Approval execution mode**: `authorization_id` (`^auth_[0-9a-f]{32}$`) present
@@ -209,7 +226,7 @@ a private key.
 | `treasury_unreachable` | Network/socket error | `ECONNREFUSED`, `ENOENT`, premature close, etc. Bounded redacted message. |
 | `treasury_response_too_large` | Response cap | Response exceeded `maxResultBytes` (checked against `Content-Length` and streamed byte count). |
 | `treasury_bad_response` | Envelope check | Non-JSON, non-object, malformed `{ok, result/error}` envelope, or non-2xx with `ok: true`. Raw body is never echoed. |
-| Server error `code` | `treasuryd` `{ok:false, error:{code, message}}` | Passed through with code matching `[A-Za-z0-9_.-]{1,64}` (else `treasury_error`) and message redacted + capped at 300 chars (e.g. `wrong_network_address`). |
+| Server error `code` | `treasuryd` `{ok:false, error:{code, message}}` | Passed through with code matching `[A-Za-z0-9_.-]{1,64}` (else `treasury_error`) and message redacted + capped at 300 chars. Examples: `wrong_network_address` (400), `bad_address` (400), `destination_is_pool_address` (400), `unknown_field` (400), `mempool_rejected` (400 at initial build, 409 during recovery abort), `insufficient_balance` (409), `forbidden` (403), `payout_outcome_uncertain` (503 — locks retained, retry same `idempotency_key` or let recovery reconcile exact `tx_hex`). |
 
 ## Threat-limit notes (read carefully)
 
@@ -222,7 +239,10 @@ a private key.
 2. **Timeouts and transport errors mean uncertain outcome for writes.** The
    plugin never retries a POST itself and never says "probably not paid, retry
    with a new key". Always retry with the **same `idempotency_key`** and identical
-   fields after checking balance/history.
+   fields after checking balance/history. (This differs from the research fixture
+  `wire-transport.mjs` helper, which returns a synthetic `state: 'RECONCILING'`
+  object on ambiguous execute errors — see the fixture README; this plugin never
+  invents a payment state object on transport failure.)
 3. **No self-approval.** `pending_approval` never executes from the agent side
    without a human operator approving the authorization row out-of-band.
    Approval execution sends only `{authorization_id, idempotency_key}`.

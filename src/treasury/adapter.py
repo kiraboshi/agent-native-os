@@ -8,16 +8,21 @@ confirmed currency profile:
 
 1. Units & model: UTXO ledger, 8-decimal integer base units (``*_sats`` wire and
    ledger fields carry integer base units; 1 whole coin = 100,000,000 units).
-   No custom ticker/unit name was specified, so ``unit_label`` defaults to the
-   node-native display label ``"sats"`` and is display-only metadata.
-2. Curve & address: secp256k1 BIP-340 Schnorr keys with Bech32m Taproot addresses
-   (BIP-86 key-path account addresses; HRP taken from the node's network, ``bcrt``
-   on regtest).
-3. Script / timelock: Bitcoin Script with CSV/CLTV support (CSV clawback vault
-   builder + signer/preimage verification included below).
-4. Fees & finality: fee rate in base units per virtual byte + mempool acceptance
-   (``testmempoolaccept`` before reserving/broadcasting); inbound ledger deposit
-   credits require ``confirmations >= 1`` (enforced by ``Ledger``).
+   No custom ticker/unit name was specified, so ``unit_label`` defaults to
+   ``"sats"`` and is exposed only as display metadata in ``/v1/health.currency``
+   (never read by ``Ledger`` or ``dsh-treasury`` render strings).
+2. Curve & address: secp256k1 BIP-340 Schnorr keys with Bech32m Taproot account and
+   vault addresses (BIP-86 P2TR; HRP from node network, ``bcrt`` on regtest).
+   External ``to_address`` payouts also accept network-matching Bech32 v0 and
+   Bech32m v1+ scripts through ``address_to_script``.
+3. Script / timelock: user-confirmed profile is Bitcoin Script + CSV/CLTV.
+   ``bitcoind`` enforces native consensus for both CSV and CLTV scripts, while the
+   helpers in this module build/plan/sign **CSV-only** clawback vaults (no CLTV
+   builder or planner is implemented here).
+4. Fees, mempool & deposit credit rule: fee rate in base units per virtual byte +
+   mempool acceptance (``testmempoolaccept`` before reserving/broadcasting);
+   inbound ledger deposit credits require ``confirmations >= 1`` (enforced by
+   ``Ledger``; 1 confirmation is a credit threshold, not PoW finality).
 5. Reference node: Bitcoin Core 31.1 ``bitcoind`` on loopback regtest, native
    ``getblockchaininfo().chain == "regtest"`` and native Bech32m HRP ``bcrt``.
 
@@ -290,8 +295,9 @@ class CustomChainAdapter:
     * strict validation of UTXO/outpoint/value/confirmation shapes and hex
       encodings so malformed node data fails closed before ``Ledger`` ingestion;
     * typed ``TreasuryError`` address errors (instead of leaking ``ValueError``);
-    * Bitcoin Script CSV/CLTV clawback vault construction and BIP-341 script-path
-      spend planning/signing verification.
+    * Bitcoin Script CSV clawback vault construction and BIP-341 script-path
+      spend planning/signing verification (CSV only; raw CLTV scripts are left to
+      external builders and node consensus).
     """
 
     def __init__(
@@ -343,7 +349,7 @@ class CustomChainAdapter:
         }
 
     def to_base_units(self, value: Any) -> int:
-        """Convert a node BTC decimal amount to integer base units (exact).
+        """Convert a ``bitcoind`` RPC BTC-denominated decimal amount to base units (exact).
 
         Context-free: never uses ``Decimal`` arithmetic under ambient thread-local
         precision (no rounding, overflow, underflow or context corruption), never
@@ -388,7 +394,7 @@ class CustomChainAdapter:
         return n
 
     def from_base_units(self, amount: int) -> str:
-        """Format integer base units as an exact 8-decimal BTC string for RPC."""
+        """Format integer base units as an exact 8-decimal ``bitcoind`` RPC string."""
         _require_strict_int(amount, "amount", 0, MAX_SATS)
         scale = 10 ** self.spec.base_decimals
         return f"{amount // scale}.{amount % scale:0{self.spec.base_decimals}d}"
@@ -575,7 +581,7 @@ class CustomChainAdapter:
             signed_psbt_b64, scripts, max_fee_sats, min_pool_sats)
 
     # ------------------------------------------------------------------
-    # CSV/CLTV script timelock vaults (Bitcoin Script script-path spends)
+    # CSV relative-timelock clawback vaults (Bitcoin Script script-path spends; no OP_CLTV builder)
 
     def csv_vault(self, clawback_pubkey_xonly: bytes | str, lock_blocks: int) -> coin.VaultInfo:
         x32 = _require_pubkey_xonly(clawback_pubkey_xonly)
