@@ -1,0 +1,8 @@
+{
+  "meta": {
+    "title": "会话 X11 实时视图",
+    "description": "在 DSH Web 中以只读方式实时查看正在运行的 agentosd broker 会话的 X11 画面。列出 broker 会话，通过 broker 的 session.exec 逐帧采样 MJPEG，并在侧边栏面板中显示所选显示器，支持暂停和继续。",
+    "detail": "docs/DETAIL.md"
+  },
+  "navLabel": "X11 实时"
+}
