@@ -15,7 +15,7 @@ run by default.
   `Digestif.KECCAK_256`; tests include x402/EIP-3009 vectors.
 - `sql/` — PostgreSQL finance & budget isolation schema (`schema.sql`) and concurrency/invariant
   verification runner (`sql/run_pg_verify.py`).
-- `run_reference_tests.py` — runs the **JS (9 tests) and OCaml (31 assertions + 1 positive / 2 negative
+- `run_reference_tests.py` — runs the **JS (11 tests) and OCaml (31 assertions + 1 positive / 2 negative
   compiler shield tests)** suites. PostgreSQL is verified separately below or by the master verifier.
 
 The Markdown document also embeds **12** of these files verbatim under `<!-- FIXTURE: <relative-path> -->`
@@ -57,7 +57,7 @@ Flags:
 Run from the repository root:
 
 ```sh
-# 1. JS (9 tests) + OCaml (31 assertions) + compiler shield (1 pos + 2 neg), then dune clean:
+# 1. JS (11 tests) + OCaml (31 assertions) + compiler shield (1 pos + 2 neg), then dune clean:
 python3 -B docs/research/fixtures/wallet-reference-prototype/run_reference_tests.py
 
 # 2. PostgreSQL 5 concurrency/invariant test groups on an isolated Unix-socket-only server:

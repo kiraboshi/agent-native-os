@@ -25,6 +25,18 @@ function toInternalQuote(w) {
 }
 
 export function createUnixWalletTransport({ socketPath, resolveToken }) {
+  function isAmbiguousExecuteFailure(err) {
+    if (!err || typeof err !== 'object') return false
+    if (err.message === 'ABORTED_BEFORE_SEND' || err.message === 'WALLET_CALL_ABORTED'
+      || err.message === 'WALLET_SOCKET_PATH_MUST_BE_ABSOLUTE' || err.message === 'INVALID_QUOTE_ID_FORMAT') {
+      return false
+    }
+    if (typeof err.httpStatus === 'number' && err.httpStatus >= 400 && err.httpStatus < 500) {
+      return false
+    }
+    return true
+  }
+
   async function reqJson(method, path, body, signal, isExecute = false) {
     const token = typeof resolveToken === 'function' ? await resolveToken({ signal }) : String(resolveToken || '')
     return callUnixWalletJson({
@@ -57,13 +69,21 @@ export function createUnixWalletTransport({ socketPath, resolveToken }) {
 
   async function executeQuote(quoteId, expectedDigest, signal) {
     const id = cleanQuoteId(quoteId)
-    const raw = await reqJson('POST', '/v1/quotes/' + id + '/execute', {
-      expected_quote_digest: expectedDigest,
-    }, signal, true)
+    let raw
+    try {
+      raw = await reqJson('POST', '/v1/quotes/' + id + '/execute', {
+        expected_quote_digest: expectedDigest,
+      }, signal, true)
+    } catch (err) {
+      if (isAmbiguousExecuteFailure(err)) {
+        return { quoteId: id, state: 'RECONCILING', txHash: '' }
+      }
+      throw err
+    }
     return {
-      quoteId: typeof raw.quote_id === 'string' ? raw.quote_id : id,
-      state: typeof raw.state === 'string' ? raw.state : 'RECONCILING',
-      txHash: typeof raw.transaction_hash === 'string' ? raw.transaction_hash : '',
+      quoteId: raw && typeof raw.quote_id === 'string' ? raw.quote_id : id,
+      state: raw && typeof raw.state === 'string' ? raw.state : 'RECONCILING',
+      txHash: raw && typeof raw.transaction_hash === 'string' ? raw.transaction_hash : '',
     }
   }
 

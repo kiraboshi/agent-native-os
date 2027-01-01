@@ -546,7 +546,7 @@ def check_execution(fx_blocks: dict[str, str], external_links: bool) -> None:
     )
     assert "ALL REFERENCE FIXTURE VERIFICATION PASSED" in canon_out
     assert "ALL VERIFIED OK (31 atomic assertions passed)" in canon_out
-    assert "pass 9" in canon_out and "fail 0" in canon_out, f"expected 9 passing 0 failing Node tests, got:\n{canon_out[-1500:]}"
+    assert "pass 11" in canon_out and "fail 0" in canon_out, f"expected 11 passing 0 failing Node tests, got:\n{canon_out[-1500:]}"
 
     # B. Stage extracted blocks from Markdown into a fresh temp dir; copy only non-embedded harness files.
     with tempfile.TemporaryDirectory(prefix="wallet-doc-extract-") as td:
@@ -569,7 +569,7 @@ def check_execution(fx_blocks: dict[str, str], external_links: bool) -> None:
         st_out = run_cmd([py, "-B", "run_reference_tests.py"], cwd=staged)
         assert "ALL REFERENCE FIXTURE VERIFICATION PASSED" in st_out
         assert "ALL VERIFIED OK (31 atomic assertions passed)" in st_out
-        assert "pass 9" in st_out and "fail 0" in st_out
+        assert "pass 11" in st_out and "fail 0" in st_out
 
         pg_out = run_cmd([py, "-B", "run_pg_verify.py"], cwd=staged / "sql")
         assert "ALL POSTGRES VERIFICATION CHECKS PASSED" in pg_out
