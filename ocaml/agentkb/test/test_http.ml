@@ -411,6 +411,83 @@ let test_memory_wake_ok () =
   in
   Alcotest.(check int) "out of range" 400 bad.Http.status
 
+(* Bounded request timeout and connection cap tests over real HTTP on a Unix socket. *)
+let with_server_opts ?(request_timeout = 20.) ?(max_connections = 256) ?(health_for_clock = fun _ () -> Ok (`Assoc [ ("ok", `Bool true) ])) f =
+  Eio_main.run @@ fun env ->
+  Eio.Switch.run @@ fun sw ->
+  let net = Eio.Stdenv.net env in
+  let clock = Eio.Stdenv.clock env in
+  let dir = Filename.temp_file "agentkb-http-to-" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o700;
+  let sock = Filename.concat dir "kb.sock" in
+  let listening =
+    Http.listen ~sw net { Http.bind = sock; sock_mode = 0o600; cors_origins = [] }
+  in
+  let stop, stop_u = Eio.Promise.create () in
+  let base_meta = meta () in
+  let m : Http.meta =
+    {
+      base_meta with
+      health = (fun () -> health_for_clock clock ());
+    }
+  in
+  Eio.Fiber.fork ~sw (fun () ->
+      Http.serve ~stop ~clock ~request_timeout ~max_connections m listening);
+  let client = Cohttp_eio.Client.make ~https:None net in
+  let unix_base = "httpunix://" ^ Uri.pct_encode sock in
+  let call ?(meth = `GET) ?(headers = []) path =
+    let uri = Uri.of_string (unix_base ^ path) in
+    let headers = Cohttp.Header.of_list ([ ("host", "localhost"); ("connection", "close") ] @ headers) in
+    let resp, rbody = Cohttp_eio.Client.call client ~sw ~headers meth uri in
+    let buf = Buffer.create 256 in
+    Eio.Flow.copy rbody (Eio.Flow.buffer_sink buf);
+    (Cohttp.Code.code_of_status (Cohttp.Response.status resp), Buffer.contents buf)
+  in
+  Fun.protect
+    ~finally:(fun () ->
+      Eio.Promise.resolve stop_u ();
+      (try Unix.rmdir dir with _ -> ()))
+    (fun () -> f ~clock call)
+
+let test_socket_handler_timeout () =
+  let slow = ref true in
+  with_server_opts ~request_timeout:0.25
+    ~health_for_clock:(fun clock () ->
+      if !slow then (
+        Eio.Time.sleep clock 2.0;
+        Ok (`Assoc [ ("ok", `Bool true) ]))
+      else Ok (`Assoc [ ("ok", `Bool true) ]))
+    (fun ~clock call ->
+      let t0 = Eio.Time.now clock in
+      let st, body = call "/kb/health" in
+      let elapsed = Eio.Time.now clock -. t0 in
+      Alcotest.(check int) "slow /kb/health returns 503" 503 st;
+      Alcotest.(check bool) "returns quickly after timeout budget" true (elapsed < 1.5);
+      ignore body;
+      (* Authenticated route that exercises authenticate + handler too. *)
+      slow := true;
+      let st2, _ = call ~headers:[ ("authorization", "Bearer sk-kb-good") ] "/kb/health" in
+      Alcotest.(check int) "still 503 on repeated slow request" 503 st2;
+      (* After timeouts, server must keep serving normal requests immediately. *)
+      slow := false;
+      let st3, _ = call "/kb/health" in
+      Alcotest.(check int) "server healthy after timeouts" 200 st3)
+
+let test_socket_max_connections () =
+  let active = ref 0 in
+  let max_seen = ref 0 in
+  with_server_opts ~max_connections:2
+    ~health_for_clock:(fun clock () ->
+      active := !active + 1;
+      if !active > !max_seen then max_seen := !active;
+      Eio.Time.sleep clock 0.15;
+      active := !active - 1;
+      Ok (`Assoc [ ("ok", `Bool true) ]))
+    (fun ~clock:_ call ->
+      Eio.Fiber.all (List.init 8 (fun _ -> fun () -> ignore (call "/kb/health"))) |> ignore;
+      Alcotest.(check int) "at most 2 handlers overlap" 2 !max_seen)
+
 let () =
   Alcotest.run "agentkb http"
     [
@@ -437,5 +514,12 @@ let () =
           Alcotest.test_case "val json" `Quick test_val_json;
           Alcotest.test_case "memory wake ok" `Quick test_memory_wake_ok;
         ] );
-      ("socket", [ Alcotest.test_case "roundtrip" `Quick test_socket_roundtrip ]);
+      ( "socket",
+        [
+          Alcotest.test_case "roundtrip" `Quick test_socket_roundtrip;
+          Alcotest.test_case "slow handler times out with 503 and server recovers" `Quick
+            test_socket_handler_timeout;
+          Alcotest.test_case "max_connections bounds concurrent handlers" `Quick
+            test_socket_max_connections;
+        ] );
     ]

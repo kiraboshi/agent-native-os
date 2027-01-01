@@ -225,6 +225,8 @@ val listen :
 val serve :
   ?stop:unit Eio.Promise.t ->
   ?clock:_ Eio.Time.clock ->
+  ?request_timeout:float ->
+  ?max_connections:int ->
   meta -> [> [> `Generic ] Eio.Net.listening_socket_ty ] Eio.Resource.t -> unit
 
 (** Parse the [bind] configuration value. *)
@@ -233,3 +235,4 @@ val listen_address : string -> [ `Unix of string | `Tcp of string * int ]
 val max_body_bytes : int
 val max_header_bytes : int
 val handler_timeout_seconds : float
+val default_max_connections : int

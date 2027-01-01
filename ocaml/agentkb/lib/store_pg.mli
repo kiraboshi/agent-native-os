@@ -20,5 +20,10 @@ val connect :
   pool_size:int ->
   t
 
+(** Run [sql] on [st]'s current connection (the pinned transaction
+    connection inside [with_tx], a pooled connection otherwise). Raises
+    [Store_sig.Pg_error] on SQLSTATE/driver errors. *)
+val exec : t -> string -> Pgx.row list
+
 (** Index name for one base and generation: [ix_kn_bm25t_<kb hex>_g<gen>]. *)
 val bm25_index_name : string -> int -> string

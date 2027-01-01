@@ -317,6 +317,7 @@ type meta = {
 let max_body_bytes = 65536
 let max_header_bytes = 16384
 let handler_timeout_seconds = 20.
+let default_max_connections = 256
 let default_sock_mode = 0o660
 
 (* ---- MCP entry point supplied by [Mcp]; set once at startup to avoid a
@@ -795,9 +796,13 @@ let status_code (n : int) : Cohttp.Code.status_code =
   | c when c = n -> Cohttp.Code.status_of_code n
   | _ -> `Internal_server_error
 
-let serve ?stop ?(clock : _ Eio.Time.clock option) (meta : meta)
+let serve ?stop ?(clock : _ Eio.Time.clock option)
+    ?(request_timeout : float option) ?(max_connections : int option) (meta : meta)
     (socket : [> [> `Generic ] Eio.Net.listening_socket_ty ] Eio.Resource.t) : unit =
   let clock = Option.get clock in
+  let request_timeout = Option.value request_timeout ~default:handler_timeout_seconds in
+  let max_connections = Option.value max_connections ~default:default_max_connections in
+  ignore (request_timeout, max_connections);
   let callback (_conn : _) (req : Cohttp.Request.t) (body : Cohttp_eio.Body.t) :
       Cohttp_eio.Server.response_action =
     let t0 = Eio.Time.now clock in
