@@ -29,7 +29,8 @@ import threading
 from typing import Any
 
 from . import coin, psbt
-from .chain import BitcoindChain, ChainRPCError
+from .adapter import ChainAdapter
+from .chain import ChainRPCError
 from .errors import TreasuryError
 from .ledger import Ledger, ROOT_ACCOUNT_ID
 from .signers import HotPoolSigner
@@ -47,7 +48,7 @@ DEFAULT_FEE_RATE_SAT_VB = 2
 
 class TreasuryService:
     def __init__(
-        self, *, ledger: Ledger, chain: BitcoindChain, signer: HotPoolSigner,
+        self, *, ledger: Ledger, chain: ChainAdapter, signer: HotPoolSigner,
         max_fee_rate_sat_vb: int = 50, default_fee_rate_sat_vb: int = DEFAULT_FEE_RATE_SAT_VB,
         auth_ttl_seconds: int = 300,
     ):
@@ -81,7 +82,7 @@ class TreasuryService:
         info = self.chain.assert_chain()
         chain_ok = self.ledger.verify_chain()["ok"]
         solv = self.ledger.solvency_snapshot(verify=False)
-        return {
+        out = {
             "service": "treasuryd",
             "network": self.chain.network,
             "chain": info.get("chain"),
@@ -89,6 +90,10 @@ class TreasuryService:
             "audit_ok": chain_ok,
             "solvency_ok": bool(chain_ok and solv["accounting_identity_ok"] and solv["solvency_ok"]),
         }
+        meta = getattr(self.chain, "currency_metadata", None)
+        if callable(meta):
+            out["currency"] = meta()
+        return out
 
     def _tracked_scripts(self) -> set[str]:
         return {
