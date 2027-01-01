@@ -85,6 +85,7 @@ install_code() {
   tar -C "$REPO" \
     --exclude=.git --exclude=runtime --exclude=hosts \
     --exclude='evidence/demo-*' --exclude='evidence/collect-*' \
+    --exclude='evidence/record-*' \
     --exclude='*.pyc' --exclude='__pycache__' \
     --owner=root --group=root -cf - . | tar -C "$HOME_DIR" -xf -
   chmod 0755 "$HOME_DIR" "$HOME_DIR/bin" "$HOME_DIR/src" "$HOME_DIR/scripts"

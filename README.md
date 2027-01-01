@@ -267,6 +267,7 @@ agentos --agent-id <id> session cua --session session-201 --tool list_windows --
 agentos --agent-id <id> session exec --session session-201 -- sh -c 'id; ls /home'
 agentos --agent-id <id> browser cdp --session session-201 --method Page.navigate --params-json '{"url":"https://example.com"}'
 agentos --agent-id <id> session demo --session session-201
+agentos --agent-id <id> session record --session session-201 --duration 10 --out ./clip.mp4
 agentos --agent-id <id> session stop --session session-201   # or: destroy
 agentos --agent-id <id> session list
 agentos task create --label "my desktop"    # task-shaped aliases
@@ -302,6 +303,75 @@ The broker audits every operation to the central audit chain
 (`agentctl audit verify --central`), and `agentos doctor` checks the state
 dir, toolchain, binaries (including `bwrap`), socket, units, group, sessions,
 audit chain and orphan session dirs.
+
+### Recording session displays to video (`session record` / `agentctl record`)
+
+One command on the host records a session's X display to a verified H.264 MP4
+file — no root required on the client, no grants or display changes needed:
+
+```sh
+# Record your agent's current session for 10s (default), save to ./clip.mp4:
+agentos --agent-id <your-id> session record --out ./clip.mp4
+
+# Record a specific session or display for 5s at 60 fps:
+agentos session record --session session-201 --duration 5 --fps 60 --out ./clip.mp4
+agentos record --display 201 --duration 5 --out ./clip.mp4   # top-level alias
+
+# Local controller CLI (runs as root on host; Python fallback and OCaml identical):
+agentctl record --session session-201 --duration 10 --out /tmp/session-201.mp4
+```
+
+- **Targets and options:** `agentos session record` accepts `--session ID`,
+  `--display N`, or `--agent-id ID` (or defaults to the calling agent's current
+  session). `--duration` defaults to 10s (broker range 1..600s; controller range
+  0.5..3600s), `--fps` 1..120 (default 30), `--size WxH` (default: session screen
+  size), `--preset` (default `veryfast`), `--crf` (default 23), `--threads`
+  (default 2), `--no-cursor`, and `--out PATH`. Omitting `--out` leaves the MP4
+  at the broker archive path returned in `path` (under
+  `<state>/evidence/record-<session>-<ts>/screen.mp4`). For local `agentctl record`,
+  `--out` defaults to `<root>/evidence/record-<session>-<ts>/screen.mp4` and
+  omitting `--session` records the newest session.
+- **Output and exit codes:** both commands print JSON to stdout and exit 0 only
+  when the recording was verified. Unlike `session exec`, broker `session.record`
+  returns outer `ok: true` only when the recording succeeded (otherwise broker
+  `ok: false` with an `error` message and client exit 1). The controller writes ffmpeg output to a
+  controller-owned staging directory (`<session>/.recordings/...`, mode 0755,
+  mounted inside the session sandbox; only the pre-created `capture.mp4` inode is
+  handed to the service account, never the staging directories), checks ISO-BMFF `ftyp`/
+  `moov`/`mdat` boxes and decodes every frame with `ffprobe -count_frames`
+  (`nb_read_frames > 0`), then atomically renames to `--out` (mode `0644`) — a
+  failed or 48-byte header-only capture never overwrites `--out`. `agentos`
+  `--out` is a client-side copy of the broker-owned file (never a path passed to
+  root `ffmpeg`), so a non-root user can write anywhere in their own home and
+  cannot make the broker overwrite arbitrary root files. `result`/`frames`,
+  `width`, `height`, `duration`, `bytes` and `path` (or `output` for local copy)
+  are in the JSON; `session` also audits `record_start`/`record_complete` and the
+  broker audits `broker_session_record`.
+- **Why x11grab instead of OBS native XSHM / MIT-SHM:** every session child runs
+  in its own `bwrap --unshare-ipc` with a private `/dev/shm`, while Xvfb has its
+  own IPC namespace. MIT-SHM SysV segments do not cross IPC namespaces, so OBS's
+  XSHM input gets `BadShmSeg` and silently records black video. FFmpeg's
+  `x11grab` automatically falls back to non-SHM `xcb_get_image` (cheap: ~11–16%
+  of one core just to grab at 60–120 fps at 1280x800; 30 fps `veryfast` encode is
+  ~44% of one core with `-threads 2`). `-t` bounds capture inside ffmpeg, `'q'`
+  over the inherited stdin pipe stops inner ffmpeg cleanly on early abort, and
+  timeout escalates to SIGKILL of the whole process group, so stopping a capture
+  never leaves an orphaned ffmpeg or an unfinalized MP4.
+- **Audio:** broker sessions do not run a PulseAudio/PipeWire server today, so
+  `record` produces video-only MP4s.
+- **Streaming to OBS:** for a file-based OBS source, point a Media Source at the
+  finished MP4 (or the archive path). For continuous live OBS ingest rather than
+  bounded clips, run `ffmpeg -f x11grab ... -f mpegts` per connection behind a
+  Unix-domain socket bridge inside the session and ingest in OBS via a Media
+  Source with `input = "unix:///path/bridge.sock"`, `input_format = "mpegts"`,
+  `is_local_file = false` (OBS `ffmpeg_source` links libavformat with `unix://`
+  support; `ffmpeg_source` `input_format="x11grab"` is not built in nixpkgs OBS).
+- **`demo` recording fix:** `demo`'s `screen-recording.mp4` now uses the same
+  recorder helpers (toolchain-resolved realpath `ffmpeg`, `'q'` on stdin pipe +
+  process-group kill instead of SIGINT to the bwrap wrapper PID, `-t 900` safety
+  cap, service-account ownership of `out_dir` in OCaml too). A missing,
+  zero-byte or unfinalized/undecodable MP4 now fails `demo` (`ok: false`, listed in
+  `missing_evidence` or `invalid_evidence`) instead of passing on `st_size > 0`.
 
 ## Nested hosts
 

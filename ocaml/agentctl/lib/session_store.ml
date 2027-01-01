@@ -79,8 +79,11 @@ let newest_session_id runtime =
       Sys.readdir dir |> Array.to_list
       |> List.filter_map (fun sid ->
              let p = State_store.session_state_path runtime sid in
-             if Sys.file_exists p then Some (p, sid) else None)
+             try
+               let st = Unix.stat p in
+               if st.Unix.st_kind = Unix.S_REG then Some (st.Unix.st_mtime, sid) else None
+             with Unix.Unix_error _ -> None)
     in
-    match List.sort (fun (a, _) (b, _) -> compare (Unix.stat b).st_mtime (Unix.stat a).st_mtime) cands with
+    match List.sort (fun (ma, _) (mb, _) -> Stdlib.compare mb ma) cands with
     | (_, sid) :: _ -> Some sid
     | [] -> None

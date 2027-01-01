@@ -1280,3 +1280,9 @@
  (name test_audit_append)
  (modules test_audit_append)
  (libraries agentctl_core yojson unix str))
+
+
+(test
+ (name test_session_record_service)
+ (modules test_session_record_service)
+ (libraries agentctl_core yojson unix str))
