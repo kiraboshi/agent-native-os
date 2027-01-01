@@ -84,6 +84,11 @@ module Make (S : Store_sig.S) : sig
   val list_bases : t -> token:Store_sig.token -> (Yojson.Safe.t, Err.t) result
   (** Library bases, plus the memory bases the token may read. *)
 
+  val remove_base : t -> token:Store_sig.token -> kb:string -> (Yojson.Safe.t, Err.t) result
+  (** Retire one base (needs [Admin_register]): sets [removed_at] and
+      [source_status = "removed"]; it is hidden from lists and denied for
+      reads. Its rows and the content ledger stay. *)
+
   val get_base : t -> token:Store_sig.token -> kb:string -> (Yojson.Safe.t, Err.t) result
   (** The base manifest ([KbManifest] shape + [class], [authority], [base],
       [generation]). *)

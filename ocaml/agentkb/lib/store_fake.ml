@@ -214,6 +214,30 @@ let set_source_revision (st : t) ~(base_id : string) (rev : string) : (unit, Err
           Ok ()
       | None -> Error (Err.make Err.Unknown_base ("base not found: " ^ base_id)))
 
+let mark_source_synced (st : t) ~(base_id : string) : (unit, Err.t) result =
+  locked st (fun () ->
+      match Hashtbl.find_opt st.data.bases base_id with
+      | Some b ->
+          Hashtbl.replace st.data.bases base_id { b with source_status = "synced" };
+          Ok ()
+      | None -> Error (Err.make Err.Unknown_base ("base not found: " ^ base_id)))
+
+let remove_base (st : t) (id_or_name : string) : (base, Err.t) result =
+  locked st (fun () ->
+      let by_name = Hashtbl.fold (fun _ x acc -> if x.name = id_or_name then Some x else acc) st.data.bases None in
+      match by_name with
+      | Some b ->
+          let b' = { b with removed_at = (match b.removed_at with Some _ -> b.removed_at | None -> Some (now ())); source_status = "removed" } in
+          Hashtbl.replace st.data.bases b.id b';
+          Ok b'
+      | None -> (
+          match Hashtbl.find_opt st.data.bases id_or_name with
+          | Some b ->
+              let b' = { b with removed_at = (match b.removed_at with Some _ -> b.removed_at | None -> Some (now ())); source_status = "removed" } in
+              Hashtbl.replace st.data.bases b.id b';
+              Ok b'
+          | None -> Error (Err.make Err.Unknown_base ("base not found: " ^ id_or_name))))
+
 (* ---- generations ---- *)
 
 let create_generation (st : t) (g : generation) : (generation, Err.t) result =

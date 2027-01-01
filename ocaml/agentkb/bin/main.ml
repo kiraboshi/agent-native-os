@@ -216,6 +216,18 @@ let project_cmd cfg action arg =
       | None -> fail "usage: agentkb project remove <id>")
   | other -> fail "unknown project action: %s" other
 
+(* ---- base --------------------------------------------------------------- *)
+
+let base_cmd cfg action arg =
+  match action with
+  | "remove" -> (
+      match arg with
+      | Some kb ->
+          authed cfg (fun _store svc token ->
+              json_out (die_err (Service.Pg.remove_base svc ~token ~kb)))
+      | None -> fail "usage: agentkb base remove <kb>")
+  | other -> fail "unknown base action: %s" other
+
 (* ---- token -------------------------------------------------------------- *)
 
 let cap_names =
@@ -508,6 +520,12 @@ let project_t =
     $ Arg.(required & pos 0 (some string) None & info [] ~docv:"ACTION" ~doc:"add | list | remove")
     $ Arg.(value & pos 1 (some string) None & info [] ~docv:"ARG"))
 
+let base_t =
+  Term.(
+    const base_cmd $ cfg_term
+    $ Arg.(required & pos 0 (some string) None & info [] ~docv:"ACTION" ~doc:"remove")
+    $ Arg.(value & pos 1 (some string) None & info [] ~docv:"ARG"))
+
 let caps_t =
   Arg.(value & opt_all string [] & info [ "cap" ] ~docv:"CAP" ~doc:"Capability (repeatable).")
 
@@ -573,6 +591,7 @@ let cmd =
     Cmd.v (info "migrate" "Apply schema migrations.") migrate_t;
     Cmd.v (info "doctor" "Check database connectivity and schema version (exit 0/1).") doctor_t;
     Cmd.v (info "project" "Register, list or remove projects.") project_t;
+    Cmd.v (info "base" "Retire a knowledge base.") base_t;
     Cmd.v (info "token" "Mint, revoke or list tokens.") token_t;
     Cmd.v (info "sync" "Sync a library base from Git.") sync_t;
     Cmd.v (info "rebuild" "Enqueue a full rebuild of a base.") rebuild_t;

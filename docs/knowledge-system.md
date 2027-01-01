@@ -100,6 +100,27 @@ from harnesses that do not nudge — and sessions of a closed DSH — are indexe
 too). `POST /kb/v1/memory/sync` and `agentkb memory-sync` enqueue the same
 job; the service dedupes an already-queued sync.
 
+**Per-project memory bases (`<slug>-sessions`) are legacy.** Since the
+2026-12-30 central-sessions ruling every transcript goes to the one central
+`sessions` base and `project` is a turn-metadata dimension; the indexer falls
+back to a `<slug>-sessions` base only when no central base exists. A legacy
+base left over from before the ruling is retired with `agentkb base remove
+<kb>` (or `DELETE /kb/v1/bases/<kb>`, `admin:register`): `removed_at` is set
+and `source_status` becomes `removed`, so it is hidden from lists and denied
+for reads while its rows stay. `proj-sessions` was such a leftover — the
+synthetic `session-eval-0001` fixture from `/home/kirakira/code/.agentkb-fixture/proj`
+— and is retired; it is not a scope for real project memory.
+
+### Manifest stats
+
+A base manifest's `stats` describe the documents of its active generation:
+`pageCount` is the number of indexed documents and `wordCount` their words.
+A library's documents are pages (area `pages`), counted with the hypertext
+word counts; a memory base's documents are turns (area `turns`, no hypertext),
+so its `pageCount` is the turn count and its `wordCount` is the sum of
+`Markdown.word_count` over the turn content. A memory base's `sourceStatus`
+becomes `synced` after a memory-sync pass has run.
+
 ### Turn summaries
 
 `Turn_summary` (pure OCaml, no model call) produces a deterministic one-line
@@ -150,7 +171,7 @@ sync, memory wake. Transport is a unix socket or TCP; auth is
 
 ### CLI
 
-`agentkb serve | migrate | doctor | project | token | sync | rebuild | search |
+`agentkb serve | migrate | doctor | project | base | token | sync | rebuild | search |
 keyword | show | links | clusters | stats | memory-sync | sql | mcp`.
 
 ### References
