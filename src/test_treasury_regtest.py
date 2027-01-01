@@ -420,6 +420,201 @@ class TreasuryHttpAndChainE2ETests(LiveTreasuryRegtestBase):
         s = self.ok("POST", "/admin/sync", self.admin_tok, {})
         self.assertTrue(s["settled_equilibrium"], s)
 
+    def test_onchain_one_output_no_change_exact_fee_and_equilibrium(self) -> None:
+        to_addr, to_spk = self.ext_recipient_address()
+        root_tok = self.token_for(ROOT_ACCOUNT_ID)
+
+        # Part A: default auto limit (0) -> human-approved flow isolates Fix 1 on live chain.
+        # Fund 10_000 UTXO (selected first by value DESC) plus a 3_000 UTXO left untouched
+        # so account balance also covers the conservative max_fee_sats approval cap.
+        self.fund_account_onchain(ROOT_ACCOUNT_ID, 10_000, mine=False)
+        self.fund_account_onchain(ROOT_ACCOUNT_ID, 3_000, mine=True)
+        cands = self.ledger.list_available_pool_utxos(min_confirmations=1)
+        self.assertEqual([u["value_sats"] for u in cands], [10_000, 3_000])
+        p = self.ok("POST", "/v1/pay", root_tok, {
+            "to_address": to_addr, "amount_sats": 9_700, "idempotency_key": "rt-nochange-req1"})
+        self.assertEqual(p["status"], "pending_approval")
+        self.ok("POST", "/admin/authorizations/decision", self.admin_tok,
+                {"authorization_id": p["authorization_id"], "decision": "approved"})
+        ex1 = self.ok("POST", "/v1/pay", root_tok, {
+            "authorization_id": p["authorization_id"], "idempotency_key": "rt-nochange-exec1"})
+        self.assertEqual(ex1["status"], "executed")
+        self.assertEqual(ex1["fee_sats"], 300)
+        self.assertEqual(ex1["balance_sats"], 3_000)
+        tx1 = coin.parse_tx(bytes.fromhex(self.node.rpc("getrawtransaction", [ex1["txid"], False])))
+        self.assertEqual(len(tx1.vin), 1)
+        self.assertEqual(len(tx1.vout), 1)
+        self.assertEqual(tx1.vout[0].value_sats, 9_700)
+        self.assertEqual(tx1.vout[0].script_pubkey, to_spk)
+        self.mine_and_sync(1)
+        s1 = self.ok("POST", "/admin/sync", self.admin_tok, {})
+        self.assertTrue(s1["settled_equilibrium"], s1)
+        self.assertEqual(s1["unexplained_vanished_sats"], 0, s1)
+        self.assertEqual(s1["chain_utxo_sats"], 3_000)
+        self.assertEqual(s1["liabilities_sats"], 3_000)
+
+        # Part B: auto limit set via /admin/limits -> direct 1-output path (Fix 1 + Fix 5).
+        lim = self.ok("POST", "/admin/limits", self.admin_tok,
+                      {"account_id": ROOT_ACCOUNT_ID, "max_external_auto_sats": 50_000})
+        self.assertEqual(lim["auto_external_limit_sats"], 50_000)
+        self.fund_account_onchain(ROOT_ACCOUNT_ID, 10_000)
+        cands2 = self.ledger.list_available_pool_utxos(min_confirmations=1)
+        self.assertEqual([u["value_sats"] for u in cands2], [10_000, 3_000])
+        ex = self.ok("POST", "/v1/pay", root_tok, {
+            "to_address": to_addr, "amount_sats": 9_700, "idempotency_key": "rt-nochange-0001"})
+        self.assertEqual(ex["status"], "executed")
+        self.assertEqual(ex["amount_sats"], 9_700)
+        self.assertEqual(ex["fee_sats"], 300)  # 10_000 - 9_700 actual miner fee
+        self.assertEqual(ex["balance_sats"], 3_000)
+        self.assertEqual(ex["confirmations"], 0)
+
+        tx = coin.parse_tx(bytes.fromhex(self.node.rpc("getrawtransaction", [ex["txid"], False])))
+        self.assertEqual(len(tx.vin), 1)
+        self.assertEqual(len(tx.vout), 1)
+        self.assertEqual(tx.vout[0].value_sats, 9_700)
+        self.assertEqual(tx.vout[0].script_pubkey, to_spk)
+        prepared = self.ledger.get_prepared_by_txid(ex["txid"])
+        self.assertEqual(prepared["change_sats"], 0)
+        self.assertEqual(prepared["change_outputs"], [])
+        self.assertEqual(prepared["fee_sats"], 300)
+
+        self.mine_and_sync(1)
+        solv = self.ok("GET", "/admin/solvency", self.admin_tok)
+        self.assertTrue(solv["solvency_ok"], solv)
+        self.assertEqual(solv["liabilities_sats"], 3_000)
+        self.assertEqual(solv["surplus_sats"], 0)
+        # Chain sync reports full settled equilibrium / zero vanished UTXOs.
+        s = self.ok("POST", "/admin/sync", self.admin_tok, {})
+        self.assertTrue(s["settled_equilibrium"], s)
+        self.assertTrue(s["full_reserve_backed"], s)
+        self.assertEqual(s["chain_utxo_sats"], 3_000)
+        self.assertEqual(s["liabilities_sats"], 3_000)
+        self.assertEqual(s["unexplained_vanished_sats"], 0, s)
+        self.assertEqual(s["unexplained_vanished_outpoints"], [])
+        self.assertTrue(self.ledger.verify_chain()["ok"])
+
+    def test_onchain_auto_external_limit_admin_create_and_update_boundaries(self) -> None:
+        created = self.ok("POST", "/admin/accounts", self.admin_tok, {
+            "label": "auto-live", "max_external_auto_sats": 300_000, "issue_token": False})["account"]
+        acct_id = created["account_id"]
+        self.assertEqual(created["auto_external_limit_sats"], 300_000)
+        tok = self.token_for(acct_id)
+        me = self.ok("GET", "/v1/me", tok)["account"]
+        self.assertEqual(me["auto_external_limit_sats"], 300_000)
+        self.fund_account_onchain(acct_id, 3_000_000)
+        to_addr, _ = self.ext_recipient_address()
+
+        below = self.ok("POST", "/v1/pay", tok, {
+            "to_address": to_addr, "amount_sats": 200_000, "idempotency_key": "rt-auto-below-01"})
+        self.assertEqual(below["status"], "executed")
+        self.assertEqual(below["balance_sats"], 3_000_000 - 200_000 - below["fee_sats"])
+        self.mine_and_sync(1)
+
+        at = self.ok("POST", "/v1/pay", tok, {
+            "to_address": to_addr, "amount_sats": 300_000, "idempotency_key": "rt-auto-atlim-01"})
+        self.assertEqual(at["status"], "executed")
+        self.mine_and_sync(1)
+
+        bal_before = self.ledger.get_account(acct_id)["balance_sats"]
+        above = self.ok("POST", "/v1/pay", tok, {
+            "to_address": to_addr, "amount_sats": 300_001, "idempotency_key": "rt-auto-above-01"})
+        self.assertEqual(above["status"], "pending_approval")
+        self.assertEqual(above["fee_sats"], 0)
+        self.assertIn("authorization_id", above)
+        self.assertEqual(self.ledger.get_account(acct_id)["balance_sats"], bal_before)
+        self.assertEqual(self.ledger.list_unsettled_payouts(), [])
+
+        # Admin resetting limit to 0 restores default approval requirement; raising works again.
+        self.ok("POST", "/admin/limits", self.admin_tok,
+                {"account_id": acct_id, "max_external_auto_sats": 0})
+        z = self.ok("POST", "/v1/pay", tok, {
+            "to_address": to_addr, "amount_sats": 1, "idempotency_key": "rt-auto-zero-0001"})
+        self.assertEqual(z["status"], "pending_approval")
+        self.ok("POST", "/admin/limits", self.admin_tok,
+                {"account_id": acct_id, "max_external_auto_sats": 250_000})
+        direct = self.ok("POST", "/v1/pay", tok, {
+            "to_address": to_addr, "amount_sats": 250_000, "idempotency_key": "rt-auto-raised-01"})
+        self.assertEqual(direct["status"], "executed")
+        self.mine_and_sync(1)
+        solv = self.ok("GET", "/admin/solvency", self.admin_tok)
+        self.assertTrue(solv["solvency_ok"], solv)
+        self.assertTrue(self.ledger.verify_chain()["ok"])
+
+    def test_onchain_direct_external_uncertain_broadcast_reserves_until_recovery(self) -> None:
+        self.fund_account_onchain(ROOT_ACCOUNT_ID, 20_000_000)
+        aid = self.ok("POST", "/admin/allocate", self.admin_tok, {
+            "parent_account_id": ROOT_ACCOUNT_ID, "child_ref": "direct-unc",
+            "amount_sats": 2_000_000, "idempotency_key": "admin-fund-dunc-01"})["to_account_id"]
+        self.ok("POST", "/admin/limits", self.admin_tok,
+                {"account_id": aid, "max_external_auto_sats": 1_000_000})
+        tok = self.token_for(aid)
+        root_tok = self.token_for(ROOT_ACCOUNT_ID)
+        to_addr, _ = self.ext_recipient_address()
+
+        orig_broadcast = self.chain.broadcast_tx
+        orig_mempool_has = self.chain.mempool_has
+
+        def fake_broadcast(tx_hex: str, expected_txid: str | None = None) -> str:
+            txid = orig_broadcast(tx_hex, expected_txid)
+            raise TreasuryError("chain_rpc_unreachable", "simulated direct post-broadcast drop", status=503)
+
+        self.chain.broadcast_tx = fake_broadcast  # type: ignore[method-assign]
+        self.chain.mempool_has = lambda _t: False  # type: ignore[method-assign]
+        try:
+            st, resp = self.req("POST", "/v1/pay", tok, {
+                "to_address": to_addr, "amount_sats": 600_000, "idempotency_key": "direct-unc-rt-0001"})
+        finally:
+            self.chain.broadcast_tx = orig_broadcast  # type: ignore[method-assign]
+            self.chain.mempool_has = orig_mempool_has  # type: ignore[method-assign]
+        self.assertEqual(st, 503, resp)
+        self.assertEqual(resp["error"]["code"], "payout_outcome_uncertain")
+
+        unsettled = self.ledger.list_unsettled_payouts()
+        self.assertEqual(len(unsettled), 1)
+        self.assertIsNone(unsettled[0]["authorization_id"])  # direct external payout (no auth)
+        txid = unsettled[0]["txid"]
+        fee = int(unsettled[0]["fee_sats"])
+        reserved = 600_000 + fee
+
+        # Tx is in mempool, prepared row unresolved: balance not yet debited, exact debit reserved.
+        self.assertEqual(self.ledger.get_account(aid)["balance_sats"], 2_000_000)
+        pub = self.ledger.public_account(aid)
+        self.assertEqual(pub["reserved_sats"], reserved)
+        self.assertEqual(pub["available_sats"], 2_000_000 - reserved)
+        self.assertEqual(self.ok("GET", "/v1/me", tok)["account"]["reserved_sats"], reserved)
+
+        # pay_internal and parent reclaim cannot steal funds needed to settle the on-chain tx,
+        # while the exact unreserved excess (2_000_000 - reserved) CAN be spent.
+        excess = 2_000_000 - reserved
+        self.err(409, "POST", "/v1/pay", tok, {
+            "to_account_id": ROOT_ACCOUNT_ID, "amount_sats": excess + 1,
+            "idempotency_key": "steal-dir-res-01"})
+        self.err(409, "POST", "/v1/reclaim", root_tok, {
+            "child_account_id": aid, "amount_sats": excess + 1,
+            "idempotency_key": "recl-dir-res-001"})
+        spent_excess = self.ok("POST", "/v1/pay", tok, {
+            "to_account_id": ROOT_ACCOUNT_ID, "amount_sats": excess,
+            "idempotency_key": "excess-dir-res-01"})
+        self.assertEqual(spent_excess["status"], "executed")
+        self.assertEqual(self.ledger.get_account(aid)["balance_sats"], reserved)
+        self.err(409, "POST", "/v1/pay", tok, {
+            "to_account_id": ROOT_ACCOUNT_ID, "amount_sats": 1, "idempotency_key": "steal-dir-res-02"})
+
+        # Retry same direct payment idempotency_key -> recovers exact txid and settles once.
+        ex = self.ok("POST", "/v1/pay", tok, {
+            "to_address": to_addr, "amount_sats": 600_000, "idempotency_key": "direct-unc-rt-0001"})
+        self.assertEqual(ex["status"], "executed")
+        self.assertEqual(ex["txid"], txid)
+        self.assertEqual(ex["fee_sats"], fee)
+        self.assertEqual(ex["balance_sats"], 0)  # exact single debit of amount+fee after excess spent
+        self.assertEqual(self.ledger.list_unsettled_payouts(), [])
+
+        s = self.mine_and_sync(1)
+        self.assertTrue(s["settled_equilibrium"], s)
+        self.assertEqual(s["chain_utxo_sats"], s["liabilities_sats"])
+        self.assertTrue(self.ledger.solvency_snapshot()["solvency_ok"])
+        self.assertTrue(self.ledger.verify_chain()["ok"])
+
     def test_hardware_psbt_topup_import_and_recipient_substitution_defense(self) -> None:
         # Human external wallet (stands for SeedSigner/Keycard funding the reserve) builds & signs a PSBT
         # paying ONLY the pool root Taproot address -> import-signed verifies & broadcasts.

@@ -762,14 +762,28 @@ class Ledger:
 
     def _reserved_sats_tx(self, c: sqlite3.Connection, aid: str,
                           now_wall_ms: int, exclude_auth_id: str | None = None) -> int:
-        q = ("SELECT COALESCE(SUM(max_debit_sats), 0) AS s FROM authorizations "
-             "WHERE account_id = ? AND state IN ('approved', 'bundle_active') AND expires_at_ms > ?")
-        params: list[Any] = [aid, int(now_wall_ms)]
+        # Unresolved prepared payouts reserve their exact immutable debit (amount + fee)
+        # until settled or aborted, independent of authorization state or TTL.
+        qp = ("SELECT COALESCE(SUM(amount_sats + fee_sats), 0) AS s FROM prepared_payouts "
+              "WHERE payer_account_id = ? AND status = 'prepared'")
+        prep_params: list[Any] = [aid]
         if exclude_auth_id is not None:
-            q += " AND id <> ?"
-            params.append(exclude_auth_id)
-        r = c.execute(q, tuple(params)).fetchone()
-        return int(r["s"])
+            qp += " AND (authorization_id IS NULL OR authorization_id != ?)"
+            prep_params.append(exclude_auth_id)
+        prep_sum = int(c.execute(qp, tuple(prep_params)).fetchone()["s"])
+
+        # Remaining unexpired approved/bundle_active authorizations lock max_debit_sats;
+        # exclude those already holding a live 'prepared' row (counted above at exact debit).
+        qa = ("SELECT COALESCE(SUM(max_debit_sats), 0) AS s FROM authorizations "
+              "WHERE account_id = ? AND state IN ('approved', 'bundle_active') AND expires_at_ms > ? "
+              "AND NOT EXISTS (SELECT 1 FROM prepared_payouts pp "
+              "WHERE pp.authorization_id = authorizations.id AND pp.status = 'prepared')")
+        auth_params: list[Any] = [aid, int(now_wall_ms)]
+        if exclude_auth_id is not None:
+            qa += " AND id <> ?"
+            auth_params.append(exclude_auth_id)
+        auth_sum = int(c.execute(qa, tuple(auth_params)).fetchone()["s"])
+        return prep_sum + auth_sum
 
     def _spent_window_sats_tx(self, c: sqlite3.Connection, aid: str, now_ms: int, window_ms: int) -> int:
         r = c.execute(
@@ -784,7 +798,7 @@ class Ledger:
         limit_exclude_auth_id: str | None = None,
     ) -> None:
         if actor_row["status"] == "closed":
-            raise TreasuryError("account_closed", f"payer account {actor_row['account_id']} is closed", status=409)
+            raise TreasuryError("account_closed", f"payer account {actor_row['id']} is closed", status=409)
         inh = self._is_frozen_or_inherited_tx(c, actor_row["id"])
         if inh == "closed":
             raise TreasuryError("account_closed", "an ancestor budget is closed", status=409)
@@ -813,66 +827,86 @@ class Ledger:
                                     f"24h outflow limit {dl} exceeded (used {used})", status=403)
 
     # ------------------------------------------------------------------
-    # Full-reserve lazy TTL sweep: expired child's remaining balance goes back to direct parent.
+    # Full-reserve lazy TTL sweep: expired subtrees roll up to nearest non-expired ancestor.
 
     def _sweep_expired_tx(self, c: sqlite3.Connection, restrict_desc_of: str | None,
                           now_ms: int, now_wall_ms: int) -> list[dict]:
         if restrict_desc_of is None:
-            c_query = ("SELECT id, parent_id, balance_sats FROM accounts "
+            c_query = ("SELECT id FROM accounts "
                        "WHERE kind='account' AND is_root=0 AND status != 'closed' "
                        "AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?")
-            rows = c.execute(c_query, (now_wall_ms,)).fetchall()
+            cand_rows = c.execute(c_query, (now_wall_ms,)).fetchall()
         else:
             ids = self._subtree_ids_tx(c, restrict_desc_of)
             if not ids:
                 return []
             qm = ",".join("?" for _ in ids)
-            rows = c.execute(
-                f"SELECT id, parent_id, balance_sats FROM accounts WHERE kind='account' AND is_root=0 "
+            cand_rows = c.execute(
+                f"SELECT id FROM accounts WHERE kind='account' AND is_root=0 "
                 f"AND status != 'closed' AND expires_at_ms IS NOT NULL AND expires_at_ms <= ? "
                 f"AND id IN ({qm})", (now_wall_ms, *ids)).fetchall()
 
+        # Close the expired subtree closure: every non-root, non-clearing account under an
+        # expired budget (including non-expiring or later-expiring descendants) is closed
+        # together so no balance is ever stranded under a closed ancestor.
+        to_close: set[str] = set()
+        for cand in cand_rows:
+            for sub_id in self._subtree_ids_tx(c, cand["id"]):
+                if sub_id in to_close or sub_id == ROOT_ACCOUNT_ID or sub_id == CLEARING_ACCOUNT_ID:
+                    continue
+                row = self._get_row_tx(c, sub_id, include_enc=False)
+                if (row is None or row["kind"] != "account" or row["is_root"]
+                        or row["status"] == "closed"):
+                    continue
+                to_close.add(sub_id)
+
+        # Deepest-first so each account is closed once and never targets an intermediate
+        # account that is itself being closed in this sweep.
+        depth = {aid: len(self._ancestor_ids_tx(c, aid)) for aid in to_close}
+        ordered_ids = sorted(to_close, key=lambda aid: (-depth[aid], aid))
+
         events: list[dict] = []
-        # Order deepest node FIRST so expired intermediary parents roll all child sats
-        # back up towards non-expired ancestors cleanly; re-read balances in loop.
-        processed: set[str] = set()
-        uid_map = {r["id"]: self._ancestor_ids_tx(c, r["id"]) for r in rows}
-        ordered = sorted(rows, key=lambda r: len(uid_map[r["id"]]), reverse=True)
-        for candidate in ordered:
-            aid = candidate["id"]
-            if aid in processed:
+        for aid in ordered_ids:
+            cur = self._get_row_tx(c, aid, include_enc=False)
+            if cur is None or cur["status"] == "closed" or cur["is_root"] or cur["kind"] != "account":
                 continue
-            # Re-fetch fresh balance (parent of child may have already been closed in this sweep).
-            cur = c.execute("SELECT * FROM accounts WHERE id=?", (aid,)).fetchone()
-            if cur is None or cur["status"] == "closed":
-                processed.add(aid)
-                continue
-            exp_ms = cur["expires_at_ms"]
-            if exp_ms is None or int(exp_ms) > int(now_wall_ms):
-                processed.add(aid)
-                continue
+            # Nearest non-closed, non-expired ancestor not itself being closed in this sweep.
+            target_id: str | None = None
             pid = cur["parent_id"]
-            parent_row = c.execute("SELECT * FROM accounts WHERE id=?", (pid,)).fetchone()
+            while pid is not None and pid != CLEARING_ACCOUNT_ID:
+                anc = self._get_row_tx(c, pid, include_enc=False)
+                if anc is None:
+                    break
+                if (pid not in to_close and anc["kind"] == "account"
+                        and anc["status"] != "closed"
+                        and (anc["expires_at_ms"] is None
+                             or int(anc["expires_at_ms"]) > int(now_wall_ms))):
+                    target_id = pid
+                    break
+                pid = anc["parent_id"]
+            if target_id is None:
+                # Never close an account if no live target ancestor exists to hold its funds.
+                continue
             bal = int(cur["balance_sats"])
             jseq = None
-            if bal > 0 and parent_row is not None and parent_row["status"] != "closed":
+            if bal > 0:
                 jseq = self._post_journal_tx(
                     c, kind="expiry_reclaim",
-                    lines=[(aid, -bal), (pid, bal)],
-                    initiator_account_id=pid, related_account_id=aid,
+                    lines=[(aid, -bal), (target_id, bal)],
+                    initiator_account_id=target_id, related_account_id=aid,
                     amount_sats=bal, memo="automatic TTL clawback", now_ms=now_ms)
-            c.execute("UPDATE accounts SET status='closed', expires_at_ms=?, updated_at_ms=? WHERE id=?",
-                      (exp_ms if exp_ms is not None else now_ms, now_ms, aid))
-            processed.add(aid)
-            ev = {"child_account_id": aid, "from_account_id": aid, "to_account_id": pid,
-                  "reclaimed_sats": bal, "amount_sats": bal, "journal_seq": jseq, "reason": "ttl_expired"}
-            events.append(ev)
+            c.execute("UPDATE accounts SET status='closed', "
+                      "expires_at_ms=COALESCE(expires_at_ms, ?), updated_at_ms=? WHERE id=?",
+                      (now_wall_ms, now_ms, aid))
+            events.append({"child_account_id": aid, "from_account_id": aid,
+                           "to_account_id": target_id, "reclaimed_sats": bal,
+                           "amount_sats": bal, "journal_seq": jseq, "reason": "ttl_expired"})
         return events
 
     def sweep_expired(self) -> list[dict]:
         with self._txn() as c:
             nowms = self._now_ms()
-            return self._sweep_expired_tx(c, None, nowms, nowms)
+            return self._sweep_expired_tx(c, None, nowms, self._wall_ms())
 
     # ------------------------------------------------------------------
     # Token principals (capability-based authentication; never trust model body IDs)
@@ -1305,7 +1339,7 @@ class Ledger:
     def sweep_expired_for_root(self, restrict_root_id: str | None) -> list[dict]:
         with self._txn() as c:
             nowms = self._now_ms()
-            return self._sweep_expired_tx(c, restrict_root_id, nowms, nowms)
+            return self._sweep_expired_tx(c, restrict_root_id, nowms, self._wall_ms())
 
     def allocate(
         self, *, caller_account_id: str,
@@ -1621,18 +1655,35 @@ class Ledger:
         self, *, account_id: str, to_address: str, script_pubkey_hex: str,
         amount_sats: int, max_fee_sats: int, fee_rate_sat_vb: int,
         note: str = "", ttl_seconds: int = 300,
+        idempotency_key: str | None = None,
     ) -> dict:
         amount_sats = require_int_field(amount_sats, "amount_sats", minimum=1, maximum=MAX_SATS)
         max_fee_sats = require_int_field(max_fee_sats, "max_fee_sats", minimum=0, maximum=MAX_SATS)
         fee_rate_sat_vb = require_int_field(fee_rate_sat_vb, "fee_rate_sat_vb", minimum=1, maximum=1_000_000)
         ttl_seconds = require_int_field(ttl_seconds, "ttl_seconds", minimum=30, maximum=86_400)
         clean_note = self._clean_note(note)
+        idem_key = require_idempotency(idempotency_key) if idempotency_key is not None else None
         if amount_sats + max_fee_sats > MAX_SATS:
             raise TreasuryError("bad_request", "amount plus max fee exceeds supply bounds")
+        req_digest = hex_digest("ledger.create_external_authorization.v1", {
+            "account_id": account_id,
+            "to_address": str(to_address).lower(),
+            "script_pubkey_hex": str(script_pubkey_hex).lower(),
+            "amount_sats": int(amount_sats),
+            "max_fee_sats": int(max_fee_sats),
+            "fee_rate_sat_vb": int(fee_rate_sat_vb),
+            "note": clean_note,
+            "ttl_seconds": int(ttl_seconds),
+        }) if idem_key is not None else ""
         with self._txn() as c:
             acct = self._get_row_tx(c, account_id, include_enc=False)
             if acct is None or acct["kind"] != "account":
                 raise TreasuryError("not_found", "account not found", status=404)
+            if idem_key is not None:
+                cached = self._idem_get_tx(
+                    c, account_id, "create_external_authorization", idem_key, req_digest)
+                if cached is not None:
+                    return cached
             now_wall = self._wall_ms()
             now = self._now_ms()
             self._check_outflow_policy_tx(c, acct, amount_sats + max_fee_sats,
@@ -1678,7 +1729,11 @@ class Ledger:
                 "max_fee_sats": int(max_fee_sats), "expires_at_ms": exp_ms,
             }, now)
             row = c.execute("SELECT * FROM authorizations WHERE id=?", (auth_id,)).fetchone()
-            return self._public_auth_tx(row)
+            result = self._public_auth_tx(row)
+            if idem_key is not None:
+                self._idem_save_tx(c, account_id, "create_external_authorization",
+                                   idem_key, req_digest, result, now)
+            return result
 
     def get_authorization(self, authorization_id: str) -> dict | None:
         if not isinstance(authorization_id, str):

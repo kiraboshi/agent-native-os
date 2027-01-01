@@ -246,7 +246,8 @@ class TreasuryService:
             acct = self.ledger.get_account(caller_account_id, include_enc=False)
             if acct is None:
                 raise TreasuryError("not_found", "caller account not found", status=404)
-            auto_limit = int(acct.get("auto_external_limit_sats") or 0)
+            auto_limit = int(acct.get("auto_external_limit_sats",
+                                      acct.get("max_external_auto_sats")) or 0)
             clean_note = self.ledger._clean_note(note)
             if amount_sats <= auto_limit:
                 return self._execute_direct_external_unlocked(
@@ -259,7 +260,8 @@ class TreasuryService:
                 account_id=caller_account_id, to_address=to_address,
                 script_pubkey_hex=to_spk.hex(), amount_sats=int(amount_sats),
                 max_fee_sats=max_fee_cap, fee_rate_sat_vb=self.default_fee_rate_sat_vb,
-                note=clean_note, ttl_seconds=self.auth_ttl_seconds)
+                note=clean_note, ttl_seconds=self.auth_ttl_seconds,
+                idempotency_key=idem_key)
             return {
                 "status": "pending_approval",
                 "authorization_id": auth["authorization_id"],
@@ -393,18 +395,35 @@ class TreasuryService:
             out_vouts.append(coin.TxOut(change_sats, change_spk))
         fee_exact, vsize_exact = self._fee_for_tx(len(selected), out_vouts, fee_rate)
         input_sum = sum(int(u["value_sats"]) for u in selected)
-        change_sats = input_sum - amount_sats - fee_exact
-        if change_sats == 0 and len(out_vouts) == 2:
-            # All inputs spent exactly (no change output on chain).
-            out_vouts = [coin.TxOut(amount_sats, to_spk)]
+        if len(out_vouts) == 1:
+            # No change output on chain: the entire input remainder is miner fee.
+            change_sats = 0
             fee_exact = input_sum - amount_sats
             vsize_exact = self._fee_for_tx(len(selected), out_vouts, fee_rate)[1]
+        else:
+            change_sats = input_sum - amount_sats - fee_exact
+            if change_sats <= 0:
+                # Defensive: remainder is non-positive; drop change output entirely.
+                out_vouts = [coin.TxOut(amount_sats, to_spk)]
+                change_sats = 0
+                fee_exact = input_sum - amount_sats
+                vsize_exact = self._fee_for_tx(len(selected), out_vouts, fee_rate)[1]
+            else:
+                out_vouts[1] = coin.TxOut(change_sats, change_spk)
+        if fee_exact <= 0:
+            raise TreasuryError("invalid_fee",
+                                f"computed non-positive fee {fee_exact}", status=500)
         if fee_exact > max_fee_sats:
             raise TreasuryError("fee_cap_exceeded",
                                 f"computed fee {fee_exact} exceeds cap {max_fee_sats}")
         if fee_exact > vsize_exact * self.max_fee_rate_sat_vb:
             raise TreasuryError("fee_rate_cap_exceeded",
                                 f"effective fee rate {fee_exact}/{vsize_exact} exceeds policy")
+        if (len(out_vouts) not in (1, 2)
+                or sum(int(o.value_sats) for o in out_vouts) + fee_exact != input_sum
+                or change_sats != (int(out_vouts[1].value_sats) if len(out_vouts) == 2 else 0)):
+            raise TreasuryError("conservation_mismatch",
+                                "payout outputs, change and fee do not sum to inputs", status=500)
 
         # Cross-check live chain UTXO existence & value before signing (pool mirror could lag).
         tracked = self.ledger.tracked_addresses(include_root=True)
@@ -457,7 +476,7 @@ class TreasuryService:
                                 f"bitcoind mempool policy rejected tx: {acc.get('reject_reason')} "
                                 f"{acc.get('reject_details') or ''}".strip(), status=400)
         change_outputs = []
-        if change_sats > 0:
+        if len(out_vouts) == 2 and change_sats > 0:
             change_outputs.append({
                 "outpoint": f"{txid}:1", "value_sats": int(change_sats),
                 "script_pubkey_hex": change_spk_hex,

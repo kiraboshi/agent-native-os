@@ -69,6 +69,32 @@ class LedgerTestCase(unittest.TestCase):
         finally:
             c.close()
 
+    def fund_account_utxo(self, aid: str, sats: int, tag: str) -> tuple[str, str]:
+        """Credit a confirmed external UTXO directly at ``aid``'s Taproot address."""
+        acct = self.ledger.public_account(aid)
+        addr = acct["taproot_address"]
+        spk = coin.address_to_scriptpubkey(addr, "bcrt").hex()
+        op = (tag * 32)[:64] + ":0"
+        cur_pool = [
+            {"outpoint": r["outpoint"], "value_sats": int(r["value_sats"]),
+             "script_pubkey_hex": r["script_pubkey_hex"], "address": r["address"],
+             "confirmations": int(r["confirmations"])}
+            for r in self.ledger.db().execute("SELECT * FROM pool_utxos").fetchall()
+        ]
+        cur_pool.append({"outpoint": op, "value_sats": sats, "script_pubkey_hex": spk,
+                         "address": addr, "confirmations": 1})
+        rep = self.ledger.apply_chain_snapshot(cur_pool, chain_tip_height=100)
+        self.assertTrue(rep["solvency_ok"], rep)
+        return op, spk
+
+    def auth_requested_events(self) -> list[dict]:
+        out = []
+        for r in self.ledger.db().execute("SELECT body_json FROM audit_chain WHERE kind='event'").fetchall():
+            p = json.loads(r["body_json"])["payload"]
+            if p.get("type") == "authorization_requested":
+                out.append(p)
+        return out
+
     # ---------------- conservation & key/token secrecy ----------------
 
     def test_bootstrap_and_conservation(self) -> None:
@@ -534,6 +560,545 @@ class LedgerTestCase(unittest.TestCase):
         self.assertEqual(s2["journal_seq"], s["journal_seq"])
         self.assertEqual(self.ledger.get_account(ROOT_ACCOUNT_ID)["balance_sats"], 500_000 - 30_500)
         self.assertTrue(self.ledger.verify_chain()["ok"])
+
+    # ---------------- review-fix regressions: reservations & TTL subtree sweep ----------------
+
+    def test_direct_prepared_payout_reserves_exact_debit_across_spends_and_settle(self) -> None:
+        child = self.make_account("direct-payer")
+        op, child_spk = self.fund_account_utxo(child, 500_000, "c1")
+        dest_spk = coin.p2tr_script_from_output_key(coin.tap_tweak_pubkey(coin.pubkey_xonly_32(7777), None)).hex()
+
+        # Direct external payout (authorization_id=None) prepared during simulated uncertain broadcast.
+        fix = self._unsigned_payout_fixture(op, 500_000, 300_000, 500, dest_spk, child_spk)
+        res = self.ledger.reserve_payout(
+            payer_account_id=child, txid=fix["txid"], tx_hex=fix["tx_hex"],
+            inputs=[{"outpoint": op, "value_sats": 500_000, "script_pubkey_hex": child_spk}],
+            amount_sats=300_000, fee_sats=500, change_sats=fix["change_sats"],
+            destination_sats=fix["destination_sats"], change_outputs=fix["change_outputs"],
+            idem_key="direct-uncertain-01", request_digest="direct-req-digest-1",
+            max_fee_sats=2_000, authorization_id=None, change_script_hex=child_spk)
+        self.assertEqual(res["payout"]["status"], "prepared")
+        self.assertIsNone(res["payout"]["authorization_id"])
+
+        # While unresolved and not yet debited, exact amount+fee is reserved.
+        self.assertEqual(self.ledger.get_account(child)["balance_sats"], 500_000)
+        pub = self.ledger.public_account(child)
+        self.assertEqual(pub["reserved_sats"], 300_500)
+        self.assertEqual(pub["available_sats"], 199_500)
+
+        # Simulated uncertain timeout where tx has NOT left inputs spent on chain yet:
+        # re-syncing chain snapshot keeps full-reserve backing and does not clear reservation.
+        addr = self.ledger.public_account(child)["taproot_address"]
+        snap = self.ledger.apply_chain_snapshot(
+            [{"outpoint": op, "value_sats": 500_000, "script_pubkey_hex": child_spk,
+              "address": addr, "confirmations": 1}], chain_tip_height=101)
+        self.assertTrue(snap["full_reserve_backed"], snap)
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 300_500)
+
+        # pay_internal, allocate, reclaim, and new external auth cannot touch the reserved debit,
+        # but CAN spend the exact remaining unreserved excess (199_500).
+        self.assertTreasuryErr("insufficient_balance", self.ledger.pay_internal,
+                               caller_account_id=child, to_account_id=ROOT_ACCOUNT_ID,
+                               amount_sats=199_501, idempotency_key="dir-res-pay-bad1")
+        self.assertTreasuryErr("insufficient_balance", self.ledger.allocate,
+                               caller_account_id=child, child_ref="spend-escape",
+                               amount_sats=199_501, idempotency_key="dir-res-alloc-bad")
+        self.assertTreasuryErr("insufficient_child_available", self.ledger.reclaim,
+                               caller_account_id=ROOT_ACCOUNT_ID, child_account_id=child,
+                               amount_sats=199_501, idempotency_key="dir-res-recl-bad1")
+        self.assertTreasuryErr("insufficient_balance", self.ledger.create_external_authorization,
+                               account_id=child, to_address="dummy2",
+                               script_pubkey_hex=dest_spk, amount_sats=199_000, max_fee_sats=600,
+                               fee_rate_sat_vb=2)
+        paid = self.ledger.pay_internal(caller_account_id=child, to_account_id=ROOT_ACCOUNT_ID,
+                                        amount_sats=199_500, idempotency_key="dir-res-pay-ok01")
+        self.assertEqual(paid["status"], "executed")
+        self.assertEqual(self.ledger.get_account(child)["balance_sats"], 300_500)
+        self.assertEqual(self.ledger.public_account(child)["available_sats"], 0)
+        self.assertTreasuryErr("insufficient_balance", self.ledger.pay_internal,
+                               caller_account_id=child, to_account_id=ROOT_ACCOUNT_ID,
+                               amount_sats=1, idempotency_key="dir-res-pay-bad2")
+        self.assertTreasuryErr("insufficient_child_available", self.ledger.reclaim,
+                               caller_account_id=ROOT_ACCOUNT_ID, child_account_id=child,
+                               amount_sats=1, idempotency_key="dir-res-recl-bad2")
+
+        # Settlement succeeds after reserved funds were protected; single exact debit (0 balance left).
+        st = self.ledger.settle_prepared_payout(fix["txid"])
+        self.assertEqual(st["status"], "executed")
+        self.assertEqual(st["fee_sats"], 500)
+        self.assertEqual(st["amount_sats"], 300_000)
+        self.assertEqual(self.ledger.get_account(child)["balance_sats"], 0)
+        self.assertEqual(self.ledger.get_account(ROOT_ACCOUNT_ID)["balance_sats"], 199_500)
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 0)
+        self.assertEqual(self.ledger.public_account(child)["available_sats"], 0)
+        solv = self.ledger.solvency_snapshot()
+        self.assertTrue(solv["solvency_ok"], solv)
+        self.assertTrue(solv["accounting_identity_ok"])
+        self.assertEqual(solv["liabilities_sats"], 199_500)
+        self.assertEqual(solv["pool_utxo_sats"], 199_500)
+        self.assertIn("approved_reserved_sats", solv)
+        self.assertTrue(self.ledger.verify_chain()["ok"])
+
+    def test_prepared_payout_abort_and_exclude_auth_id_handle_direct_and_auth_rows(self) -> None:
+        child = self.make_account("mixed-payer")
+        op, child_spk = self.fund_account_utxo(child, 500_000, "c2")
+        dest_spk = coin.p2tr_script_from_output_key(coin.tap_tweak_pubkey(coin.pubkey_xonly_32(8888), None)).hex()
+
+        # Direct prepared payout D1: debit 40_000 (locks 500_000 UTXO; change 460_000).
+        fix_d = self._unsigned_payout_fixture(op, 500_000, 39_600, 400, dest_spk, child_spk)
+        self.ledger.reserve_payout(
+            payer_account_id=child, txid=fix_d["txid"], tx_hex=fix_d["tx_hex"],
+            inputs=[{"outpoint": op, "value_sats": 500_000, "script_pubkey_hex": child_spk}],
+            amount_sats=39_600, fee_sats=400, change_sats=fix_d["change_sats"],
+            destination_sats=fix_d["destination_sats"], change_outputs=fix_d["change_outputs"],
+            idem_key="mixed-direct-d1", request_digest="mixed-d1-digest",
+            max_fee_sats=1_000, authorization_id=None, change_script_hex=child_spk)
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 40_000)
+        self.assertEqual(self.ledger.public_account(child)["available_sats"], 460_000)
+        # While D1 (direct prepared) is reserved, a new approval request cannot eat its funds.
+        self.assertTreasuryErr("insufficient_balance", self.ledger.create_external_authorization,
+                               account_id=child, to_address="dummy", script_pubkey_hex=dest_spk,
+                               amount_sats=450_000, max_fee_sats=20_000, fee_rate_sat_vb=2)
+
+        # Authorization A approved with max_debit 80_000; prepare payout with actual fee 400 (debit 79_400).
+        auth = self.ledger.create_external_authorization(
+            account_id=child, to_address="dummy-auth", script_pubkey_hex=dest_spk,
+            amount_sats=79_000, max_fee_sats=1_000, fee_rate_sat_vb=2, ttl_seconds=60)
+        aid = auth["authorization_id"]
+        self.ledger.decide_authorization(authorization_id=aid, decision="approved")
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 40_000 + 80_000)
+
+        op2, _ = self.fund_account_utxo(child, 300_000, "c3")
+        fix_a = self._unsigned_payout_fixture(op2, 300_000, 79_000, 400, dest_spk, child_spk)
+        self.ledger.reserve_payout(
+            payer_account_id=child, txid=fix_a["txid"], tx_hex=fix_a["tx_hex"],
+            inputs=[{"outpoint": op2, "value_sats": 300_000, "script_pubkey_hex": child_spk}],
+            amount_sats=79_000, fee_sats=400, change_sats=fix_a["change_sats"],
+            destination_sats=fix_a["destination_sats"], change_outputs=fix_a["change_outputs"],
+            idem_key="mixed-auth-a1", request_digest="mixed-a1-digest",
+            max_fee_sats=1_000, authorization_id=aid, change_script_hex=child_spk)
+        self.assertEqual(self.ledger.get_authorization(aid)["state"], "bundle_active")
+        now_wall = self.ledger._wall_ms()
+        with self.ledger.lock:
+            c = self.ledger.db()
+            # Exact prepared debit counted once per payout; auth max_debit not double-counted.
+            self.assertEqual(self.ledger._reserved_sats_tx(c, child, now_wall), 40_000 + 79_400)
+            # exclude_auth_id excludes ONLY A's auth and A's prepared row, never D1 (NULL authorization_id).
+            self.assertEqual(self.ledger._reserved_sats_tx(c, child, now_wall, exclude_auth_id=aid), 40_000)
+            self.assertEqual(self.ledger._reserved_sats_tx(
+                c, child, now_wall, exclude_auth_id="auth_00000000000000000000000000000000"), 119_400)
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 119_400)
+
+        # Aborting D1 releases ONLY D1's reservation; A's prepared row remains reserved.
+        self.ledger.abort_prepared_payout(fix_d["txid"], "release direct test")
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 79_400)
+        # Aborting A's prepared row resets unexpired auth to 'approved' -> locks max_debit (80_000) again.
+        ab = self.ledger.abort_prepared_payout(fix_a["txid"], "release auth test")
+        self.assertEqual(ab["authorization_reset_to"], "approved")
+        self.assertEqual(self.ledger.get_authorization(aid)["state"], "approved")
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 80_000)
+        self.assertTrue(self.ledger.verify_chain()["ok"])
+
+    def test_bundle_active_prepared_payout_reserved_past_auth_ttl_and_no_double_count(self) -> None:
+        child = self.make_account("bundle-payer")
+        op, child_spk = self.fund_account_utxo(child, 500_000, "c4")
+        dest_addr = coin.p2tr_address_for_internal_key(coin.pubkey_xonly_32(424242), "bcrt")
+        dest_spk = coin.address_to_scriptpubkey(dest_addr, "bcrt").hex()
+
+        auth = self.ledger.create_external_authorization(
+            account_id=child, to_address=dest_addr, script_pubkey_hex=dest_spk,
+            amount_sats=100_000, max_fee_sats=2_000, fee_rate_sat_vb=2, ttl_seconds=60)
+        aid = auth["authorization_id"]
+        self.ledger.decide_authorization(authorization_id=aid, decision="approved")
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 102_000)
+
+        self.advance(20)  # still inside 60s TTL
+        fix = self._unsigned_payout_fixture(op, 500_000, 100_000, 400, dest_spk, child_spk)
+        self.ledger.reserve_payout(
+            payer_account_id=child, txid=fix["txid"], tx_hex=fix["tx_hex"],
+            inputs=[{"outpoint": op, "value_sats": 500_000, "script_pubkey_hex": child_spk}],
+            amount_sats=100_000, fee_sats=400, change_sats=fix["change_sats"],
+            destination_sats=fix["destination_sats"], change_outputs=fix["change_outputs"],
+            idem_key="bundle-exec-key-01", request_digest="bundle-exec-digest",
+            max_fee_sats=2_000, authorization_id=aid, change_script_hex=child_spk)
+        self.assertEqual(self.ledger.get_authorization(aid)["state"], "bundle_active")
+        # Exact prepared debit (100_400) replaces max_debit (102_000) — never summed together.
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 100_400)
+        self.assertEqual(self.ledger.public_account(child)["available_sats"], 399_600)
+        self.assertTreasuryErr("insufficient_balance", self.ledger.pay_internal,
+                               caller_account_id=child, to_account_id=ROOT_ACCOUNT_ID,
+                               amount_sats=399_601, idempotency_key="bundle-pre-bad-01")
+
+        # Cross past authorization expires_at_ms: prepared payout must stay reserved.
+        self.advance(41)
+        self.assertGreater(self.ledger._wall_ms(), auth["expires_at_ms"])
+        self.ledger.sweep_expired_authorizations()
+        self.ledger.list_authorizations()  # also triggers sweep_expired_authorizations internally
+        self.assertEqual(self.ledger.get_authorization(aid)["state"], "bundle_active")
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 100_400)
+        self.assertEqual(self.ledger.public_account(child)["available_sats"], 399_600)
+
+        self.assertTreasuryErr("insufficient_balance", self.ledger.pay_internal,
+                               caller_account_id=child, to_account_id=ROOT_ACCOUNT_ID,
+                               amount_sats=399_601, idempotency_key="bundle-post-bad1")
+        self.assertTreasuryErr("insufficient_balance", self.ledger.allocate,
+                               caller_account_id=child, child_ref="bundle-esc",
+                               amount_sats=399_601, idempotency_key="bundle-post-bad2")
+        self.assertTreasuryErr("insufficient_child_available", self.ledger.reclaim,
+                               caller_account_id=ROOT_ACCOUNT_ID, child_account_id=child,
+                               amount_sats=399_601, idempotency_key="bundle-post-bad3")
+        self.assertEqual(self.ledger.pay_internal(
+            caller_account_id=child, to_account_id=ROOT_ACCOUNT_ID,
+            amount_sats=399_600, idempotency_key="bundle-post-ok1")["status"], "executed")
+        self.assertEqual(self.ledger.public_account(child)["available_sats"], 0)
+        self.assertTreasuryErr("insufficient_balance", self.ledger.pay_internal,
+                               caller_account_id=child, to_account_id=ROOT_ACCOUNT_ID,
+                               amount_sats=1, idempotency_key="bundle-post-bad4")
+
+        # Settlement succeeds cleanly after auth TTL expiry with exact single debit of 100_400.
+        st = self.ledger.settle_prepared_payout(fix["txid"])
+        self.assertEqual(st["status"], "executed")
+        self.assertEqual(self.ledger.get_account(child)["balance_sats"], 0)
+        self.assertEqual(self.ledger.get_account(ROOT_ACCOUNT_ID)["balance_sats"], 399_600)
+        self.assertEqual(self.ledger.get_authorization(aid)["state"], "used")
+        self.assertEqual(self.ledger.public_account(child)["reserved_sats"], 0)
+        self.assertTrue(self.ledger.solvency_snapshot()["solvency_ok"])
+        self.assertTrue(self.ledger.verify_chain()["ok"])
+
+        # Abort after expiry releases exact prepared reservation and marks bundle_active auth expired.
+        root_op, root_spk = self.fund_account_utxo(ROOT_ACCOUNT_ID, 100_000, "c5")
+        auth2 = self.ledger.create_external_authorization(
+            account_id=ROOT_ACCOUNT_ID, to_address=dest_addr, script_pubkey_hex=dest_spk,
+            amount_sats=10_000, max_fee_sats=1_000, fee_rate_sat_vb=2, ttl_seconds=30)
+        aid2 = auth2["authorization_id"]
+        self.ledger.decide_authorization(authorization_id=aid2, decision="approved")
+        fix2 = self._unsigned_payout_fixture(root_op, 100_000, 10_000, 300, dest_spk, root_spk)
+        self.ledger.reserve_payout(
+            payer_account_id=ROOT_ACCOUNT_ID, txid=fix2["txid"], tx_hex=fix2["tx_hex"],
+            inputs=[{"outpoint": root_op, "value_sats": 100_000, "script_pubkey_hex": root_spk}],
+            amount_sats=10_000, fee_sats=300, change_sats=fix2["change_sats"],
+            destination_sats=fix2["destination_sats"], change_outputs=fix2["change_outputs"],
+            idem_key="bundle-abort-key2", request_digest="bundle-abort-digest2",
+            max_fee_sats=1_000, authorization_id=aid2, change_script_hex=root_spk)
+        self.advance(31)
+        self.assertEqual(self.ledger.public_account(ROOT_ACCOUNT_ID)["reserved_sats"], 10_300)
+        ab = self.ledger.abort_prepared_payout(fix2["txid"], "abort after ttl expiry")
+        self.assertEqual(ab["authorization_reset_to"], "expired")
+        self.assertEqual(self.ledger.get_authorization(aid2)["state"], "expired")
+        self.assertEqual(self.ledger.public_account(ROOT_ACCOUNT_ID)["reserved_sats"], 0)
+        self.assertTrue(self.ledger.verify_chain()["ok"])
+
+    # ---------------- review-fix regressions: approval-request idempotency ----------------
+
+    def test_create_external_authorization_idempotency_replay_conflict_and_lifecycle(self) -> None:
+        a = self.make_account("idem-auth-a")
+        b = self.make_account("idem-auth-b")
+        self.fund_account_utxo(a, 500_000, "e1")
+        self.fund_account_utxo(b, 200_000, "e2")
+        dest_addr = coin.p2tr_address_for_internal_key(coin.pubkey_xonly_32(515151), "bcrt")
+        dest_spk = coin.address_to_scriptpubkey(dest_addr, "bcrt").hex()
+        other_addr = coin.p2tr_address_for_internal_key(coin.pubkey_xonly_32(515152), "bcrt")
+        other_spk = coin.address_to_scriptpubkey(other_addr, "bcrt").hex()
+
+        kw = dict(account_id=a, to_address=dest_addr, script_pubkey_hex=dest_spk,
+                  amount_sats=40_000, max_fee_sats=800, fee_rate_sat_vb=2,
+                  note="fee\x01\n for service", ttl_seconds=120)
+        r1 = self.ledger.create_external_authorization(idempotency_key="auth-idem-key-0001", **kw)
+        r2 = self.ledger.create_external_authorization(idempotency_key="auth-idem-key-0001", **kw)
+        self.assertEqual(r1, r2)
+        # Note digest is computed over clean_note so equivalent cleaned note replays identically.
+        kw_clean = dict(kw, note=self.ledger._clean_note(kw["note"]))
+        self.assertEqual(self.ledger.create_external_authorization(
+            idempotency_key="auth-idem-key-0001", **kw_clean), r1)
+        n_auth = lambda: int(self.ledger.db().execute(
+            "SELECT COUNT(*) AS n FROM authorizations WHERE account_id=?", (a,)).fetchone()["n"])
+        self.assertEqual(n_auth(), 1)
+        self.assertEqual(len(self.auth_requested_events()), 1)
+
+        # Cached replay after approval returns original auth snapshot (same id/intent/expires);
+        # live row state remains 'approved', and no duplicate row/audit event is appended.
+        self.ledger.decide_authorization(authorization_id=r1["authorization_id"], decision="approved")
+        r3 = self.ledger.create_external_authorization(idempotency_key="auth-idem-key-0001", **kw)
+        self.assertEqual(r3, r1)
+        self.assertEqual(r3["authorization_id"], r1["authorization_id"])
+        self.assertEqual(r3["intent_digest"], r1["intent_digest"])
+        self.assertEqual(r3["expires_at"], r1["expires_at"])
+        self.assertEqual(self.ledger.get_authorization(r1["authorization_id"])["state"], "approved")
+        self.assertEqual(n_auth(), 1)
+        self.assertEqual(len(self.auth_requested_events()), 1)
+
+        # Replay after denial and after expiry: still single original authorization row.
+        r_deny = self.ledger.create_external_authorization(
+            account_id=a, to_address=dest_addr, script_pubkey_hex=dest_spk,
+            amount_sats=15_000, max_fee_sats=500, fee_rate_sat_vb=2,
+            idempotency_key="auth-idem-deny-01")
+        self.ledger.decide_authorization(authorization_id=r_deny["authorization_id"], decision="denied")
+        self.assertEqual(self.ledger.create_external_authorization(
+            account_id=a, to_address=dest_addr, script_pubkey_hex=dest_spk,
+            amount_sats=15_000, max_fee_sats=500, fee_rate_sat_vb=2,
+            idempotency_key="auth-idem-deny-01")["authorization_id"], r_deny["authorization_id"])
+
+        r_exp = self.ledger.create_external_authorization(
+            account_id=a, to_address=dest_addr, script_pubkey_hex=dest_spk,
+            amount_sats=16_000, max_fee_sats=500, fee_rate_sat_vb=2, ttl_seconds=30,
+            idempotency_key="auth-idem-exp-0001")
+        self.advance(31)
+        self.assertTreasuryErr("authorization_expired", self.ledger.decide_authorization,
+                               authorization_id=r_exp["authorization_id"], decision="approved")
+        r_exp_retry = self.ledger.create_external_authorization(
+            account_id=a, to_address=dest_addr, script_pubkey_hex=dest_spk,
+            amount_sats=16_000, max_fee_sats=500, fee_rate_sat_vb=2, ttl_seconds=30,
+            idempotency_key="auth-idem-exp-0001")
+        self.assertEqual(r_exp_retry, r_exp)
+        self.assertEqual(self.ledger.get_authorization(r_exp["authorization_id"])["state"], "expired")
+        self.assertEqual(n_auth(), 3)  # exactly 3 distinct authorizations created on account a
+        self.assertEqual(len(self.auth_requested_events()), 3)
+
+        # Conflicting reuse of the same key -> idempotency_conflict (409).
+        for diff in ({"amount_sats": 40_001}, {"to_address": other_addr, "script_pubkey_hex": other_spk},
+                     {"ttl_seconds": 121}, {"max_fee_sats": 801}, {"note": "different note"},
+                     {"fee_rate_sat_vb": 3}):
+            bad_kw = dict(kw, **diff)
+            err = self.assertTreasuryErr(
+                "idempotency_conflict", self.ledger.create_external_authorization,
+                idempotency_key="auth-idem-key-0001", **bad_kw)
+            self.assertEqual(err.status, 409)
+        # Same account idempotency key on another endpoint also conflicts (account scope).
+        self.assertTreasuryErr("idempotency_conflict", self.ledger.pay_internal,
+                               caller_account_id=a, to_account_id=b, amount_sats=1000,
+                               idempotency_key="auth-idem-key-0001")
+
+        # Per-account scope: account b can use the same idempotency_key for its own auth.
+        rb = self.ledger.create_external_authorization(
+            account_id=b, to_address=dest_addr, script_pubkey_hex=dest_spk,
+            amount_sats=40_000, max_fee_sats=800, fee_rate_sat_vb=2,
+            note=kw["note"], ttl_seconds=120, idempotency_key="auth-idem-key-0001")
+        self.assertNotEqual(rb["authorization_id"], r1["authorization_id"])
+        self.assertEqual(rb["account_id"], b)
+
+        # Default idempotency_key=None keeps non-idempotent direct caller behavior unchanged.
+        no_idem_kw = dict(kw)
+        no_idem_kw["note"] = ""
+        c1 = self.ledger.create_external_authorization(**no_idem_kw)
+        c2 = self.ledger.create_external_authorization(**no_idem_kw)
+        self.assertNotEqual(c1["authorization_id"], c2["authorization_id"])
+        self.assertTrue(self.ledger.verify_chain()["ok"])
+
+    def test_create_external_authorization_idempotency_concurrent_threads(self) -> None:
+        a = self.make_account("conc-idem-auth")
+        self.fund_account_utxo(a, 500_000, "e3")
+        dest_addr = coin.p2tr_address_for_internal_key(coin.pubkey_xonly_32(626262), "bcrt")
+        dest_spk = coin.address_to_scriptpubkey(dest_addr, "bcrt").hex()
+        barrier = threading.Barrier(8)
+        results: list = []
+        lock = threading.Lock()
+
+        def worker() -> None:
+            barrier.wait(timeout=5)
+            try:
+                r = self.ledger.create_external_authorization(
+                    account_id=a, to_address=dest_addr, script_pubkey_hex=dest_spk,
+                    amount_sats=50_000, max_fee_sats=1_000, fee_rate_sat_vb=2,
+                    note="concurrent", ttl_seconds=60, idempotency_key="conc-auth-idem-key1")
+                with lock:
+                    results.append(r)
+            finally:
+                self.ledger.close()  # close per-thread sqlite connection
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            futs = [ex.submit(worker) for _ in range(8)]
+            for f in futs:
+                f.result(timeout=15)
+        self.assertEqual(len(results), 8)
+        self.assertEqual(len({r["authorization_id"] for r in results}), 1)
+        for r in results:
+            self.assertEqual(r, results[0])
+        self.assertEqual(int(self.ledger.db().execute(
+            "SELECT COUNT(*) AS n FROM authorizations WHERE account_id=?", (a,)).fetchone()["n"]), 1)
+        self.assertEqual(len(self.auth_requested_events()), 1)
+        self.assertTrue(self.ledger.verify_chain()["ok"])
+
+    # ---------------- review-fix regressions: TTL subtree roll-up ----------------
+
+    def assert_double_entry_and_solvency(self) -> None:
+        with self.ledger.lock:
+            c = self.ledger.db()
+            bad_post = c.execute(
+                "SELECT COUNT(*) n FROM (SELECT journal_seq FROM lines "
+                "GROUP BY journal_seq HAVING SUM(delta_sats) <> 0)").fetchone()["n"]
+            self.assertEqual(bad_post, 0)
+        v = self.ledger.verify_chain()
+        self.assertTrue(v["ok"], v)
+        s = self.ledger.solvency_snapshot()
+        self.assertTrue(s["accounting_identity_ok"], s)
+        self.assertTrue(s["solvency_ok"], s)
+
+    def test_sweep_expired_rolls_up_nonexpiring_and_later_ttl_descendants_to_root(self) -> None:
+        self.fund_root(1_200_000, "d1")
+        p = self.ledger.allocate(caller_account_id=ROOT_ACCOUNT_ID, child_ref="p-ttl",
+                                 amount_sats=400_000, ttl_seconds=60,
+                                 idempotency_key="sweep-p-000001")["to_account_id"]
+        p_exp = self.ledger.get_account(p)["expires_at_ms"]
+        c1 = self.ledger.allocate(caller_account_id=p, child_ref="c1-notimer",
+                                  amount_sats=150_000, ttl_seconds=None,
+                                  idempotency_key="sweep-c1-000001")["to_account_id"]
+        self.assertIsNone(self.ledger.get_account(c1)["expires_at_ms"])
+        c2 = self.ledger.allocate(caller_account_id=p, child_ref="c2-later",
+                                  amount_sats=120_000, ttl_seconds=120,
+                                  idempotency_key="sweep-c2-000001")["to_account_id"]
+        c2_exp = self.ledger.get_account(c2)["expires_at_ms"]
+        g1 = self.ledger.allocate(caller_account_id=c2, child_ref="g1-notimer",
+                                  amount_sats=70_000, ttl_seconds=None,
+                                  idempotency_key="sweep-g1-000001")["to_account_id"]
+        other = self.ledger.allocate(caller_account_id=ROOT_ACCOUNT_ID, child_ref="other-live",
+                                     amount_sats=100_000, ttl_seconds=None,
+                                     idempotency_key="sweep-other-0001")["to_account_id"]
+        self.assertEqual(self.ledger.get_account(ROOT_ACCOUNT_ID)["balance_sats"], 700_000)
+
+        self.advance(61)  # P expired; c2 (120s), root, other not expired
+        events = self.ledger.sweep_expired()
+        self.assertEqual(len(events), 4)
+        self.assertEqual({e["from_account_id"] for e in events}, {p, c1, c2, g1})
+        self.assertEqual({e["child_account_id"] for e in events}, {p, c1, c2, g1})
+        for e in events:
+            self.assertEqual(set(e), {"child_account_id", "from_account_id", "to_account_id",
+                                      "reclaimed_sats", "amount_sats", "journal_seq", "reason"})
+            self.assertEqual(e["to_account_id"], ROOT_ACCOUNT_ID)
+            self.assertEqual(e["reason"], "ttl_expired")
+            self.assertEqual(e["reclaimed_sats"], e["amount_sats"])
+            self.assertIsInstance(e["journal_seq"], int)
+        self.assertEqual(sum(e["amount_sats"] for e in events), 400_000)
+
+        for aid in (p, c1, c2, g1):
+            row = self.ledger.get_account(aid)
+            self.assertEqual(row["status"], "closed", aid)
+            self.assertEqual(row["balance_sats"], 0, aid)
+        # COALESCE preserves existing expiry timestamps and fills sweep wall time for ttl=None.
+        self.assertEqual(self.ledger.get_account(p)["expires_at_ms"], p_exp)
+        self.assertEqual(self.ledger.get_account(c2)["expires_at_ms"], c2_exp)
+        self.assertIsNotNone(self.ledger.get_account(c1)["expires_at_ms"])
+        self.assertEqual(self.ledger.get_account(ROOT_ACCOUNT_ID)["balance_sats"], 1_100_000)
+        other_row = self.ledger.get_account(other)
+        self.assertEqual(other_row["status"], "active")
+        self.assertEqual(other_row["balance_sats"], 100_000)
+        # Second sweep is idempotent: nothing left to close, balances unchanged.
+        self.assertEqual(self.ledger.sweep_expired(), [])
+        self.assertEqual(self.ledger.get_account(ROOT_ACCOUNT_ID)["balance_sats"], 1_100_000)
+        self.assert_double_entry_and_solvency()
+
+    def test_lazy_allocate_and_pay_internal_sweep_expired_subtree_and_closed_payer(self) -> None:
+        self.fund_root(1_000_000, "d2")
+        m = self.ledger.allocate(caller_account_id=ROOT_ACCOUNT_ID, child_ref="m-mid",
+                                 amount_sats=500_000, ttl_seconds=200,
+                                 idempotency_key="lazy-m-0000001")["to_account_id"]
+        p = self.ledger.allocate(caller_account_id=m, child_ref="p-exp",
+                                 amount_sats=300_000, ttl_seconds=60,
+                                 idempotency_key="lazy-p-0000001")["to_account_id"]
+        g = self.ledger.allocate(caller_account_id=p, child_ref="g-notimer",
+                                 amount_sats=180_000, ttl_seconds=None,
+                                 idempotency_key="lazy-g-0000001")["to_account_id"]
+        self.assertEqual(self.ledger.get_account(p)["balance_sats"], 120_000)
+        self.assertEqual(self.ledger.get_account(g)["balance_sats"], 180_000)
+
+        self.advance(70)  # P expired (60s), G non-expiring, M (200s) still live
+        # P tries to pay after expiry: rejected cleanly with TreasuryError account_closed (409,
+        # never KeyError); the failed transaction rolls back atomically with no fund loss.
+        err = self.assertTreasuryErr("account_closed", self.ledger.pay_internal,
+                                     caller_account_id=p, to_account_id=ROOT_ACCOUNT_ID,
+                                     amount_sats=10_000, idempotency_key="lazy-p-spend-01")
+        self.assertEqual(err.status, 409)
+        self.assertEqual(self.ledger.get_account(p)["balance_sats"], 120_000)
+        self.assertEqual(self.ledger.get_account(g)["balance_sats"], 180_000)
+        self.assert_double_entry_and_solvency()
+
+        # Non-expired parent M triggers lazy pay_internal: expired P and non-expiring G are closed
+        # and their 300k is rolled up into M before M's own available balance is checked
+        # (M alone had 200k, yet can pay 400k in this same call).
+        self.assertEqual(self.ledger.pay_internal(
+            caller_account_id=m, to_account_id=ROOT_ACCOUNT_ID, amount_sats=400_000,
+            idempotency_key="lazy-m-use-001")["status"], "executed")
+        for aid in (p, g):
+            row = self.ledger.get_account(aid)
+            self.assertEqual(row["status"], "closed")
+            self.assertEqual(row["balance_sats"], 0)
+        self.assertEqual(self.ledger.get_account(m)["balance_sats"], 100_000)
+        self.assertEqual(self.ledger.get_account(ROOT_ACCOUNT_ID)["balance_sats"], 900_000)
+
+        # M can also allocate from its remaining balance.
+        self.assertEqual(self.ledger.allocate(
+            caller_account_id=m, child_ref="m-new-live", amount_sats=50_000,
+            idempotency_key="lazy-m-alloc-01")["balance_sats"], 50_000)
+
+        # Lazy allocate by root sweeps expired child P2 and its non-expiring funded child G2
+        # before computing root available balance (850_000 > root's pre-sweep 700_000).
+        p2 = self.ledger.allocate(caller_account_id=ROOT_ACCOUNT_ID, child_ref="p2-exp",
+                                  amount_sats=200_000, ttl_seconds=60,
+                                  idempotency_key="lazy-p2-000001")["to_account_id"]
+        g2 = self.ledger.allocate(caller_account_id=p2, child_ref="g2-notimer",
+                                  amount_sats=150_000, ttl_seconds=None,
+                                  idempotency_key="lazy-g2-000001")["to_account_id"]
+        self.assertEqual(self.ledger.get_account(ROOT_ACCOUNT_ID)["balance_sats"], 700_000)
+        self.advance(61)
+        res = self.ledger.allocate(caller_account_id=ROOT_ACCOUNT_ID, child_ref="fresh-after-lazy",
+                                   amount_sats=850_000, idempotency_key="lazy-root-alloc1")
+        self.assertEqual(res["balance_sats"], 850_000)
+        fresh = res["to_account_id"]
+        for aid in (p2, g2):
+            row = self.ledger.get_account(aid)
+            self.assertEqual(row["status"], "closed")
+            self.assertEqual(row["balance_sats"], 0)
+        self.assertEqual(self.ledger.get_account(ROOT_ACCOUNT_ID)["balance_sats"], 50_000)
+        self.assertEqual(self.ledger.get_account(fresh)["balance_sats"], 850_000)
+        self.assert_double_entry_and_solvency()
+
+    def test_sweep_expired_restricted_scope_nested_expired_and_grandparent_reclaim(self) -> None:
+        self.fund_root(1_000_000, "d3")
+        r1 = self.ledger.allocate(caller_account_id=ROOT_ACCOUNT_ID, child_ref="r1",
+                                  amount_sats=400_000, idempotency_key="scope-r1-000001")["to_account_id"]
+        r2 = self.ledger.allocate(caller_account_id=ROOT_ACCOUNT_ID, child_ref="r2",
+                                  amount_sats=200_000, idempotency_key="scope-r2-000001")["to_account_id"]
+        keep = self.ledger.allocate(caller_account_id=r1, child_ref="keep",
+                                    amount_sats=30_000, idempotency_key="scope-keep-00001")["to_account_id"]
+        x = self.ledger.allocate(caller_account_id=r1, child_ref="x-ttl",
+                                 amount_sats=250_000, ttl_seconds=60,
+                                 idempotency_key="scope-x-0000001")["to_account_id"]
+        y = self.ledger.allocate(caller_account_id=x, child_ref="y-ttl",
+                                 amount_sats=100_000, ttl_seconds=60,
+                                 idempotency_key="scope-y-0000001")["to_account_id"]
+        z = self.ledger.allocate(caller_account_id=x, child_ref="z-notimer",
+                                 amount_sats=80_000, ttl_seconds=None,
+                                 idempotency_key="scope-z-0000001")["to_account_id"]
+        self.assertEqual(self.ledger.get_account(x)["balance_sats"], 70_000)
+
+        self.advance(61)  # both X and Y expired; Z non-expiring; R1 non-expiring
+        events = self.ledger.sweep_expired_for_root(r1)
+        self.assertEqual(len(events), 3)  # each closed exactly once despite nested expiry
+        self.assertEqual({e["from_account_id"] for e in events}, {x, y, z})
+        for e in events:
+            self.assertEqual(e["to_account_id"], r1)  # nearest non-expired non-closed ancestor
+        for aid in (x, y, z):
+            row = self.ledger.get_account(aid)
+            self.assertEqual(row["status"], "closed")
+            self.assertEqual(row["balance_sats"], 0)
+        # R1 itself remains open and receives all 250k of X's subtree directly.
+        self.assertEqual(self.ledger.get_account(r1)["status"], "active")
+        self.assertEqual(self.ledger.get_account(r1)["balance_sats"], 370_000)
+        self.assertEqual(self.ledger.get_account(keep)["balance_sats"], 30_000)
+        # Outside the restricted subtree nothing moved.
+        self.assertEqual(self.ledger.get_account(r2)["balance_sats"], 200_000)
+        self.assertEqual(self.ledger.get_account(ROOT_ACCOUNT_ID)["balance_sats"], 400_000)
+
+        # Non-expired grandparent R1 can reclaim and use its rolled-up funds normally.
+        self.assertEqual(self.ledger.reclaim(
+            caller_account_id=r1, child_account_id=keep, amount_sats=30_000,
+            idempotency_key="scope-reclaim-001")["status"], "executed")
+        self.assertEqual(self.ledger.get_account(r1)["balance_sats"], 400_000)
+        self.assertEqual(self.ledger.pay_internal(
+            caller_account_id=r1, to_account_id=r2, amount_sats=50_000,
+            idempotency_key="scope-pay-int-001")["status"], "executed")
+        self.assertEqual(self.ledger.get_account(r1)["balance_sats"], 350_000)
+        self.assertEqual(self.ledger.get_account(r2)["balance_sats"], 250_000)
+        self.assert_double_entry_and_solvency()
 
     # ---------------- HMAC tamper evidence ----------------
 
