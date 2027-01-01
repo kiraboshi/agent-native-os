@@ -205,6 +205,35 @@ VALUES
     must_fail(store, unbal_sql, "journal_batch_not_balanced")
     count_after = int(must_sql(store, "SELECT count(*) FROM journal_entries"))
     assert count_after == 2, f"unbalanced insert persisted partial rows: count={count_after}"
+    cross_asset_sql = """
+INSERT INTO journal_entries (journal_id, line_no, asset_class, account_name, delta_minor)
+VALUES
+ ('jmt_x_asset_bad', 0, 'USDC', 'treasury_cash_asset', -100),
+ ('jmt_x_asset_bad', 1, 'BTC', 'external_merchant', 100);
+"""
+    must_fail(store, cross_asset_sql, "journal_batch_not_balanced")
+    partial_asset_sql = """
+INSERT INTO journal_entries (journal_id, line_no, asset_class, account_name, delta_minor)
+VALUES
+ ('jmt_partial_asset_bad', 0, 'USDC', 'treasury_cash_asset', -50),
+ ('jmt_partial_asset_bad', 1, 'USDC', 'external_merchant', 50),
+ ('jmt_partial_asset_bad', 2, 'BTC', 'btc_hot_wallet', -25),
+ ('jmt_partial_asset_bad', 3, 'BTC', 'btc_fee_reserve', 20);
+"""
+    must_fail(store, partial_asset_sql, "journal_batch_not_balanced")
+    ok_multi_asset_sql = """
+BEGIN;
+INSERT INTO journal_entries (journal_id, line_no, asset_class, account_name, delta_minor)
+VALUES
+ ('jmt_ok_multi_asset', 0, 'USDC', 'treasury_cash_asset', -70),
+ ('jmt_ok_multi_asset', 1, 'USDC', 'external_merchant', 70),
+ ('jmt_ok_multi_asset', 2, 'BTC', 'btc_hot_wallet', -300),
+ ('jmt_ok_multi_asset', 3, 'BTC', 'btc_fee_reserve', 300);
+ROLLBACK;
+"""
+    must_sql(store, ok_multi_asset_sql)
+    count_after_multi = int(must_sql(store, "SELECT count(*) FROM journal_entries"))
+    assert count_after_multi == 2, f"cross-asset negative/rollback checks persisted rows: count={count_after_multi}"
 
     up_sql = "UPDATE journal_entries SET delta_minor = 999"
     must_fail(store, up_sql, "financial_journal_is_immutable")

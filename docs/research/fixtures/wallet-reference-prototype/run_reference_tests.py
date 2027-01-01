@@ -42,7 +42,7 @@ def main() -> int:
         ROOT,
         dict(os.environ),
     )
-    if "# fail 0" not in js_out and "tests 9" not in js_out:
+    if "# fail 0" not in js_out and "tests 11" not in js_out:
         print("WARN: JS reported nonstandard TAP summary lines (still exit 0).")
 
     env = dict(os.environ)
@@ -80,7 +80,7 @@ def main() -> int:
                 sys.exit("missing compiler Error: message on negative compile")
 
         check([str(E / "bin/dune"), "clean"], OCAMLD, env)
-    print("ALL REFERENCE FIXTURE VERIFICATION PASSED (9 JS tests, 31 OCaml assertions, 1 positive + 2 negative compiler control tests).")
+    print("ALL REFERENCE FIXTURE VERIFICATION PASSED (11 JS tests, 31 OCaml assertions, 1 positive + 2 negative compiler control tests).")
     return 0
 
 

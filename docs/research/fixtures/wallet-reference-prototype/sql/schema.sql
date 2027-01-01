@@ -74,14 +74,14 @@ CREATE TRIGGER journal_entries_immutable
 BEFORE UPDATE OR DELETE ON journal_entries
 FOR EACH ROW EXECUTE FUNCTION forbid_financial_mutation();
 
--- Per-statement trigger checks all journals touched by ONE INSERT statement.
+-- Per-statement trigger checks each (journal_id, asset_class) group touched by ONE INSERT statement.
 CREATE OR REPLACE FUNCTION assert_journal_statement_balanced() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF EXISTS (
     SELECT 1
     FROM (SELECT DISTINCT nt.journal_id AS jid FROM nt) touched
     JOIN journal_entries e ON e.journal_id = touched.jid
-    GROUP BY touched.jid
+    GROUP BY e.journal_id, e.asset_class
     HAVING COUNT(*) < 2 OR COALESCE(SUM(e.delta_minor), 0) <> 0
   ) THEN
     RAISE EXCEPTION 'journal_batch_not_balanced';

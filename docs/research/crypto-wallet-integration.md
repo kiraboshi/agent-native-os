@@ -1206,9 +1206,9 @@ We ran our reference JS modules against the actual installed `@deepseek-ai/dsh-t
 
 All snippet blocks below are **byte-for-byte identical** to committed files in `docs/research/fixtures/wallet-reference-prototype/js/`. A fixture test script executed them against real `defineTool` wrappers and against a real Node `http.createServer` listening on a Unix domain socket.
 
-**Tool-name scope (tested prototype vs proposed production names):** `wallet_quote` and `wallet_execute_payment` in this section are the **tested reference-prototype tool names** — the two `defineTool` tools in `tools.mjs` with parameter/result schemas verified by the 9 Node tests. By contrast, `wallet_pay_url` and `wallet_quote_payment` in §6 and `wallet_paid_fetch` in §10.2 and §10.3 are **proposed production / paid-fetch `walletd` tool names for future stages**, intentionally distinct proposal names rather than tested prototype tool schemas. (`guard.mjs` includes `'wallet_pay_url'` in `PAYMENT_EFFECT_TOOLS` so the PTC nested-call guard also covers that proposed future tool name; it does not define or test a `wallet_pay_url` `defineTool` wrapper here.)
+**Tool-name scope (tested prototype vs proposed production names):** `wallet_quote` and `wallet_execute_payment` in this section are the **tested reference-prototype tool names** — the two `defineTool` tools in `tools.mjs` with parameter/result schemas verified by the 11 Node tests. By contrast, `wallet_pay_url` and `wallet_quote_payment` in §6 and `wallet_paid_fetch` in §10.2 and §10.3 are **proposed production / paid-fetch `walletd` tool names for future stages**, intentionally distinct proposal names rather than tested prototype tool schemas. (`guard.mjs` includes `'wallet_pay_url'` in `PAYMENT_EFFECT_TOOLS` so the PTC nested-call guard also covers that proposed future tool name; it does not define or test a `wallet_pay_url` `defineTool` wrapper here.)
 
-What these tests establish (actual output: **9 tests, 9 passed, 0 failed** with `node --test`):
+What these tests establish (actual output: **11 tests, 11 passed, 0 failed** with `node --test`):
 
 - Monotonic guards refuse `bash`/`pwsh` arg `sandbox_permissions`, PTC nested calls (`exec.parent !== undefined`) into money tools, and unreviewed MCP tool names on `'mcp__wallet__'` namespace while allowing explicit allowlisted names.
 - Extra parameter keys (`principal_id: 'attacker'`, amount overrides passed with `quote_id`) are rejected synchronously **before any call leaves transport** (`stats.getQuote` stays `0` on execute key violation; `stats.createQuote` does not increase on key or format violations such as `"1e3"`). `defineTool` enum violation (`asset: 'DOGE'`) raises `ToolArgsError` and never calls network helper.
@@ -1557,6 +1557,18 @@ function toInternalQuote(w) {
 }
 
 export function createUnixWalletTransport({ socketPath, resolveToken }) {
+  function isAmbiguousExecuteFailure(err) {
+    if (!err || typeof err !== 'object') return false
+    if (err.message === 'ABORTED_BEFORE_SEND' || err.message === 'WALLET_CALL_ABORTED'
+      || err.message === 'WALLET_SOCKET_PATH_MUST_BE_ABSOLUTE' || err.message === 'INVALID_QUOTE_ID_FORMAT') {
+      return false
+    }
+    if (typeof err.httpStatus === 'number' && err.httpStatus >= 400 && err.httpStatus < 500) {
+      return false
+    }
+    return true
+  }
+
   async function reqJson(method, path, body, signal, isExecute = false) {
     const token = typeof resolveToken === 'function' ? await resolveToken({ signal }) : String(resolveToken || '')
     return callUnixWalletJson({
@@ -1589,19 +1601,29 @@ export function createUnixWalletTransport({ socketPath, resolveToken }) {
 
   async function executeQuote(quoteId, expectedDigest, signal) {
     const id = cleanQuoteId(quoteId)
-    const raw = await reqJson('POST', '/v1/quotes/' + id + '/execute', {
-      expected_quote_digest: expectedDigest,
-    }, signal, true)
+    let raw
+    try {
+      raw = await reqJson('POST', '/v1/quotes/' + id + '/execute', {
+        expected_quote_digest: expectedDigest,
+      }, signal, true)
+    } catch (err) {
+      if (isAmbiguousExecuteFailure(err)) {
+        return { quoteId: id, state: 'RECONCILING', txHash: '' }
+      }
+      throw err
+    }
     return {
-      quoteId: typeof raw.quote_id === 'string' ? raw.quote_id : id,
-      state: typeof raw.state === 'string' ? raw.state : 'RECONCILING',
-      txHash: typeof raw.transaction_hash === 'string' ? raw.transaction_hash : '',
+      quoteId: raw && typeof raw.quote_id === 'string' ? raw.quote_id : id,
+      state: raw && typeof raw.state === 'string' ? raw.state : 'RECONCILING',
+      txHash: raw && typeof raw.transaction_hash === 'string' ? raw.transaction_hash : '',
     }
   }
 
   return { createQuote, getQuote, executeQuote }
 }
 ```
+
+**Ambiguous post-dispatch execute failures return `RECONCILING` (§7.3 item 6 contract):** in `wire-transport.mjs` `executeQuote`, if the `/execute` HTTP-over-Unix-socket request fails with an ambiguous outcome after dispatch — deadline timeout (`WALLET_HTTP_DEADLINE_EXCEEDED`), socket error/reset, non-JSON/truncated or oversized response, or HTTP `5xx` — it returns `{ quoteId, state: 'RECONCILING', txHash: '' }` (schema-valid under `statusOut`) instead of throwing an unhandled network error that invites a blind fresh-quote retry. Definitive `4xx` HTTP rejections from `walletd` (`err.httpStatus` in 400..499) and pre-dispatch/caller aborts (`ABORTED_BEFORE_SEND`, `WALLET_CALL_ABORTED`) still throw unchanged. Both paths are tested below over real Unix-socket fault injection: a socket drop after the mock server settled the quote returns `RECONCILING` and reconciles to `SETTLED` on retry with the broadcast counter unchanged at `1`, and HTTP `503` also returns `RECONCILING` while `409` and pre-dispatch abort propagate.
 
 #### How `apply(ctx, config)` registers the tools and monotonic guard
 
@@ -2186,14 +2208,14 @@ CREATE TRIGGER journal_entries_immutable
 BEFORE UPDATE OR DELETE ON journal_entries
 FOR EACH ROW EXECUTE FUNCTION forbid_financial_mutation();
 
--- Per-statement trigger checks all journals touched by ONE INSERT statement.
+-- Per-statement trigger checks each (journal_id, asset_class) group touched by ONE INSERT statement.
 CREATE OR REPLACE FUNCTION assert_journal_statement_balanced() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF EXISTS (
     SELECT 1
     FROM (SELECT DISTINCT nt.journal_id AS jid FROM nt) touched
     JOIN journal_entries e ON e.journal_id = touched.jid
-    GROUP BY touched.jid
+    GROUP BY e.journal_id, e.asset_class
     HAVING COUNT(*) < 2 OR COALESCE(SUM(e.delta_minor), 0) <> 0
   ) THEN
     RAISE EXCEPTION 'journal_batch_not_balanced';
@@ -2295,6 +2317,8 @@ ALL POSTGRES VERIFICATION CHECKS PASSED (server stopped cleanly, all temporary d
 ```
 
 Note on the word "Verbatim" above: that block records one observed run's output. Every line is matched exactly against the live runner stdout by `verify_research_doc.py` **except** the scheduling-dependent `split=(a,b)` token on `PASS 2`, which the verifier normalizes to a canonical token for membership comparison while explicitly asserting `a + b = 7` on the actual runner's `PASS 2` line. Here `(7,0)` is only one observed split; `(a, b)` is not a fixed constant.
+
+Journal balance check is **per `(journal_id, asset_class)` group** (`COUNT(*) >= 2` and `SUM(delta_minor) = 0` grouped by `journal_id, asset_class` in `assert_journal_statement_balanced`): entries in different assets can never cross-offset each other (a `-100 USDC` / `+100 BTC` pair is rejected and rolled back 100%, as is a batch where `USDC` balances while `BTC` legs sum non-zero), while a per-asset balanced batch passes. `PASS 5` exercises all three cases inside the same check group (plus full statement rollback row-count assertions), so its summary line above is unchanged.
 
 Details of the two headline tests so they can be reproduced as production concurrency tests:
 
@@ -3278,7 +3302,7 @@ Being explicit about what was executed vs read vs inferred prevents mistaking an
 
 1. Installed **DSH `0.3.0-rc.5`** (`node v24.24.0`) tool schema and policy behavior on our exact code snippets:
    - `defineTool` constructs our tool definitions and rejects invalid enums via `ToolArgsError`; confirmed `pattern` keyword in DSL throws `JsonSchemaError` at authoring time; confirmed parameter root omits `additionalProperties` and passes extra root keys into `execute`.
-   - **9/9 Node tests pass** (`node --test`), including full HTTP-over-Unix-socket integration with a deterministic simulated wallet server (strict token `401` auth, path parameter format rejection, BigInt amount formatting `'1.500000 USDC'`, quote digest check, concurrent duplicate quote execution joining into one chain-broadcast counter, subagent `rejected` and missing service fail-closed paths).
+   - **11/11 Node tests pass** (`node --test`), including full HTTP-over-Unix-socket integration with a deterministic simulated wallet server (strict token `401` auth, path parameter format rejection, BigInt amount formatting `'1.500000 USDC'`, quote digest check, concurrent duplicate quote execution joining into one chain-broadcast counter, subagent `rejected` and missing service fail-closed paths), plus Unix-socket fault-injection tests for ambiguous post-dispatch execute failures (socket drop after settle and HTTP `503` returning schema-valid `RECONCILING` with `quoteId` and single-broadcast reconciliation) and `4xx` / pre-dispatch abort pass-through.
 2. OCaml **5.4.1** native compilation and tests on our exact `Wallet_core`, `Approval` and `Core` files:
    - `dune build` and `dune exec test/test_wallet_core.exe` succeed — **`ALL VERIFIED OK (31 atomic assertions passed)`** (includes live `Digestif.KECCAK_256` EIP-3009 TypeHash vector matching `0x7c7c...2267`, collision-separating canonical binary encoding, exact budget reserve/settle/release math with `Int64.max_int` edges, strict string integer parser, HMAC ticket verification, digest-bound FSM admission).
    - Live OCaml interpreter values verified (`Int64.mul` wrap negative, `Int64.of_string "0u..." = -1`, `abs` min negative).
@@ -3298,7 +3322,7 @@ Being explicit about what was executed vs read vs inferred prevents mistaking an
 6. Primary texts fetched: OCaml 5.4 manuals / X402 v2 spec & EVM scheme v1.3 full text, Circle official contract addresses, Circle Solidity source files (`EIP3009.sol`, `FiatTokenV2_2.sol`, `Blacklistable.sol` etc.), Circle Wallet docs pages, Turnkey agentic-wallet policy page, CDP SDK v2 x402 types and `SpendControls` types, IETF Datatracker API for `draft-httpauth-payment` rev 01, MPP protocol/payment-methods/interop pages, Stripe MPP docs, Tempo TIP-20 & access key chain/upgrade docs, Bridge Open USD blog, Cashu `nuts` `main` NUT-00/10/24 and `legacy` README, Lightning L402 builder docs, AP2 SD-JWT docs, ERC-8004 spec, OpenID AAuth draft 00 HTML, Federal Register AML/CTF Act & Transitional Rules and Corporations Amendment Digital Assets Framework Act 2026 full text (`$364` 2026 penalty unit instrument), OSV `OSEC-2026-13` and Debian CVE trackers.
 7. **Final pre-publication document and embedded-fixture QA on 2027-01-01 (all passed on this branch):**
    - Prose/Unicode/marker/structure gates: NFC normalization, no U+FFFD/control/mojibake characters, non-ASCII restricted to an explicit allowlist of typographic/math symbols, no unresolved template directives or stray HTML comments/anchors, no unresolved draft-marker keywords outside inline code, all fences balanced, CommonMark inline-code spans paired with zero unclosed/multi-paragraph spillovers, GFM table unescaped-pipe counts consistent per table (including escaped `\|` inside code spans), H2 numbering `0..18` plus Appendices A and B, H3 numbering consistent with parent section, internal `§` cross-reference targets existing (external `spec`/`draft`/`Rules` section citations excluded by context), local relative links and `#anchor` slugs resolving, and frontmatter `doc:` links resolving to real `docs/*.md` files.
-   - **Embedded-code extraction tests (`<!-- FIXTURE: rel -->`):** all **12** embedded code blocks verified byte-identical to their committed files under `docs/research/fixtures/wallet-reference-prototype/`, **and then re-executed from the extracted text in a clean temporary staging directory** (adding only the non-embedded harness/dune files) rather than trusting the fixture directory alone: **9/9 Node tests**, **31 OCaml assertions** (`dune build` + `dune exec` on OCaml 5.4.1 with `Digestif.SHA256` and `KECCAK_256`), **1 positive + 2 negative `.mli` abstract-type compiler tests**, and **5 PostgreSQL check groups** (including 60-way/24-way concurrent budget-cap and idempotency races on an isolated `-h ''` Unix-socket-only temporary PostgreSQL 17.12 server, stopped and deleted afterwards). The doc's `Verbatim observed summary` block is matched line-by-line against the actual PostgreSQL runner stdout, with all 6 lines compared verbatim except the scheduling-dependent `PASS 2` `split=(a,b)` field which is normalized to a canonical token for membership comparison while `a + b = 7` is explicitly asserted on the runner's actual `PASS 2` line. Canonical `run_reference_tests.py` is also run from repo root and leaves `_build` cleaned.
+   - **Embedded-code extraction tests (`<!-- FIXTURE: rel -->`):** all **12** embedded code blocks verified byte-identical to their committed files under `docs/research/fixtures/wallet-reference-prototype/`, **and then re-executed from the extracted text in a clean temporary staging directory** (adding only the non-embedded harness/dune files) rather than trusting the fixture directory alone: **11/11 Node tests**, **31 OCaml assertions** (`dune build` + `dune exec` on OCaml 5.4.1 with `Digestif.SHA256` and `KECCAK_256`), **1 positive + 2 negative `.mli` abstract-type compiler tests**, and **5 PostgreSQL check groups** (including 60-way/24-way concurrent budget-cap and idempotency races and per-asset journal balance negative checks for cross-asset cross-offsets and partial-asset imbalance on an isolated `-h ''` Unix-socket-only temporary PostgreSQL 17.12 server, stopped and deleted afterwards). The doc's `Verbatim observed summary` block is matched line-by-line against the actual PostgreSQL runner stdout, with all 6 lines compared verbatim except the scheduling-dependent `PASS 2` `split=(a,b)` field which is normalized to a canonical token for membership comparison while `a + b = 7` is explicitly asserted on the runner's actual `PASS 2` line. Canonical `run_reference_tests.py` is also run from repo root and leaves `_build` cleaned.
    - Offline vector, mount, and link checks: `verify_custom_coin_vectors.py` (5 vector groups + OpenSSL Ed25519 envelope), `verify_x402_vector.py`, `repro_sibling_mount_visibility.py` and `--require-hidden` (asserting `ABSENT` output, not just exit 0), and no leftover `_build`/`__pycache__`/`.pyc` artifacts in `docs/research/fixtures/`.
    - Live link check (`verify_research_doc.py --external-links`, re-run on 2027-01-01 after adding the PR #294 cross-references): live HTTP GET checks on **118 external citation URLs** (link targets plus bare prose URLs outside inline code spans; code-span API endpoint examples are excluded from the link crawl) — **117 returned HTTP 200–399** (including the corrected AP2 spec URL `https://ap2-protocol.org/ap2/specification/`, PR #292's URL, and PR #294's URL `https://github.com/kiraboshi/agent-native-os/pull/294`; transient GitHub `429` rate limits all resolved to `200` on sequential retry) and **1 returned HTTP 403** (`https://doi.org/10.1145/3212734.3212736` after redirect to ACM `dl.acm.org` bot protection); **zero 404/410/5xx, timeouts, or persistent rate-limit failures**. Separately, the two vendor API endpoint URLs cited inside inline code spans (`api.cdp.coinbase.com/...` and `api.stripe.com/...`) returned expected HTTP `401` (auth-required) when probed. Live `scheme_exact_evm.md` fetch also matched `spec_sha256` (`dd9efac6...c1ac11`). Single-command reproduction: `python3 -B docs/research/fixtures/verify_research_doc.py` (add `--external-links` for the live network checks).
 

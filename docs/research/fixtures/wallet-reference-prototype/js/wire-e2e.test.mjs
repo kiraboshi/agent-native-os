@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 const { defineTool, validateJsonSchemaValue } = await import(process.env.DSH_TOOLS_ENTRY
@@ -89,5 +90,134 @@ test('socket authentication is mandatory; foreign or unauthenticated curl-like c
   } finally {
     await new Promise((r) => mock.server.close(r))
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function makeQuoteBody(id) {
+  return {
+    quote_id: id,
+    quote_digest: 'd'.repeat(64),
+    expires_at: new Date(Date.now() + 120_000).toISOString(),
+    requires_human_review: false,
+    network: 'eip155:84532',
+    asset: 'USDC',
+    pay_to: PAY_TO,
+    amount_atomic: '1500000',
+    formatted_amount: '1.500000 USDC',
+    state: 'QUOTED',
+    transaction_hash: '',
+  }
+}
+
+async function bootFaultyWalletServer(handler) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w-fault-test-'))
+  const sock = path.join(dir, 'w.sock')
+  const server = http.createServer(handler)
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(sock, resolve)
+  })
+  const close = async () => {
+    await new Promise((res) => server.close(res))
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+  const transport = createUnixWalletTransport({ socketPath: sock, resolveToken: () => 'good-worker-token' })
+  const [, execTool] = buildWalletTools(defineTool, { get: () => undefined }, transport)
+  return { sock, server, transport, execTool, close }
+}
+
+function sendJson(res, statusCode, obj) {
+  const bytes = Buffer.from(JSON.stringify(obj), 'utf8')
+  res.writeHead(statusCode, { 'content-type': 'application/json', 'content-length': String(bytes.length) })
+  res.end(bytes)
+}
+
+test('ambiguous post-dispatch execute failures (socket drop after settle and HTTP 503) return schema-valid RECONCILING with quoteId and reconcile without double broadcast', async () => {
+  let mode = 'drop'
+  let broadcasts = 0
+  let settled = false
+  let serverTxHash = ''
+  const base = makeQuoteBody('q-test-9001')
+  const txHash = '0x' + 'a'.repeat(64)
+
+  const h = await bootFaultyWalletServer(async (req, res) => {
+    if (req.headers.authorization !== 'Bearer good-worker-token') return sendJson(res, 401, { code: 'UNAUTHORIZED' })
+    const url = new URL(req.url || '/', 'http://wallet.internal.invalid')
+    if (req.method === 'GET' && url.pathname === '/v1/quotes/q-test-9001') {
+      return sendJson(res, 200, { ...base, state: settled ? 'SETTLED' : 'QUOTED', transaction_hash: settled ? txHash : '' })
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/quotes/q-test-9001/execute') {
+      req.resume()
+      req.on('end', () => {
+        if (!settled) {
+          settled = true
+          broadcasts += 1
+          serverTxHash = txHash
+        }
+        if (mode === 'drop') {
+          req.socket.destroy()
+          return
+        }
+        if (mode === 'http503') {
+          return sendJson(res, 503, { code: 'SETTLE_TIMEOUT_UPSTREAM' })
+        }
+        return sendJson(res, 200, { ...base, state: 'SETTLED', transaction_hash: serverTxHash })
+      })
+      return
+    }
+    sendJson(res, 404, { code: 'NOT_FOUND' })
+  })
+  try {
+    const execCtx = { signal: AbortSignal.timeout(5_000) }
+    const resDrop = await h.execTool.execute({ quote_id: 'q-test-9001' }, execCtx)
+    assert.deepEqual(resDrop, { quoteId: 'q-test-9001', state: 'RECONCILING', txHash: '' })
+    assert.deepEqual(validateJsonSchemaValue(h.execTool.output.schema, resDrop, ''), [])
+    assert.equal(broadcasts, 1)
+
+    mode = 'ok'
+    const resRetry = await h.execTool.execute({ quote_id: 'q-test-9001' }, execCtx)
+    assert.equal(resRetry.state, 'SETTLED')
+    assert.equal(resRetry.txHash, txHash)
+    assert.equal(broadcasts, 1)
+    assert.deepEqual(validateJsonSchemaValue(h.execTool.output.schema, resRetry, ''), [])
+
+    settled = false
+    mode = 'http503'
+    const res503 = await h.execTool.execute({ quote_id: 'q-test-9001' }, execCtx)
+    assert.deepEqual(res503, { quoteId: 'q-test-9001', state: 'RECONCILING', txHash: '' })
+    assert.deepEqual(validateJsonSchemaValue(h.execTool.output.schema, res503, ''), [])
+    assert.equal(broadcasts, 2)
+  } finally {
+    await h.close()
+  }
+})
+
+test('definitive 4xx execute rejections and pre-dispatch aborts are not masked as RECONCILING', async () => {
+  let broadcasts = 0
+  const base = makeQuoteBody('q-test-9002')
+  const h = await bootFaultyWalletServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://wallet.internal.invalid')
+    if (req.method === 'GET' && url.pathname === '/v1/quotes/q-test-9002') {
+      return sendJson(res, 200, base)
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/quotes/q-test-9002/execute') {
+      req.resume()
+      req.on('end', () => sendJson(res, 409, { code: 'QUOTE_DIGEST_MISMATCH' }))
+      return
+    }
+    sendJson(res, 404, { code: 'NOT_FOUND' })
+  })
+  try {
+    await assert.rejects(
+      h.execTool.execute({ quote_id: 'q-test-9002' }, { signal: AbortSignal.timeout(5_000) }),
+      (err) => err.message === 'QUOTE_DIGEST_MISMATCH' && err.httpStatus === 409,
+    )
+    await assert.rejects(
+      h.transport.executeQuote('q-test-9002', base.quote_digest, AbortSignal.abort()),
+      /ABORTED_BEFORE_SEND/,
+    )
+    assert.equal(broadcasts, 0)
+  } finally {
+    await h.close()
   }
 })
