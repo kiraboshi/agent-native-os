@@ -38,7 +38,9 @@ local links and frontmatter `doc:` links, repo `file:line` citation bounds and s
 layout table and 195-byte body hex, **byte identity of all 12 embedded blocks**, and then **extracts those
 12 blocks from the Markdown into a fresh temporary staging tree and executes them there** (JS tests, OCaml
 build/test/compiler shield, and PostgreSQL checks). It also compares the document's `Verbatim observed
-summary` block line-by-line against real PostgreSQL runner stdout, runs canonical
+summary` block line-by-line against real PostgreSQL runner stdout (with all lines exact except the
+scheduling-dependent `PASS 2` `split=(a,b)` token, which is normalized to a canonical token for membership
+comparison while `a + b = 7` is explicitly asserted on the actual runner's `PASS 2` line), runs canonical
 `run_reference_tests.py`, custom-coin OpenSSL vectors, x402 EIP-191/secp256k1 vector recovery, and the
 bwrap mount reproducer, and asserts no `_build` / `__pycache__` / `.pyc` artifacts remain under fixtures.
 

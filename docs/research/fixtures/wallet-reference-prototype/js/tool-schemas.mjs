@@ -5,7 +5,7 @@ export const quoteParams = {
   network: { type: 'string', required: true, enum: ['eip155:84532', 'eip155:8453'] },
   asset: { type: 'string', required: true, enum: ['USDC'] },
   payTo: { type: 'string', required: true, description: '42-char 0x recipient address (validated in code).' },
-  amount_atomic: { type: 'string', required: true, description: 'Positive integer atomic units; "10000" is 1 USDC.' },
+  amount_atomic: { type: 'string', required: true, description: 'Positive integer atomic units; "1000000" is 1 USDC.' },
   resource_url: { type: 'string', description: 'Optional intended paid URL bound to quote context.' },
 }
 

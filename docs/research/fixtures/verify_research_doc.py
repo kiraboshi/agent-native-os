@@ -24,7 +24,9 @@ What it verifies:
      AND re-executed from extracted Markdown text staged into a fresh temporary directory (copying only
      non-embedded harness/dune files): Node tests, OCaml dune build+test and abstract-type compiler shield,
      and PostgreSQL concurrency/invariant checks on an isolated Unix-socket-only server — plus line-by-line
-     match of the doc's "Verbatim observed summary" block against actual PostgreSQL runner stdout.
+     match of the doc's "Verbatim observed summary" block against actual PostgreSQL runner stdout with the
+     scheduling-dependent PASS 2 `split=(a,b)` normalized to a canonical token during membership comparison
+     while explicitly asserting `a + b == 7` on the actual runner PASS 2 line (all other lines exact).
      Also runs canonical `run_reference_tests.py` from repo root (verifying `dune clean` leaves no `_build`),
      custom-coin OpenSSL vectors, x402 EIP-191/secp256k1 vector recovery (`verify_x402_vector.py`), and the
      bwrap sibling-mount reproducer in both modes (asserting `ABSENT`, not just exit code 0).
@@ -528,6 +530,11 @@ def check_static(text: str) -> None:
     return fx_blocks, ext_link_targets, stripped
 
 
+def normalize_pg_summary_line(line: str) -> str:
+    """Replace the scheduling-dependent PASS 2 `split=(a,b)` with a fixed canonical token."""
+    return re.sub(r"split=\(\d+,\d+\)", "split=(A+B)", line)
+
+
 def check_execution(fx_blocks: dict[str, str], external_links: bool) -> None:
     print("\n[6/6] Execution verification (canonical runner + Markdown-extracted staged run + PG + vectors + bwrap)")
     py = sys.executable
@@ -567,7 +574,8 @@ def check_execution(fx_blocks: dict[str, str], external_links: bool) -> None:
         pg_out = run_cmd([py, "-B", "run_pg_verify.py"], cwd=staged / "sql")
         assert "ALL POSTGRES VERIFICATION CHECKS PASSED" in pg_out
 
-    # Compare doc's "Verbatim observed summary" block against actual staged PG runner stdout.
+    # Compare doc's "Verbatim observed summary" block against actual staged PG runner stdout,
+    # normalizing only the scheduling-dependent PASS 2 split=(a,b) while asserting a+b == 7 on actual stdout.
     text = DOC.read_text(encoding="utf-8")
     lines = text.splitlines()
     vidx = [i for i, l in enumerate(lines) if l.startswith("Verbatim observed summary")]
@@ -583,10 +591,24 @@ def check_execution(fx_blocks: dict[str, str], external_links: bool) -> None:
         i += 1
     doc_pg_lines = [l for l in doc_pg_lines if l.strip()]
     assert len(doc_pg_lines) == 6 and sum(1 for l in doc_pg_lines if l.startswith("PASS ")) == 5
-    actual_pg_lines = {l.strip() for l in pg_out.splitlines()}
+    actual_pg_lines_stripped = [l.strip() for l in pg_out.splitlines() if l.strip()]
+    actual_pass2 = [l for l in actual_pg_lines_stripped if l.startswith("PASS 2:")]
+    assert len(actual_pass2) == 1, f"expected exactly one PASS 2 summary line in PG stdout, got {actual_pass2}"
+    m_split = re.search(r"split=\((\d+),(\d+)\)", actual_pass2[0])
+    assert m_split is not None, f"actual PASS 2 line missing split=(a,b): {actual_pass2[0]!r}"
+    assert int(m_split.group(1)) + int(m_split.group(2)) == 7, (
+        f"actual PASS 2 split a+b != 7: {actual_pass2[0]!r}"
+    )
+    doc_pass2 = [l for l in doc_pg_lines if l.startswith("PASS 2:")]
+    assert len(doc_pass2) == 1 and re.search(r"split=\(\d+,\d+\)", doc_pass2[0]), (
+        f"doc PASS 2 summary line must show one concrete observed split=(a,b): {doc_pass2!r}"
+    )
+    actual_pg_lines = {normalize_pg_summary_line(l) for l in actual_pg_lines_stripped}
     for dl in doc_pg_lines:
-        assert dl.strip() in actual_pg_lines, f"doc 'verbatim' PG summary line not in actual runner stdout: {dl!r}"
-    print("  PASS doc 'Verbatim observed summary' block matches actual PostgreSQL stdout line-for-line (6 lines)")
+        assert normalize_pg_summary_line(dl.strip()) in actual_pg_lines, (
+            f"doc PG summary line (PASS 2 split normalized) not in actual runner stdout: {dl!r}"
+        )
+    print("  PASS doc 'Verbatim observed summary' block matches actual PostgreSQL stdout with PASS 2 split=(a,b) normalized and a+b == 7 asserted (6 lines)")
 
     # C. Custom coin vectors, x402 vector, and bwrap mount reproducer.
     vc_out = run_cmd([py, "-B", "verify_custom_coin_vectors.py"], cwd=FIXTURES)
@@ -611,7 +633,7 @@ def check_execution(fx_blocks: dict[str, str], external_links: bool) -> None:
         + list(FIXTURES.rglob("*.pyc"))
     )
     assert not leftovers, f"build/cache artifacts left in fixtures tree: {[str(p) for p in leftovers]}"
-    print("  PASS canonical + extracted runners, PG verbatim block, vectors, bwrap checks, and clean fixture tree")
+    print("  PASS canonical + extracted runners, PG summary block (normalized PASS 2 split), vectors, bwrap checks, and clean fixture tree")
 
 
 def is_example_or_local_url(u: str) -> bool:
