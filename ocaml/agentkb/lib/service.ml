@@ -164,8 +164,11 @@ let repo_root_of_base (b : Store_sig.base) : string option =
 let ref_of_base (b : Store_sig.base) : string option =
   Json.string_opt "ref" b.source_config
 
+(* A base's Git path: "" means the whole repository.  A source_config without
+   a "path" is a whole-repository base (the default since the whole-repo
+   registration); older registrations that recorded "docs" keep it. *)
 let path_of_base (b : Store_sig.base) : string =
-  Option.value (Json.string_opt "path" b.source_config) ~default:"docs"
+  Option.value (Json.string_opt "path" b.source_config) ~default:""
 
 (* ---- ownership and capability checks ---- *)
 
@@ -2811,7 +2814,9 @@ module Make (S : Store_sig.S) = struct
             (Err.make (Err.Invalid_argument "name")
                "cannot derive a base name from the project name")
       | Some slug ->
-          let path = Option.value path ~default:"docs" in
+          (* default: the whole repository; an explicit path (e.g. "docs")
+             scopes the library to that subdirectory *)
+          let path = Option.value path ~default:"" in
           let ref_ = Option.value ref_ ~default:(Git_source.default_ref ~root ()) in
           let memory_name = Ids.memory_base_name slug in
           let* existing_bases = S.list_bases t.store in
@@ -2840,7 +2845,7 @@ module Make (S : Store_sig.S) = struct
                 git_common_dir = Some (Filename.concat root ".git");
                 default_branch = Some ref_;
                 docs_path = Some path;
-                whole_repo = false;
+                whole_repo = path = "";
                 owner_principal = token.principal_id;
                 removed_at = None;
               }
@@ -2848,7 +2853,7 @@ module Make (S : Store_sig.S) = struct
             let* project = S.add_project t.store project in
             let docs_dir = Filename.concat root path in
             let docs_present =
-              Sys.file_exists docs_dir && Sys.is_directory docs_dir
+              path = "" || (Sys.file_exists docs_dir && Sys.is_directory docs_dir)
             in
             let lib : Store_sig.base =
               {
@@ -2870,7 +2875,10 @@ module Make (S : Store_sig.S) = struct
                         `String
                           (Option.value description
                              ~default:
-                               ("Project library of " ^ root ^ " (" ^ path ^ "/)"))
+                               (if path = "" then
+                                  "Project library of " ^ root ^ " (whole repository)"
+                                else
+                                  "Project library of " ^ root ^ " (" ^ path ^ "/)"))
                       );
                     ];
                 source_last_revision = None;

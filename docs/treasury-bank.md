@@ -78,7 +78,7 @@ satoshi balance (`balance_sats >= 0`). One special row (`kind='clearing'`,
 | `allocate` (parent → direct child) | `parent: -v`, `child: +v` | 0 | unchanged |
 | `pay_internal` (account → account) | `sender: -v`, `recipient: +v` | 0 | unchanged |
 | `reclaim` (direct child → direct parent) | `child: -v`, `parent: +v` | 0 | unchanged |
-| `expiry_reclaim` (TTL lazy sweep, deepest-first) | `expired: -v`, `parent: +v` | 0 | unchanged (rolls up expired subtrees to non-expired ancestor) |
+| `expiry_reclaim` (TTL lazy sweep, deepest-first) | `expired: -v`, `target_ancestor: +v` | 0 | unchanged (rolls up each expired budget's whole non-closed subtree — including non-expiring/later-expiring descendants — directly to the nearest non-expired, non-closed ancestor; no account is closed with non-zero balance) |
 | On-chain payout (`payout`, settled after mempool accept) | `payer: -(amount+fee)`, `CLEARING: +(amount+fee)` | paid on chain | `-(amount+fee)` (liabilities shrink by exactly what chain UTXOs drop, including fee and external payment; pool change returns to pool) |
 
 ### Why change is never double-counted and deposits are never credited twice
@@ -161,8 +161,13 @@ audited rather than silently absorbed.
 ### Reserved funds are untouchable (`available_sats`)
 
 Approved external payouts lock `max_debit_sats` in `authorizations.state IN
-('approved','bundle_active')` while unexpired. `reserved_sats` is subtracted from
-`balance_sats` to compute `available_sats`:
+('approved','bundle_active')` while unexpired, except authorizations that already
+have a live `prepared` payout row (those lock their exact debit instead of
+`max_debit_sats`, so nothing is double-counted). Every unresolved `prepared` row in
+`prepared_payouts` — including direct external payouts without an authorization —
+locks its exact immutable `amount_sats + fee_sats` until it is settled or aborted,
+regardless of authorization TTL expiry or `bundle_active` state. `reserved_sats` is
+the sum of both and is subtracted from `balance_sats` to compute `available_sats`:
 
 * `allocate`, `pay_internal`, and `reclaim` (from that child) all check
   `amount <= balance - reserved`. A model cannot race a human-approved payment by
@@ -179,7 +184,15 @@ Approved external payouts lock `max_debit_sats` in `authorizations.state IN
   every account, including the root account. Every positive on-chain withdrawal
   (`treasury_pay` with `to_address`) above `auto_external_limit_sats` therefore
   returns `status: "pending_approval"`, an `authorization_id`, and an
-  `intent_digest`, with **zero balance movement**.
+  `intent_digest`, with **zero balance movement**; amounts `<= auto_external_limit_sats`
+  execute directly on chain.
+* Creating an above-limit approval request is idempotent on `idempotency_key`
+  (scoped to the account): retrying with the same key and same frozen fields
+  (amount, script/address, max fee, fee rate, cleaned note, TTL) returns the
+  original `authorization_id`/`intent_digest`/`expires_at` snapshot — even after
+  the original authorization was approved, denied, or expired — with **one**
+  `authorizations` row and **one** `authorization_requested` audit event. Reusing
+  the key with different fields fails with HTTP 409 `idempotency_conflict`.
 * Approving requires an **admin token** via `treasuryctl admin approve <id>` or
   `POST /admin/authorizations/decision`. Account tokens get HTTP 403.
 * Authorizations are single-use, time-bounded (`ttl_seconds` default 300s), bound
@@ -232,8 +245,10 @@ All hot pool payouts go through `psbt.py` + `signers.py`:
    against `gettxout` right before signing so stale pool mirrors fail cleanly.
 2. Exact P2TR fee computed from transaction `weight()` (`SIGHASH_DEFAULT` always
    produces 64-byte Schnorr signatures), bounded by `max_fee_sats` and the
-   configured `max_fee_rate_sat_vb` ceiling. Dust change (`< 330` sats) folds only
-   into fee within both caps. Outputs are `[payment(amount), optional pool change]`.
+   configured `max_fee_rate_sat_vb` ceiling. Dust change (`< 330` sats) folds into
+   miner fee within both caps. Outputs are `[payment(amount), optional pool change]`;
+   in a 1-output (no-change) transaction `change_sats = 0` and reported `fee_sats`
+   equals the actual miner fee `input_sum - amount_sats` (no phantom change outpoint).
 3. `verify_psbt_policy` checks every input `(outpoint, value_sats, script_pubkey)`
    against expected prevouts, every output script/amount against destinations +
    change script, and the fee cap **before** any private key is touched.
@@ -504,7 +519,7 @@ All tests spin private loopback-only `bitcoind` regtest nodes and remove them on
 exit (Python: `/usr/bin/python3` provides `cryptography` 43+ and `sqlite3`):
 
 ```sh
-# 82 Python tests: coin + PSBT consensus + ledger + HTTP UDS + CLI subprocess + real Node DSH plugin e2e
+# 99 Python tests: coin + PSBT consensus + ledger + service units + HTTP UDS + CLI subprocess + real Node DSH plugin e2e
 /usr/bin/python3 -m unittest discover -s src -p 'test_treasury_*.py' -v
 
 # 29 DSH plugin tests (including real @deepseek-ai/dsh-tools + cordis pipeline)
@@ -914,17 +929,19 @@ satisfied` rejection, wrong-leaf-key script failure after maturity, mature dust
 policy rejection (vs `non-BIP68-final` pre-maturity), and mature acceptance +
 block inclusion; BIP-125 RBF replacement policy for unconfirmed spends vs
 confirmed double-spend rejection; transport-uncertainty recovery broadcasting
-exact `tx_hex`; and PSBT top-up spoof rejection. With these 21 new tests, the full
-treasury Python suite is **105 tests, OK, 0 skipped**, and the plugin JS suite
-remains **29 tests, 29 pass**.
+exact `tx_hex`; and PSBT top-up spoof rejection. With these 21 new tests plus the
+99 treasury tests on `master` after PR #292 (including its review regression
+tests), the full treasury Python suite on this merged branch is **120 tests, OK,
+0 skipped**, and the plugin JS suite remains **29 tests, 29 pass**.
 
-One pre-existing lookup bug in PR #292 is fixed here: `service.py`
+One pre-existing lookup bug in PR #292 was fixed on this branch and independently
+landed on `master` via PR #292 review commit `c50f1f8`: `service.py`
 `pay_external_request` previously read `auto_external_limit_sats` from
 `ledger.get_account(...)`, which returns raw SQLite columns
 (`max_external_auto_sats`), so `max_external_auto_sats` limits set via
 `/admin/limits` were silently ignored (always treated as 0). The lookup now
-accepts either key; default remains `0` (human approval required unless an
-admin explicitly raises the limit).
+accepts either key (identical resolution on both branches); default remains `0`
+(human approval required unless an admin explicitly raises the limit).
 
 ### 10.6 Reconciliation with the crypto research document
 

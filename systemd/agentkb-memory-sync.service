@@ -5,6 +5,10 @@ Wants=agentkb.service
 
 [Service]
 Type=oneshot
+# The CLI also has its own client timeout (AGENTKB_CLIENT_TIMEOUT_SECONDS,
+# default 30s); this systemd bound ensures a hung client can never hold the
+# timer in activating state forever.
+TimeoutStartSec=45s
 # The agentkb CLI calls the service over its Unix socket and needs the admin
 # token in AGENTKB_TOKEN (same environment file as the service).
 Environment=PATH=%h/.nix-profile/bin:/usr/local/bin:/usr/bin:/bin

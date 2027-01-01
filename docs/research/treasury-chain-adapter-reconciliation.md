@@ -18,20 +18,27 @@ This document reconciles three sources that previously pointed in slightly
 different directions:
 
 1. **The crypto/wallet research document**: `docs/research/crypto-wallet-integration.md`
-   — now published as **[PR #293](https://github.com/kiraboshi/agent-native-os/pull/293)**
-   on branch `lead/crypto-wallet-integration` (base `master` at `67bc74a`; pinned
-   commit reviewed here: `137d574ff5bdc3ff7a82c57fe65c0e7baac1cae5`, 3,348 lines).
+   — published as **[PR #293](https://github.com/kiraboshi/agent-native-os/pull/293)**
+   on branch `lead/crypto-wallet-integration` (originally branched from `master`
+   at `67bc74a`; pinned commit originally reviewed here:
+   `137d574ff5bdc3ff7a82c57fe65c0e7baac1cae5`, 3,348 lines; review-fix and
+   reconciliation follow-up commit `872ae6cc1c3100703abc62d14da777247d98a948`
+   applied all §3.8 items and both Codex P2 findings, see §3.8 status note).
    Its origin was the **3,263-line, 531,877-byte untracked file** left on
    2026-12-31 in worktree
    `/home/kirakira/code/agent-native-os/.agents/worktrees/lead-crypto-wallet-research`
    on branch `lead/crypto-wallet-research` at commit `ab5ccc1` (**0 session commits**
    on that original branch). Original unedited draft SHA-256:
    `29bf380b18cc085ab501b4c76b435a84a84fd9ac8fffb37506d771f081320028`.
-2. **Treasury-bank (PR #292)**: branch `lead/treasury-bank` at `8dd837e`
-   (`docs/treasury-bank.md`, `src/treasury/`). PR #292 is **OPEN** against `master`
-   (`67bc74a`), not merged into `origin/master`.
-3. **This adapter branch** (`lead/custom-chain-adapter`, stacked on PR #292 head
-   `8dd837e`): adds `src/treasury/adapter.py`, wires `--chain-adapter custom` into
+2. **Treasury-bank (PR #292)**: branch `lead/treasury-bank` originally reviewed at
+   `8dd837e` (`docs/treasury-bank.md`, `src/treasury/`). PR #292 is now **MERGED**
+   into `master` (merge commit `627137e2b898ab7c9f61f599293bf31ee039cafe`, including
+   review-fix commit `c50f1f8cefe80dddfd1bc141bf8b83cce534dd18` which also carries
+   the `max_external_auto_sats` lookup fix and 15 additional regression tests).
+3. **This adapter branch** (`lead/custom-chain-adapter`, originally stacked on PR
+   #292 head `8dd837e`, base retargeted to `master` after PR #292 merged and
+   `origin/master` merged in): adds `src/treasury/adapter.py`, wires
+   `--chain-adapter custom` into
    `src/treasury/cli.py`, types `TreasuryService.chain` as `ChainAdapter`, fixes one
    pre-existing limit lookup bug in `service.py`, and adds
    `src/test_treasury_chain_adapter.py`.
@@ -342,12 +349,16 @@ market/exchange mechanism (neither assumed here).
 
 ### 3.8 Itemized issues to fix in the research finisher's document
 
-These are recorded here so the two documents agree even where
-`crypto-wallet-integration.md` has not yet been edited. Items 1–6 were verified
-against PR #293 commit `137d574ff5bdc3ff7a82c57fe65c0e7baac1cae5` (3,348 lines).
-Per `AGENTS.md`, we do not edit the sibling worktree: we also post these exact
-findings as a PR comment on PR #293 for its author/user to apply (or a follow-up
-commit there can close them).
+**Status update (2027-01-01, stack merge sequencing): all items 1–6 below — and
+both Codex P2 findings on PR #293 (`"10000"` USDC description and the
+scheduling-dependent `PASS 2` `split=(7,0)` verbatim comparison) — are RESOLVED
+on PR #293** by follow-up commit `872ae6cc1c3100703abc62d14da777247d98a948` on
+`lead/crypto-wallet-integration` (verified by
+`verify_research_doc.py` offline and with `--external-links`, all passing).
+That follow-up commit was made in a separate isolated review worktree under
+`AGENTS.md` (never editing the sibling worktree), posted to PR #293. The original
+itemized findings against PR #293 commit `137d574` (3,348 lines) are retained
+below verbatim for traceability; line numbers in items 1–6 refer to `137d574`.
 
 1. **Three literal unsubstituted template placeholders** in §9.1 on commit
    `137d574` (verified via `re.findall(r'\{s\d+_text\}', text)` and confirmed in
@@ -408,14 +419,18 @@ commit there can close them).
 
 ## 4. Verification evidence for this reconciliation
 
-All adapter code and claims in this document were executed on this machine in
-our isolated worktree (`sg-25cf60ac-fdd7cf`, branch `lead/custom-chain-adapter`):
+All adapter code and claims in this document were originally executed on this
+machine in our isolated worktree (`sg-25cf60ac-fdd7cf`, branch
+`lead/custom-chain-adapter`), and **re-executed on the merged stack tree after
+`origin/master` (with merged PR #292 and review commit `c50f1f8`) was merged into
+`lead/custom-chain-adapter` for PR #294's retargeted `master` base**:
 
 - Full treasury Python suite:
   `PYTHONPATH=src /usr/bin/python3 -m unittest discover -s src -p 'test_treasury_*.py'`
-  → **105 tests ran, OK, 0 skipped** (84 pre-existing PR #292 tests unchanged in
-  result + 21 new adapter tests: 13 offline unit/contract/policy tests, 7 live
-  regtest UDS HTTP tests, 1 spawned CLI subprocess test).
+  → **120 tests ran, OK, 0 skipped** on the merged branch (99 from updated
+  `master` after PR #292 + review fixes + 21 adapter tests: 13 offline
+  unit/contract/policy tests, 7 live regtest UDS HTTP tests, 1 spawned CLI
+  subprocess test; originally 105 on the pre-merge branch).
 - Treasury DSH plugin JS suite:
   `cd dsh/plugins/dsh-treasury && node --test`
   → **29 tests, 29 pass, 0 fail**.

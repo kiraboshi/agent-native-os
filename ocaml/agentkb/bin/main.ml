@@ -81,49 +81,72 @@ let serve_cmd cfg indexer_only no_indexer =
   Eio.Switch.run @@ fun sw ->
   let net = Eio.Stdenv.net env in
   let clock = Eio.Stdenv.clock env in
-  let store =
+  (* Separate pools (and store handles) for HTTP and indexer so background
+     memory-sync/rebuild jobs never starve HTTP connections and never share
+     transaction connections with HTTP requests. *)
+  let http_store =
     Store_pg.connect ~net ~sw ~database_url:cfg.Config.database_url
-      ~schema:cfg.Config.schema ~pool_size:(max cfg.Config.read_pool cfg.Config.index_pool)
+      ~schema:cfg.Config.schema ~pool_size:cfg.Config.read_pool
   in
-  let svc = Service.Pg.make ~store ~config:cfg ~now:(fun () -> Eio.Time.now clock) () in
-  let module A = Service.To_api (Store_pg) in
-  let api = A.of_handle svc in
-  let stop, stop_u = Eio.Promise.create () in
-  let on_signal s =
-    Sys.set_signal s Sys.Signal_ignore;
-    match Eio.Promise.peek stop with
-    | None -> Eio.Promise.resolve stop_u ()
-    | Some () -> ()
+  let indexer_store =
+    Store_pg.connect ~net ~sw ~database_url:cfg.Config.database_url
+      ~schema:cfg.Config.schema ~pool_size:cfg.Config.index_pool
   in
-  List.iter
-    (fun s -> Sys.set_signal s (Sys.Signal_handle on_signal))
-    [ Sys.sigint; Sys.sigterm ];
-  if not indexer_only then (
-    let listening =
-      Http.listen ~sw net
-        { Http.bind = cfg.Config.bind; sock_mode = Http.default_sock_mode; cors_origins = [] }
-    in
-    Eio.Fiber.fork ~sw (fun () ->
-        Http.serve ~stop ~clock
-          {
-            Http.api;
-            version = Version.service_version;
-            health = api.health;
-            allowed_origins = [];
-          }
-          listening));
-  if not no_indexer then (
-    let owner = Printf.sprintf "indexer-%d-%s" (Unix.getpid ()) (Ids.random_hex 4) in
-    let sleep s = Eio.Time.sleep clock s in
-    Eio.Fiber.fork ~sw (fun () ->
-        ignore
-          (Indexer.run_until (module Store_pg) store ~owner
-             ~clock:(fun () -> Eio.Time.now clock) ~sleep
-             ~execute:(fun job -> Service.Pg.run_job svc job ())
-             ~poll_seconds:cfg.Config.poll_seconds
-             ~stop:(fun () -> Eio.Promise.peek stop <> None) ())));
-  Eio.Promise.await stop;
-  Store_pg.close store
+  Fun.protect
+    ~finally:(fun () ->
+      (try Store_pg.close http_store with _ -> ());
+      (try Store_pg.close indexer_store with _ -> ()))
+    (fun () ->
+      let svc =
+        Service.Pg.make ~store:http_store ~config:cfg ~now:(fun () -> Eio.Time.now clock) ()
+      in
+      let indexer_svc =
+        Service.Pg.make ~store:indexer_store ~config:cfg
+          ~now:(fun () -> Eio.Time.now clock) ()
+      in
+      let module A = Service.To_api (Store_pg) in
+      let api = A.of_handle svc in
+      let stop, stop_u = Eio.Promise.create () in
+      let on_signal s =
+        Sys.set_signal s Sys.Signal_ignore;
+        match Eio.Promise.peek stop with
+        | None -> Eio.Promise.resolve stop_u ()
+        | Some () -> ()
+      in
+      List.iter
+        (fun s -> Sys.set_signal s (Sys.Signal_handle on_signal))
+        [ Sys.sigint; Sys.sigterm ];
+      let exception Stop_workers in
+      (try
+         Eio.Switch.run (fun wsw ->
+             if not indexer_only then (
+               let listening =
+                 Http.listen ~sw:wsw net
+                   { Http.bind = cfg.Config.bind; sock_mode = Http.default_sock_mode; cors_origins = [] }
+               in
+               Eio.Fiber.fork ~sw:wsw (fun () ->
+                   Http.serve ~stop ~clock
+                     {
+                       Http.api;
+                       version = Version.service_version;
+                       health = api.health;
+                       allowed_origins = [];
+                     }
+                     listening));
+             if not no_indexer then (
+               let owner = Printf.sprintf "indexer-%d-%s" (Unix.getpid ()) (Ids.random_hex 4) in
+               let sleep s = Eio.Time.sleep clock s in
+               Eio.Fiber.fork ~sw:wsw (fun () ->
+                   ignore
+                     (Indexer.run_until (module Store_pg) indexer_store ~owner
+                        ~clock:(fun () -> Eio.Time.now clock) ~sleep
+                        ~execute:(fun job -> Service.Pg.run_job indexer_svc job ())
+                        ~poll_seconds:cfg.Config.poll_seconds
+                        ~stop:(fun () -> Eio.Promise.peek stop <> None) ())));
+             Eio.Promise.await stop;
+             raise Stop_workers)
+       with Stop_workers -> ()))
+  (* Child switch unwinds all HTTP/indexer fibres before pools are closed. *)
 
 (* ---- migrate / doctor --------------------------------------------------- *)
 
@@ -261,11 +284,22 @@ let base_url cfg =
       | `Unix path -> "httpunix://" ^ Uri.pct_encode path
       | `Tcp (host, port) -> Printf.sprintf "http://%s:%d" host port)
 
+(** Client HTTP timeout in seconds: [AGENTKB_CLIENT_TIMEOUT_SECONDS] or 30s. *)
+let client_timeout_seconds () =
+  match Sys.getenv_opt "AGENTKB_CLIENT_TIMEOUT_SECONDS" with
+  | Some s -> (
+      match float_of_string_opt (String.trim s) with
+      | Some f when Float.is_finite f && f > 0. -> f
+      | _ -> 30.)
+  | None -> 30.
+
 let call cfg ~meth ?(query = []) ?body path =
   let token = Sys.getenv_opt "AGENTKB_TOKEN" in
+  let timeout_s = client_timeout_seconds () in
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let net = Eio.Stdenv.net env in
+  let clock = Eio.Stdenv.clock env in
   let client = Cohttp_eio.Client.make ~https:None net in
   let base = base_url cfg in
   let uri = Uri.of_string (base ^ path) in
@@ -279,14 +313,21 @@ let call cfg ~meth ?(query = []) ?body path =
         | None -> [])
   in
   let body = Option.map Eio.Flow.string_source body in
-  let resp, rbody = Cohttp_eio.Client.call client ~sw ~headers ?body meth uri in
-  let buf = Buffer.create 256 in
-  Eio.Flow.copy rbody (Eio.Flow.buffer_sink buf);
-  let status = Cohttp.Code.code_of_status (Cohttp.Response.status resp) in
-  let text = Buffer.contents buf in
-  match Json.of_string text with
-  | Ok j -> (status, j)
-  | Error _ -> (status, `String text)
+  let exchange () =
+    let resp, rbody = Cohttp_eio.Client.call client ~sw ~headers ?body meth uri in
+    let buf = Buffer.create 256 in
+    Eio.Flow.copy rbody (Eio.Flow.buffer_sink buf);
+    (Cohttp.Code.code_of_status (Cohttp.Response.status resp), Buffer.contents buf)
+  in
+  match Eio.Time.with_timeout_exn clock timeout_s exchange with
+  | status, text -> (
+      match Json.of_string text with
+      | Ok j -> (status, j)
+      | Error _ -> (status, `String text))
+  | exception Eio.Time.Timeout ->
+      prerr_endline
+        (Printf.sprintf "agentkb: request timed out after %.1fs (%s)" timeout_s path);
+      exit 1
 
 let _query_of_json j =
   match j with
