@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Knowledge workbench",
+    "description": "An interactive Knowledge page in the DSH Web sidebar for searching, browsing and reading agentkb project libraries and session memory plus the shared host library (~/.agents/knowledge). Includes directory trees, ranked entrypoints, concept catalog and interactive graphs, hypertext links and backlinks, memory wake preview and turn navigation, unresolved-link inspection, service/sync status, /kb command to open the page, and non-destructive 'Ask agent' drafts that cite pinned contentRef references.",
+    "detail": "docs/DETAIL.md"
+  }
+}

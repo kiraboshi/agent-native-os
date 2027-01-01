@@ -1,0 +1,9 @@
+# Inserts the interactive Knowledge workbench (browser sidebar page + Host
+# /api/knowledge-explorer/* routes). Tokens are never written here: they are read
+# at call time from ctx.credentials or the environment (DSH_KNOWLEDGE_TOKEN and
+# DSH_KNOWLEDGE_MEMORY_TOKEN). serviceUrl defaults to DSH_KNOWLEDGE_URL, then
+# config.serviceUrl, then common local agentkb Unix socket paths.
+- insert:
+    - id: knowledge-explorer
+      name: '@local/dsh-knowledge-explorer'
+      config: {}
