@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import shutil
 import socket
 import sys
 from pathlib import Path
@@ -77,6 +79,62 @@ def send_request(sock_path: Path, req: dict[str, Any], timeout: float = 300.0) -
         return json.loads(data.decode() or "{}")
     except json.JSONDecodeError as e:
         raise SystemExit(f"agentos: invalid broker response: {e}: {data[:300]!r}") from e
+
+
+def _add_record_options(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--session", help="session id (default: agent's session)")
+    p.add_argument("--agent-id", dest="session_agent_id",
+                   help="agent id whose session to record (profile tokens)")
+    p.add_argument("--display", type=int, help="display number to record (e.g. 200 for :200)")
+    p.add_argument("--duration", type=float, help="recording length in seconds (default 10, max 600)")
+    p.add_argument("--fps", type=int, help="capture framerate (default 30)")
+    p.add_argument("--size", help="video size WxH (default: session screen size)")
+    p.add_argument("--preset", help="libx264 preset (default veryfast)")
+    p.add_argument("--crf", type=int, help="libx264 CRF 0..51 (default 23)")
+    p.add_argument("--threads", type=int, help="x264 threads (default 2)")
+    p.add_argument("--no-cursor", action="store_true", help="do not draw the mouse cursor")
+    p.add_argument("--out", help="copy the finished MP4 to this local path (client-side copy)")
+
+
+def _record_request(args: argparse.Namespace) -> dict[str, Any]:
+    req: dict[str, Any] = {"op": "session.record"}
+    for k in ("duration", "fps", "size", "preset", "crf", "threads", "session", "display"):
+        v = getattr(args, k, None)
+        if v is not None and v != "":
+            req[k] = v
+    if args.no_cursor:
+        req["draw_mouse"] = False
+    return req
+
+
+def _prepare_client_out(out_arg: str) -> Path:
+    dst = Path(out_arg).expanduser()
+    if dst.is_symlink():
+        raise OSError(f"--out is a symlink, refusing to overwrite: {dst}")
+    if (dst.exists() and dst.is_dir()) or out_arg.endswith("/"):
+        dst = dst / "screen.mp4"
+    if dst.is_symlink():
+        raise OSError(f"--out is a symlink, refusing to overwrite: {dst}")
+    dst = dst.resolve()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    return dst
+
+
+def _copy_client_output(src: Path, dst: Path) -> str:
+    tmp = dst.parent / f".{dst.name}.tmp.{os.getpid()}.{os.urandom(3).hex()}"
+    try:
+        if dst.is_symlink():
+            raise OSError(f"--out is a symlink, refusing to overwrite: {dst}")
+        with open(src, "rb") as in_f, open(tmp, "xb") as out_f:
+            shutil.copyfileobj(in_f, out_f, length=65536)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dst)
+        return str(dst)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -170,6 +228,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--timeout", type=float)
     p.add_argument("exec_cmd", nargs=argparse.REMAINDER)
 
+    p_rec_s = ssub.add_parser("record", help="record an MP4 video of a session display")
+    _add_record_options(p_rec_s)
+    p_rec_top = sub.add_parser("record", help="record an MP4 video of an agent session display")
+    _add_record_options(p_rec_top)
+
     args = ap.parse_args(argv)
     sock = find_socket(args.socket)
     token = find_token(args.token, args.token_file)
@@ -228,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
         req = {"op": "session.exec", "session": args.session, "cmd": cmd}
         if args.timeout:
             req["timeout"] = args.timeout
+    elif args.cmd == "record":
+        req = _record_request(args)
     elif args.cmd == "browser":
         try:
             params = json.loads(args.params_json)
@@ -280,6 +345,8 @@ def main(argv: list[str] | None = None) -> int:
             req = {"op": "session.exec", "cmd": cmd}
             if args.timeout:
                 req["timeout"] = args.timeout
+        elif args.session_cmd == "record":
+            req = _record_request(args)
         else:
             req = {"op": f"session.{args.session_cmd}"}
             if args.session_cmd in ("demo", "status") and args.timeout:
@@ -295,7 +362,7 @@ def main(argv: list[str] | None = None) -> int:
     # Admin operations are sent without a token when none is configured.  Agent
     # operations must include one; grant list is admin without a token and
     # agent-scoped with one.
-    if (args.cmd in ("identity", "session", "exec", "browser", "task")
+    if (args.cmd in ("identity", "session", "exec", "browser", "task", "record")
             and not (args.cmd == "identity" and args.action == "init-personal")):
         if not token:
             raise SystemExit("agentos: no agent token (use --token, AGENTOS_TOKEN, or "
@@ -306,7 +373,36 @@ def main(argv: list[str] | None = None) -> int:
     if aid and "agent_id" not in req:
         req["agent_id"] = aid
 
-    resp = send_request(sock, req)
+    is_record = args.cmd == "record" or (args.cmd == "session" and args.session_cmd == "record")
+    timeout = 300.0
+    client_dst: Path | None = None
+    if is_record:
+        try:
+            dur = float(args.duration) if args.duration is not None else 10.0
+            if math.isfinite(dur) and dur > 0:
+                timeout = max(300.0, dur * 2.0 + 200.0)
+        except (TypeError, ValueError, OverflowError):
+            timeout = 300.0
+        if args.out:
+            try:
+                client_dst = _prepare_client_out(args.out)
+            except OSError as e:
+                resp = {"ok": False, "error": f"invalid --out: {e}"}
+                print(json.dumps(resp, indent=2, default=str))
+                return 1
+    resp = send_request(sock, req, timeout=timeout)
+    if is_record and resp.get("ok") and client_dst is not None:
+        src = resp.get("path") or ((resp.get("result") or {}).get("path"))
+        if not src:
+            resp["ok"] = False
+            resp["error"] = "broker reported success without a recording path"
+        else:
+            try:
+                resp["output"] = _copy_client_output(Path(str(src)), client_dst)
+            except OSError as e:
+                # Keep broker archive `path` so the user can still retrieve the file.
+                resp["ok"] = False
+                resp["error"] = f"local --out copy failed (archive copy kept at {src}): {e}"
     print(json.dumps(resp, indent=2, default=str))
     return 0 if resp.get("ok") else 1
 

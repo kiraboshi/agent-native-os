@@ -802,6 +802,27 @@ let demo_out_arg = Arg.(value & opt (some string) None & info [ "out" ] ~docv:"D
 let demo_t = Term.(const demo_run $ root_arg_cell $ demo_session_arg $ demo_out_arg)
 let demo_cmd = Cmd.v (Cmd.info "demo" ~doc:"Run the session evidence demo.") demo_t
 
+let record_run root session duration fps size preset crf threads no_cursor out =
+  let j =
+    Session_record_service.run ~root ~session ~duration ~fps ~size ~preset ~crf ~threads
+      ~draw_mouse:(not no_cursor) ~out ()
+  in
+  print_json j;
+  if Json_util.bool_default "ok" j false then 0 else 1
+let record_session_arg = Arg.(value & opt string "" & info [ "session" ] ~docv:"SESSION" ~doc:"Session id (default newest session).")
+let record_duration_arg = Arg.(value & opt float 10.0 & info [ "duration" ] ~docv:"SECONDS" ~doc:"Recording length in seconds (0.5..3600).")
+let record_fps_arg = Arg.(value & opt int 30 & info [ "fps" ] ~docv:"N" ~doc:"Capture framerate (1..120).")
+let record_size_arg = Arg.(value & opt string "" & info [ "size" ] ~docv:"WxH" ~doc:"Video size WxH (default session screen).")
+let record_preset_arg = Arg.(value & opt string "veryfast" & info [ "preset" ] ~docv:"PRESET" ~doc:"libx264 preset (default veryfast).")
+let record_crf_arg = Arg.(value & opt int 23 & info [ "crf" ] ~docv:"N" ~doc:"libx264 CRF 0..51 (default 23).")
+let record_threads_arg = Arg.(value & opt int 2 & info [ "threads" ] ~docv:"N" ~doc:"x264 threads (default 2).")
+let record_no_cursor_arg = Arg.(value & flag & info [ "no-cursor" ] ~doc:"Do not draw mouse cursor.")
+let record_t =
+  Term.(const record_run $ root_arg_cell $ record_session_arg $ record_duration_arg $ record_fps_arg
+        $ record_size_arg $ record_preset_arg $ record_crf_arg $ record_threads_arg
+        $ record_no_cursor_arg $ demo_out_arg)
+let record_cmd = Cmd.v (Cmd.info "record" ~doc:"Record a bounded MP4 video of a session's X display.") record_t
+
 (* ---- Agent System DSL commands ------------------------------------- *)
 
 let dsl_print_errors errs =
@@ -1014,7 +1035,7 @@ let session_alias_cmds =
     Cmd.v (Cmd.info "list" ~doc:"List sessions.") session_list_t;
   ]
 
-let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") ([ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd; demo_cmd; dsl_cmd; registry_cmd; api_worker_cmd ] @ session_alias_cmds)
+let main_cmd = Cmd.group (Cmd.info "agentctl-ocaml" ~version ~doc:"OCaml agentctl compatibility CLI.") ([ doctor_cmd_v; identity_cmd_v; session_evidence_cmd_v; cell_cmd; host_cmd; session_cmd; approval_cmd; approve_cmd_v; toolchain_cmd; service_account_check_cmd; session_exec_cmd; audit_cmd; task_cmd; cua_call_cmd; demo_cmd; record_cmd; dsl_cmd; registry_cmd; api_worker_cmd ] @ session_alias_cmds)
 let () =
   let argv = Sys.argv in
   let rest = Array.to_list argv |> List.tl in

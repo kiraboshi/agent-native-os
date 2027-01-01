@@ -20,8 +20,10 @@ import contextlib
 import grp
 import hashlib
 import json
+import math
 import os
 import pwd
+import re
 import secrets
 import shutil
 import signal
@@ -210,13 +212,30 @@ class Broker:
             log(f"audit failed for {event}: {e}")
 
     def _run_agentctl(self, args: list[str], timeout: float = 120.0,
-                      check: bool = True) -> subprocess.CompletedProcess:
+                      check: bool = True,
+                      timeout_grace: float = 10.0) -> subprocess.CompletedProcess:
         cmd = [*self.agentctl_cmd,
                "--root", str(self.state), "--runtime-dir", str(self.runtime),
                "--stage-dir", str(self.stage), *args]
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True)
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            out, err = p.communicate(timeout=timeout)
+            r = subprocess.CompletedProcess(cmd, p.returncode, out, err)
         except subprocess.TimeoutExpired as e:
+            # Give the controller a SIGINT grace window so `record`/`demo` signal
+            # handlers can stop inner ffmpeg ('q' + process group kill) and clean
+            # staging before we SIGKILL the whole controller group.
+            with contextlib.suppress(OSError):
+                p.send_signal(signal.SIGINT)
+            try:
+                p.communicate(timeout=timeout_grace)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    os.killpg(p.pid, signal.SIGKILL)
+                with contextlib.suppress(OSError):
+                    p.kill()
+                p.communicate()
             raise BrokerError(f"agentctl {' '.join(args[:2])} timed out after {timeout}s") from e
         if check and r.returncode != 0:
             detail = (r.stderr or r.stdout or "").strip()
@@ -664,11 +683,119 @@ class Broker:
             raise BrokerError("cmd must be a non-empty list of strings")
         timeout = float(req.get("timeout") or 30)
         res = self._json_agentctl(["exec", "--session", row["id"], "--timeout",
-                                   str(timeout), "--", *cmd], timeout=timeout + 15,
-                                  check=False)
+                                  str(timeout), "--", *cmd], timeout=timeout + 15,
+                                 check=False)
         self.audit("broker_session_exec", session=row["id"], agent_id=row["agent_id"],
                    cmd=cmd, exit=res.get("exit"))
         return {"ok": True, "result": res, "session": row["id"]}
+
+    def session_record(self, req: dict[str, Any], agent: dict[str, Any]) -> dict[str, Any]:
+        """Record a session's X display to a broker-owned MP4 under evidence/.
+
+        Authorization and ownership match session_exec/session_demo.  Output
+        paths are computed broker-side under self.evidence_dir (never a caller
+        supplied path handed to root `ffmpeg` or chown), and the controller
+        records with an internal `-t` bound plus process-group cleanup.
+        """
+        sid = str(req.get("session") or "")
+        if sid:
+            row = self._row(sid)
+        elif req.get("display") is not None and req.get("display") != "":
+            try:
+                disp = int(req["display"])
+            except (TypeError, ValueError) as e:
+                raise BrokerError("display must be an integer") from e
+            row = self.db.one("SELECT * FROM sessions WHERE display=?", (disp,))
+            if not row:
+                raise BrokerError(f"no session on display :{disp}")
+        else:
+            row = self._session_for_agent(str(req.get("agent_id") or agent["id"]))
+        if not row:
+            raise BrokerError("no session")
+        self._check_owner(agent, row)
+
+        try:
+            raw_d = req.get("duration")
+            duration = 10.0 if raw_d is None else float(raw_d)
+            raw_fps = req.get("fps")
+            fps = 30 if raw_fps is None else int(raw_fps)
+            raw_crf = req.get("crf")
+            crf = 23 if raw_crf is None else int(raw_crf)
+            raw_th = req.get("threads")
+            threads = 2 if raw_th is None else int(raw_th)
+        except (TypeError, ValueError) as e:
+            raise BrokerError(f"invalid numeric recording parameter: {e}") from e
+        if not math.isfinite(duration) or not (1.0 <= duration <= 600.0):
+            raise BrokerError("duration must be in 1..600 seconds")
+        if not (1 <= fps <= 120):
+            raise BrokerError("fps must be in 1..120")
+        if not (0 <= crf <= 51):
+            raise BrokerError("crf must be in 0..51")
+        if not (1 <= threads <= 16):
+            raise BrokerError("threads must be in 1..16")
+        presets = {"ultrafast", "superfast", "veryfast", "faster", "fast",
+                   "medium", "slow", "slower", "veryslow"}
+        preset = str(req.get("preset") or "veryfast")
+        if preset not in presets:
+            raise BrokerError(f"preset must be one of {', '.join(sorted(presets))}")
+        size = req.get("size")
+        if size is not None and size != "":
+            m = re.fullmatch(r"(\d{1,5})x(\d{1,5})", str(size))
+            if not m or not (64 <= int(m.group(1)) <= 7680 and 64 <= int(m.group(2)) <= 7680):
+                raise BrokerError(f"invalid size {size!r}: expected WxH in 64..7680")
+            size = f"{int(m.group(1))}x{int(m.group(2))}"
+        else:
+            size = None
+
+        # Unique directory even for two concurrent recordings of the same session.
+        out_dir = self.evidence_dir / (
+            f"record-{row['id']}-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}")
+        out_dir.mkdir(parents=True, exist_ok=False)
+        os.chmod(out_dir, 0o755)
+        out_mp4 = out_dir / "screen.mp4"
+
+        args = ["record", "--session", row["id"],
+                "--duration", str(duration), "--fps", str(fps),
+                "--preset", preset, "--crf", str(crf), "--threads", str(threads),
+                "--out", str(out_mp4)]
+        if size:
+            args += ["--size", size]
+        if req.get("draw_mouse") is False:
+            args += ["--no-cursor"]
+
+        # Always exceeds controller's worst-case budget
+        # (dur + 15s wait + 10s stop grace + max(60, dur + 20)s verify + copy),
+        # with >=45s headroom, plus SIGINT grace on broker timeout.
+        try:
+            res = self._json_agentctl(args, timeout=duration * 2.0 + 150.0, check=False)
+        except Exception:
+            # Keep partial failure logs out of the way but remove empty dir so
+            # failed preflight runs do not litter evidence/.
+            with contextlib.suppress(OSError):
+                out_dir.rmdir()
+            raise
+        if not res.get("ok"):
+            tail = str(res.get("ffmpeg_log_tail") or res.get("error") or "").strip()[-1000:]
+            with contextlib.suppress(OSError):
+                out_dir.rmdir()
+            raise BrokerError(f"session record failed for {row['id']}: {tail}")
+        # The client (running as the unprivileged controller user) copies the
+        # broker archive file locally to its own --out.  Never trust a controller
+        # reported path outside the broker-chosen directory.
+        reported = Path(str(res.get("path") or out_mp4))
+        try:
+            resolved = reported.resolve()
+            if not resolved.is_relative_to(out_dir.resolve()):
+                raise BrokerError(f"controller reported recording path outside archive dir: {resolved}")
+        except OSError as e:
+            raise BrokerError(f"cannot resolve reported recording path: {e}") from e
+        out_mp4 = reported
+        with contextlib.suppress(OSError):
+            os.chmod(out_mp4, 0o644)
+        self.audit("broker_session_record", session=row["id"], agent_id=row["agent_id"],
+                   duration=duration, path=str(out_mp4), bytes=res.get("bytes"))
+        return {"ok": True, "result": res, "session": row["id"],
+                "evidence_dir": str(out_dir), "path": str(out_mp4)}
 
     def identity(self, req: dict[str, Any], agent: dict[str, Any]) -> dict[str, Any]:
         aid = str(req.get("agent_id") or agent["id"])
@@ -822,7 +949,7 @@ class Broker:
             return self.doctor(req, peer_uid)
         if op not in ("session.ensure", "session.create", "session.start", "session.stop",
                       "session.destroy", "session.status", "session.list", "session.cua",
-                      "session.demo", "session.exec", "identity"):
+                      "session.demo", "session.exec", "session.record", "identity"):
             raise BrokerError(f"unknown operation: {op}")
         agent = self.authenticate(req)
         if op == "session.ensure":
@@ -845,6 +972,8 @@ class Broker:
             return self.session_demo(req, agent)
         if op == "session.exec":
             return self.session_exec(req, agent)
+        if op == "session.record":
+            return self.session_record(req, agent)
         if op == "identity":
             return self.identity(req, agent)
         raise BrokerError(f"unhandled operation: {op}")

@@ -30,6 +30,7 @@ import fcntl
 import grp
 import hashlib
 import json
+import math
 import os
 import pwd
 import re
@@ -37,9 +38,11 @@ import secrets
 import shutil
 import signal
 import socket
+import stat as statmod
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -2807,9 +2810,738 @@ def _chown_evidence_dir(s: Session, out: Path) -> None:
                 if not p.is_symlink():
                     os.chown(p, uid, gid)
         os.chmod(out, 0o755)
-    except PermissionError as e:
+    except OSError as e:
         raise SystemExit(
             f"agentctl: cannot hand evidence dir {out} to the service account: {e}") from e
+
+
+X264_PRESETS = ["ultrafast", "superfast", "veryfast", "faster", "fast",
+                "medium", "slow", "slower", "veryslow"]
+RECORD_MIN_DURATION = 0.5
+RECORD_MAX_DURATION = 3600.0
+DEMO_RECORD_MAX_DURATION = 900.0
+RECORD_WAIT_SLACK = 15.0
+RECORD_STOP_GRACE = 10.0
+RECORD_VERIFY_BASE_TIMEOUT = 60.0
+
+# Screen recording is shared by `record` and `demo`.  Session children run in
+# bwrap `--unshare-ipc` with a private `/dev/shm` while Xvfb lives in another IPC
+# namespace, so MIT-SHM segments cannot be shared (OBS native XSHM records black
+# there).  ffmpeg x11grab falls back to non-SHM xcb_get_image automatically.
+#
+# Security and lifecycle invariants:
+# - Staging lives in `<s.dir>/.recordings/<rec-id>` (controller-owned 0755 on a
+#   controller-owned session root, bound rw inside session bwrap).  Only the
+#   pre-created `capture.mp4` file inode is chowned to the service account; the
+#   staging directories and `ffmpeg.log` stay controller-owned, so code running
+#   in the session cannot rename/replace entries with symlinks.
+# - Controller opens `capture.mp4` and `ffmpeg.log` via O_NOFOLLOW + fstat regular
+#   checks, snapshots `capture.mp4` to a controller-owned temp file, verifies
+#   THAT temp copy (`ffprobe` decode or ffmpeg decode), and only then atomically
+#   renames it to `--out` (0644).  Verified bytes are the delivered bytes.
+# - `-t` is always passed so ffmpeg finalizes `moov` even if controller dies;
+#   stdin pipe `q` + process-group SIGKILL + SIGTERM/SIGINT handling guarantee
+#   cleanup without orphaned ffmpeg, even on Ctrl-C or broker timeout.
+
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def _fmt_secs(v: float) -> str:
+    return f"{v:g}"
+
+
+def default_size_from_screen(screen: str | None) -> str:
+    parts = (screen or "1280x800x24").split("x")
+    return "x".join(parts[:2]) if len(parts) >= 2 else "1280x800"
+
+
+def parse_video_size(value: str | None, default_screen: str = "1280x800x24") -> str:
+    raw = value
+    if value is None or value == "":
+        value = default_size_from_screen(default_screen)
+    else:
+        value = str(value)
+    m = re.fullmatch(r"(\d{1,5})x(\d{1,5})", value)
+    shown = raw if raw is not None else value
+    if not m:
+        raise ValueError(f"invalid size {shown}: expected WxH, e.g. 1280x800")
+    w, h = int(m.group(1)), int(m.group(2))
+    if not (64 <= w <= 7680 and 64 <= h <= 7680):
+        raise ValueError(f"invalid size {shown}: width and height must be in 64..7680")
+    return f"{w}x{h}"
+
+
+def validate_record_params(*, fps: int, preset: str, crf: int, threads: int,
+                           duration: float | None) -> None:
+    if not (1 <= int(fps) <= 120):
+        raise ValueError(f"fps must be in 1..120, got {int(fps)}")
+    if preset not in X264_PRESETS:
+        raise ValueError(f"preset must be one of {', '.join(X264_PRESETS)}")
+    if not (0 <= int(crf) <= 51):
+        raise ValueError(f"crf must be in 0..51, got {int(crf)}")
+    if not (1 <= int(threads) <= 16):
+        raise ValueError(f"threads must be in 1..16, got {int(threads)}")
+    if duration is not None:
+        d = float(duration)
+        if not math.isfinite(d) or not (RECORD_MIN_DURATION <= d <= RECORD_MAX_DURATION):
+            raise ValueError(f"duration must be in 0.5..3600 seconds, got {_fmt_secs(d)}")
+
+
+def build_x11grab_ffmpeg_argv(
+    *, ffmpeg: str, out_path: str, display: str, size: str, fps: int,
+    preset: str, crf: int, threads: int, draw_mouse: bool,
+    duration: float | None, max_duration: float = DEMO_RECORD_MAX_DURATION,
+) -> list[str]:
+    """Exact x11grab -> libx264 MP4 argv (parity with OCaml Session_record_service)."""
+    validate_record_params(fps=fps, preset=preset, crf=crf, threads=threads, duration=duration)
+    size_norm = parse_video_size(size, "1280x800x24")
+    dur = max_duration if duration is None else float(duration)
+    if not math.isfinite(dur) or not (RECORD_MIN_DURATION <= dur <= RECORD_MAX_DURATION):
+        raise ValueError(f"duration must be in 0.5..3600 seconds, got {_fmt_secs(dur)}")
+    return [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "x11grab", "-framerate", str(int(fps)), "-video_size", size_norm,
+        "-draw_mouse", "1" if draw_mouse else "0", "-i", display,
+        "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency",
+        "-crf", str(int(crf)), "-threads", str(int(threads)),
+        "-g", str(int(fps)), "-bf", "0", "-pix_fmt", "yuv420p",
+        "-t", _fmt_secs(dur),
+        "-movflags", "+faststart", "-f", "mp4", out_path,
+    ]
+
+
+def _mp4_top_level_boxes(total: int, read_at: Any) -> list[str]:
+    """Pure top-level ISO BMFF box walker: `read_at(offset, n)` returns bytes."""
+    boxes: list[str] = []
+    pos = 0
+    while pos + 8 <= total:
+        want = 16 if pos + 16 <= total else 8
+        hdr = read_at(pos, want)
+        if not hdr or len(hdr) < 8:
+            break
+        size = int.from_bytes(hdr[0:4], "big")
+        kind = hdr[4:8].decode("latin1")
+        hdr_len = 8
+        if size == 1:
+            if len(hdr) < 16:
+                break
+            size = int.from_bytes(hdr[8:16], "big")
+            hdr_len = 16
+        elif size == 0:
+            size = total - pos
+        if size < hdr_len or pos + size > total:
+            break
+        boxes.append(kind)
+        pos += size
+    return boxes
+
+
+def mp4_boxes_ok(path: str | Path) -> tuple[bool, str]:
+    p = Path(path)
+    try:
+        total = p.stat().st_size
+    except OSError as e:
+        return False, f"cannot stat recording: {e}"
+    if total <= 0:
+        return False, "recording file is empty"
+    try:
+        with open(p, "rb") as f:
+            def read_at(off: int, n: int) -> bytes:
+                f.seek(off)
+                return f.read(n)
+            boxes = _mp4_top_level_boxes(total, read_at)
+    except OSError as e:
+        return False, f"cannot read recording: {e}"
+    missing = [b for b in ("ftyp", "moov", "mdat") if b not in boxes]
+    if missing:
+        return False, f"incomplete MP4 container (missing {', '.join(missing)} top-level boxes)"
+    return True, "ok"
+
+
+def _is_executable_file(p: str | Path) -> bool:
+    try:
+        return os.path.isfile(p) and os.access(p, os.X_OK)
+    except OSError:
+        return False
+
+
+def _path_within(parent: str, child: str) -> bool:
+    try:
+        rel = os.path.relpath(child, parent)
+        return rel != "." and rel != ".." and not rel.startswith(".." + os.sep)
+    except ValueError:
+        return False
+
+
+def is_bwrap_visible_path(sdir: str, real_path: str) -> bool:
+    roots = ["/nix", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+             "/var/lib/agentctl-service", "/opt/agent-native-os", sdir, "/tmp"]
+    return any(Path(real_path) == Path(r) or _path_within(r, real_path) for r in roots)
+
+
+def resolve_ffmpeg_binary(s: Session) -> str:
+    # Candidate order mirrors OCaml Session_record_service.resolve_ffmpeg.
+    candidates: list[Path] = []
+    tc = s.toolchain()
+    if tc:
+        tc_bin = tc.get("bin") or (str(Path(tc["store_path"]) / "bin") if tc.get("store_path") else None)
+        if tc_bin:
+            candidates.append(Path(tc_bin) / "ffmpeg")
+    candidates.append(STAGE_DIR / "current" / "bin" / "ffmpeg")
+    candidates.append(STAGE_DIR / "bin" / "ffmpeg")
+    which_ff = shutil.which("ffmpeg")
+    if which_ff:
+        candidates.append(Path(which_ff))
+    for cand in candidates:
+        cand_s = str(cand)
+        if _is_executable_file(cand_s):
+            real = os.path.realpath(cand_s)
+            if _is_executable_file(real):
+                if s.data.get("sandbox") and not is_bwrap_visible_path(str(s.dir), real):
+                    raise RuntimeError(f"ffmpeg realpath is not visible inside session sandbox: {real}")
+                return real
+    raise FileNotFoundError("ffmpeg binary not found or not executable")
+
+
+def resolve_ffprobe_binary(ffmpeg: str) -> str | None:
+    sibling = Path(os.path.realpath(ffmpeg)).with_name("ffprobe")
+    if _is_executable_file(sibling):
+        return str(sibling)
+    w = shutil.which("ffprobe")
+    if w and _is_executable_file(os.path.realpath(w)):
+        return os.path.realpath(w)
+    return None
+
+
+def verify_mp4_file(path: str | Path, ffmpeg: str, ffprobe: str | None = None,
+                    timeout: float = RECORD_VERIFY_BASE_TIMEOUT) -> dict[str, Any]:
+    """Validate MP4 boxes and verify real video frames decode via ffprobe/ffmpeg."""
+    p = Path(path)
+    try:
+        if not p.is_file() or p.stat().st_size == 0:
+            return {"ok": False, "error": f"recording missing or empty: {p}"}
+    except OSError as e:
+        return {"ok": False, "error": f"cannot stat recording: {e}"}
+    boxes_ok, reason = mp4_boxes_ok(p)
+    if not boxes_ok:
+        return {"ok": False, "error": reason}
+    probe = ffprobe if ffprobe is not None else resolve_ffprobe_binary(ffmpeg)
+    if probe:
+        try:
+            r = subprocess.run(
+                [probe, "-v", "error", "-select_streams", "v:0", "-count_frames",
+                 "-show_entries", "stream=codec_name,width,height,r_frame_rate,nb_read_frames:format=duration",
+                 "-of", "json", str(p)],
+                capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"ok": False, "error": f"ffprobe failed to run: {e}"}
+        if r.returncode != 0:
+            return {"ok": False, "error": f"ffprobe rejected recording: {(r.stderr or '').strip()[-500:]}"}
+        try:
+            info = json.loads(r.stdout)
+            streams = info.get("streams") if isinstance(info, dict) else None
+            st = (streams or [None])[0] if isinstance(streams, list) else None
+            st = st if isinstance(st, dict) else {}
+            frames = int(st.get("nb_read_frames") or 0)
+            w, h = int(st.get("width") or 0), int(st.get("height") or 0)
+            fmt_obj = info.get("format") if isinstance(info, dict) else None
+            dur = float((fmt_obj if isinstance(fmt_obj, dict) else {}).get("duration") or 0.0)
+        except (ValueError, TypeError, json.JSONDecodeError) as e:
+            return {"ok": False, "error": f"unparseable ffprobe output: {e}"}
+        if frames <= 0 or w <= 0 or h <= 0:
+            return {"ok": False, "error": f"recording decoded 0 frames ({frames} frames, {w}x{h})"}
+        return {"ok": True, "verified": True, "frames": frames, "width": w, "height": h,
+                "codec": st.get("codec_name"), "r_frame_rate": st.get("r_frame_rate"),
+                "duration": dur}
+    try:
+        r = subprocess.run([ffmpeg, "-v", "info", "-i", str(p), "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"ok": False, "error": f"ffmpeg decode check failed to run: {e}"}
+    matches = re.findall(r"frame=\s*(\d+)", r.stderr or "")
+    frames = int(matches[-1]) if matches else 0
+    if r.returncode != 0 or frames <= 0:
+        return {"ok": False, "error": "ffmpeg decode check found no decodable frames"}
+    return {"ok": True, "verified": True, "frames": frames, "width": None, "height": None,
+            "codec": None, "r_frame_rate": None, "duration": None}
+
+
+def _open_read_regular_nofollow(path: Path):
+    fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        if not statmod.S_ISREG(st.st_mode):
+            raise OSError(f"refusing to read non-regular file: {path}")
+        return os.fdopen(fd, "rb"), st.st_size
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
+
+
+def _read_log_tail_nofollow(path: Path, limit: int = 2000) -> str:
+    try:
+        f, size = _open_read_regular_nofollow(path)
+        with f:
+            if size > limit:
+                f.seek(size - limit)
+            data = f.read(limit + 1)
+        return data[-limit:].decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _open_log_for_write(path: Path):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_NOFOLLOW, 0o600)
+    return os.fdopen(fd, "wb")
+
+
+def _prepare_target_file(path: Path, creds: tuple[int, int] | None) -> None:
+    """Create (or unlink-and-recreate) a regular file 0600, chowned to service uid.
+
+    Unlinking removes only the directory entry (never a symlink target).  The
+    parent directory is NOT chowned here; `record` keeps it controller-owned.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(FileNotFoundError):
+        path.unlink()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
+    os.close(fd)
+    if creds:
+        os.chown(path, creds[0], creds[1])
+
+
+def _prepare_record_staging(s: Session) -> Path:
+    """Controller-owned 0755 staging dir under root-owned session dir (rw-bound in bwrap)."""
+    staging_root = s.dir / ".recordings"
+    if staging_root.is_symlink():
+        raise OSError(f"staging root is a symlink: {staging_root}")
+    staging_root.mkdir(mode=0o755, exist_ok=True)
+    os.chmod(staging_root, 0o755)
+    st = staging_root.stat()
+    if st.st_uid != os.geteuid() or (st.st_mode & 0o022):
+        raise OSError(f"staging root is not controller-owned/writable-only: {staging_root}")
+    staging = staging_root / f"rec-{os.getpid()}-{secrets.token_hex(3)}"
+    os.mkdir(staging, 0o755)
+    os.chmod(staging, 0o755)
+    return staging
+
+
+def start_screen_recorder(
+    s: Session, mp4_path: Path, log_path: Path, *,
+    fps: int, size: str, preset: str, crf: int, threads: int,
+    draw_mouse: bool, duration: float | None, on_spawn: Any = None,
+) -> dict[str, Any]:
+    """Spawn `ffmpeg -f x11grab` inside the session's sandbox/netns/identity."""
+    ffmpeg = resolve_ffmpeg_binary(s)
+    argv = build_x11grab_ffmpeg_argv(
+        ffmpeg=ffmpeg, out_path=str(mp4_path), display=s.display, size=size,
+        fps=fps, preset=preset, crf=crf, threads=threads,
+        draw_mouse=draw_mouse, duration=duration,
+    )
+    full = s.child_cmd(argv)
+    s.ensure_tmp_dir()
+    _prepare_target_file(mp4_path, s.service_creds())
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_f = _open_log_for_write(log_path)
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            full, env=s.env(), cwd=str(s.dir),
+            stdin=subprocess.PIPE, stdout=log_f, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        handle = {"proc": proc, "log": log_f, "ffmpeg": ffmpeg, "mp4": mp4_path,
+                  "log_path": log_path, "full_argv": full, "ffmpeg_argv": argv}
+        # Register handle with caller BEFORE any sleep/work so a signal landing
+        # during startup still finds and kills the spawned process group.
+        if on_spawn is not None:
+            on_spawn(handle)
+        s.add_to_cgroup(proc.pid)
+        _add_tree_to_cgroup(s, proc.pid)
+        return handle
+    except BaseException:
+        if proc is not None:
+            h = {"proc": proc, "log": log_f}
+            with contextlib.suppress(Exception):
+                stop_screen_recorder(h, grace=1.0)
+        with contextlib.suppress(Exception):
+            log_f.close()
+        raise
+
+
+def _add_tree_to_cgroup(s: Session, root_pid: int) -> None:
+    """Best-effort move of wrapper and bwrap inner children into session cgroup."""
+    try:
+        time.sleep(0.1)
+        s.add_to_cgroup(root_pid)
+        entries: dict[int, int] = {}
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            pid = int(name)
+            try:
+                stat_text = Path(f"/proc/{pid}/stat").read_text()
+                rest = stat_text[stat_text.rindex(")") + 2:].split()
+                entries[pid] = int(rest[1])
+            except (OSError, ValueError, IndexError):
+                continue
+        for pid in entries:
+            cur, hops = pid, 0
+            while cur > 0 and cur != root_pid and hops < 32:
+                cur = entries.get(cur, 0)
+                hops += 1
+            if cur == root_pid and pid != root_pid:
+                s.add_to_cgroup(pid)
+    except OSError:
+        pass
+
+
+def _group_has_live_members(pgid: int) -> bool:
+    """True if any non-zombie process in process group `pgid` is alive right now."""
+    if pgid == os.getpgrp():
+        return True
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            txt = Path(f"/proc/{name}/stat").read_text()
+            rest = txt[txt.rindex(")") + 2:].split()
+            state, pgrp = rest[0], int(rest[2])
+        except (OSError, ValueError, IndexError):
+            continue
+        if pgrp == pgid and state != "Z":
+            return True
+    return False
+
+
+def _wait_group_dead(pgid: int, timeout: float = 2.0) -> None:
+    """After group SIGKILL, wait until no non-zombie members remain (bounded)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _group_has_live_members(pgid):
+            return
+        time.sleep(0.02)
+
+
+def stop_screen_recorder(handle: dict[str, Any], grace: float = 10.0) -> dict[str, Any]:
+    """Stop inner ffmpeg via `q` on stdin pipe, then SIGKILL the process group on timeout."""
+    proc: subprocess.Popen = handle["proc"]
+    log_f = handle.get("log")
+    rc: int | None = None
+    try:
+        if proc.poll() is None:
+            try:
+                if proc.stdin is not None and not proc.stdin.closed:
+                    proc.stdin.write(b"q")
+                    proc.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+            with contextlib.suppress(Exception):
+                if proc.stdin is not None:
+                    proc.stdin.close()
+            try:
+                rc = proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                try:
+                    rc = proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        os.kill(proc.pid, signal.SIGKILL)
+                    rc = proc.wait()
+                _wait_group_dead(proc.pid, timeout=2.0)
+        else:
+            rc = proc.wait()
+        return {"exit": rc, "clean": rc == 0}
+    finally:
+        with contextlib.suppress(Exception):
+            if proc.stdin is not None:
+                proc.stdin.close()
+        if log_f is not None:
+            with contextlib.suppress(Exception):
+                log_f.close()
+
+
+def _copy_verified_snapshot(src: Path, final_out: Path, ffmpeg: str,
+                           verify_timeout: float) -> tuple[dict[str, Any], Path | None]:
+    """Copy `src` (O_NOFOLLOW regular fd) to a controller-owned temp file next to
+    `final_out`, verify THAT temp copy, and leave it for atomic promotion.
+
+    Returns `(verify_info, temp_path_or_None)`.  Caller renames or unlinks temp.
+    """
+    src_f, _ = _open_read_regular_nofollow(src)
+    tmp = final_out.parent / f".{final_out.name}.tmp.{os.getpid()}.{secrets.token_hex(3)}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as dst_f, src_f:
+            shutil.copyfileobj(src_f, dst_f, length=65536)
+    except Exception:
+        src_f.close()
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    try:
+        vinfo = verify_mp4_file(tmp, ffmpeg, timeout=verify_timeout)
+        if not vinfo.get("ok"):
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            return vinfo, None
+        return vinfo, tmp
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def _promote_snapshot(tmp: Path, final_out: Path) -> int:
+    if final_out.is_symlink():
+        raise OSError(f"refusing to overwrite symlink: {final_out}")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, final_out)  # atomic rename replaces symlink entry, never target
+    return final_out.stat().st_size
+
+
+def _verify_mp4_snapshot_in_tmp(mp4: Path, ffmpeg: str,
+                               timeout: float = RECORD_VERIFY_BASE_TIMEOUT) -> dict[str, Any]:
+    """Verify a controller-owned snapshot of `mp4` so UID-owned dir swaps cannot race."""
+    d = Path(tempfile.mkdtemp(prefix="agentctl-verify-", dir="/tmp"))
+    try:
+        snap = d / "verify.mp4"
+        src_f, _ = _open_read_regular_nofollow(mp4)
+        fd = os.open(snap, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as dst_f, src_f:
+            shutil.copyfileobj(src_f, dst_f, length=65536)
+        return verify_mp4_file(snap, ffmpeg, timeout=timeout)
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(3)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, default=str)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+def _should_chown_evidence_dir(*, evidence_dir: Path, session_dir: Path,
+                               created_out: bool, out: Path) -> bool:
+    if out in (Path("/"), Path("/tmp"), evidence_dir, session_dir):
+        return False
+    return bool(
+        created_out
+        or _path_within(str(evidence_dir), str(out))
+        or _path_within(str(session_dir), str(out))
+    )
+
+
+def _wait_recorder_proc(proc: subprocess.Popen, deadline: float,
+                        stop_flag: dict[str, bool]) -> tuple[bool, bool]:
+    """Poll until proc exits, stop flag set, or deadline. Never interrupted by handler raise.
+
+    Returns `(exited, interrupted)`.
+    """
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            return True, False
+        if stop_flag.get("flag"):
+            return False, True
+        now = time.monotonic()
+        if now >= deadline:
+            return False, False
+        with contextlib.suppress(InterruptedError, OSError):
+            time.sleep(min(0.05, max(0.0, deadline - now)))
+
+
+def run_record(
+    sid: str | None, *, duration: float = 10.0, fps: int = 30,
+    size: str | None = None, preset: str = "veryfast", crf: int = 23,
+    threads: int = 2, draw_mouse: bool = True, out: str | None = None,
+    _wait_timeout: float | None = None, _install_signal_handlers: bool = False,
+) -> tuple[dict[str, Any], int]:
+    """Bounded, verified MP4 screen recording of a session display (always JSON).
+
+    Signal handlers only set `stop_flag` (never raise into fork/wait/cleanup), so
+    an interrupt during startup or shutdown cannot orphan inner ffmpeg or leave
+    a half-reaped process group.  Set `_install_signal_handlers=True` from the CLI
+    entry point.
+    """
+    stop_flag: dict[str, bool] = {"flag": False}
+    prev_term = None
+    prev_int = None
+    can_signal = _install_signal_handlers and threading.current_thread() is threading.main_thread()
+    if can_signal:
+        def _on_sig(signum, frame):
+            stop_flag["flag"] = True
+        prev_term = signal.signal(signal.SIGTERM, _on_sig)
+        prev_int = signal.signal(signal.SIGINT, _on_sig)
+
+    try:
+        return _run_record_inner(
+            sid, duration=duration, fps=fps, size=size, preset=preset, crf=crf,
+            threads=threads, draw_mouse=draw_mouse, out=out,
+            _wait_timeout=_wait_timeout, _stop_flag=stop_flag,
+        )
+    finally:
+        if can_signal:
+            if prev_term is not None:
+                signal.signal(signal.SIGTERM, prev_term)
+            if prev_int is not None:
+                signal.signal(signal.SIGINT, prev_int)
+
+
+def _run_record_inner(
+    sid: str | None, *, duration: float, fps: int, size: str | None, preset: str,
+    crf: int, threads: int, draw_mouse: bool, out: str | None,
+    _wait_timeout: float | None, _stop_flag: dict[str, bool],
+) -> tuple[dict[str, Any], int]:
+    base: dict[str, Any] = {"session": sid or ""}
+    try:
+        s = find_session(sid)
+    except BaseException as e:
+        return {**base, "ok": False, "error": str(e) or type(e).__name__}, 1
+    base["session"] = s.id
+    dur = duration
+    staging_root = s.dir / ".recordings"
+    staging: Path | None = None
+    tmp_out: Path | None = None
+    handle: dict[str, Any] | None = None
+    result: dict[str, Any] = {**base, "ok": False, "error": "recording did not run"}
+    code = 1
+    try:
+        status = s.data.get("status")
+        if status != "running":
+            raise ValueError(f"agentctl: session {s.id} is {status}, not running")
+        dur = float(duration)
+        eff_size = parse_video_size(size, s.data.get("screen") or "1280x800x24")
+        validate_record_params(fps=fps, preset=preset, crf=crf, threads=threads, duration=dur)
+
+        if out:
+            out_arg = Path(out).expanduser()
+            if out_arg.is_symlink():
+                raise OSError(f"refusing to overwrite symlink: {out_arg}")
+            if out_arg.is_dir() or str(out).endswith("/"):
+                out_arg = out_arg / "screen.mp4"
+            if out_arg.is_symlink():
+                raise OSError(f"refusing to overwrite symlink: {out_arg}")
+            final_out = out_arg.resolve()
+        else:
+            run_name = f"record-{s.id}-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+            final_out = (EVIDENCE_DIR / run_name / "screen.mp4").resolve()
+        final_out.parent.mkdir(parents=True, exist_ok=True)
+
+        resolve_ffmpeg_binary(s)
+        staging = _prepare_record_staging(s)
+        stage_mp4 = staging / "capture.mp4"
+        stage_log = staging / "ffmpeg.log"
+
+        try:
+            s.audit.event("record_start", duration=dur, fps=int(fps), size=eff_size,
+                          preset=preset, sandbox=bool(s.data.get("sandbox")))
+        except Exception as ae:
+            log(f"warning: record_start audit failed: {ae}")
+
+        def _own(h: dict[str, Any]) -> None:
+            nonlocal handle
+            handle = h
+
+        handle = start_screen_recorder(
+            s, stage_mp4, stage_log, fps=int(fps), size=eff_size, preset=preset,
+            crf=int(crf), threads=int(threads), draw_mouse=bool(draw_mouse), duration=dur,
+            on_spawn=_own,
+        )
+        proc: subprocess.Popen = handle["proc"]
+        tout = _wait_timeout if _wait_timeout is not None else (dur + RECORD_WAIT_SLACK)
+        deadline = time.monotonic() + tout
+        exited, interrupted = _wait_recorder_proc(proc, deadline, _stop_flag)
+        grace = 1.0 if interrupted else (RECORD_STOP_GRACE if exited else 2.0)
+        st = stop_screen_recorder(handle, grace=grace)
+        rc = st["exit"]
+        if interrupted:
+            result = {**base, "ok": False, "exit": rc, "error": "interrupted",
+                      "ffmpeg_log_tail": _read_log_tail_nofollow(stage_log)}
+        elif not exited:
+            result = {**base, "ok": False, "exit": rc,
+                      "error": f"recording timed out after {_fmt_secs(tout)}s and was killed",
+                      "ffmpeg_log_tail": _read_log_tail_nofollow(stage_log)}
+        elif rc != 0:
+            result = {**base, "ok": False, "exit": rc,
+                      "error": f"ffmpeg exited with code {rc}",
+                      "ffmpeg_log_tail": _read_log_tail_nofollow(stage_log)}
+        else:
+            verify_timeout = max(RECORD_VERIFY_BASE_TIMEOUT, dur + 20.0)
+            vinfo, tmp_out = _copy_verified_snapshot(
+                stage_mp4, final_out, handle["ffmpeg"], verify_timeout)
+            if not vinfo.get("ok") or tmp_out is None:
+                result = {**base, "ok": False, "exit": rc,
+                          "error": vinfo.get("error") or "recording verification failed",
+                          "ffmpeg_log_tail": _read_log_tail_nofollow(stage_log)}
+                tmp_out = None
+            else:
+                nbytes = _promote_snapshot(tmp_out, final_out)
+                tmp_out = None
+                result = {
+                    **base, "ok": True, "path": str(final_out),
+                    "bytes": nbytes,
+                    "frames": vinfo.get("frames"), "width": vinfo.get("width"),
+                    "height": vinfo.get("height"), "codec": vinfo.get("codec"),
+                    "r_frame_rate": vinfo.get("r_frame_rate"),
+                    "duration": vinfo.get("duration"),
+                    "requested_duration": dur, "fps": int(fps), "preset": preset,
+                    "crf": int(crf), "threads": int(threads),
+                    "draw_mouse": bool(draw_mouse),
+                    "sandbox": bool(s.data.get("sandbox")),
+                    "network_mode": s.data.get("network_mode"), "verified": True,
+                }
+                code = 0
+    except BaseException as e:  # noqa: BLE001 - operational safety net, always JSON
+        msg = str(e) if isinstance(e, Exception) else "interrupted"
+        result = {**base, "ok": False, "error": msg or type(e).__name__}
+        code = 1
+    finally:
+        try:
+            if handle is not None:
+                with contextlib.suppress(Exception):
+                    stop_screen_recorder(handle, grace=2.0)
+        finally:
+            if tmp_out is not None:
+                with contextlib.suppress(OSError):
+                    tmp_out.unlink()
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                staging_root.rmdir()
+        try:
+            s.audit.event("record_complete", ok=bool(result.get("ok")),
+                          path=result.get("path") or "", bytes=result.get("bytes"),
+                          frames=result.get("frames"), duration=dur)
+        except Exception as ae:
+            log(f"warning: record_complete audit failed: {ae}")
+    return result, code
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    """Record a bounded MP4 video of a session's X display (machine-readable)."""
+    res, code = run_record(
+        args.session, duration=args.duration, fps=args.fps, size=args.size,
+        preset=args.preset, crf=args.crf, threads=args.threads,
+        draw_mouse=not args.no_cursor, out=args.out, _install_signal_handlers=True,
+    )
+    print(json.dumps(res, indent=2, default=str))
+    return code
 
 
 def cmd_demo(args: argparse.Namespace) -> int:
@@ -2818,14 +3550,28 @@ def cmd_demo(args: argparse.Namespace) -> int:
         log("demo: session not running; starting it")
         if cmd_start(argparse.Namespace(session=s.id)) != 0:
             return 1
+        # Refresh state so display/cgroup/pids reflect the freshly started session.
+        s = find_session(s.id)
     out = Path(args.out) if args.out else (EVIDENCE_DIR / f"demo-{s.id}-{time.strftime('%Y%m%d-%H%M%S')}")
     out = out.resolve()
+    created_out = not out.exists()
     out.mkdir(parents=True, exist_ok=True)
     # The screenshot/recording writers (import, ffmpeg, the CUA daemon) all run
     # as the session's service account, so the evidence dir must be writable by
-    # it.  Without this the controller (root) creates the dir 0755 and every
-    # capture fails with EACCES while the browser steps still report ok.
-    _chown_evidence_dir(s, out)
+    # it.  Never recursively chown or chmod pre-existing external directories
+    # outside evidence/session roots (e.g. --out /tmp).
+    chown_ok = True
+    if _should_chown_evidence_dir(
+            evidence_dir=EVIDENCE_DIR, session_dir=s.dir, created_out=created_out, out=out):
+        try:
+            _chown_evidence_dir(s, out)
+        except (OSError, SystemExit) as e:
+            chown_ok = False
+            log(f"demo: evidence ownership handover failed: {e}")
+    else:
+        # Policy skip (e.g. reused external dir, or non-service-account session):
+        # never chown, and let actual capture writability/verification decide ok.
+        log(f"demo: skipping chown of external pre-existing directory: {out}")
     report: dict[str, Any] = {"session": s.id, "started_at": now_iso(), "steps": [], "ok": False}
 
     def step(name: str, **info: Any) -> None:
@@ -2838,19 +3584,16 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
     # 1. screen recording (ffmpeg x11grab) in background
     mp4 = out / "screen-recording.mp4"
-    rec = None
-    ffmpeg = s.tool("ffmpeg", Path(shutil.which("ffmpeg") or "ffmpeg"))
-    if ffmpeg:
-        rec_log = open(out / "ffmpeg.log", "wb")
-        rec = subprocess.Popen(
-            s.child_cmd([ffmpeg, "-y", "-f", "x11grab", "-framerate", "10", "-video_size",
-                         f"{SCREEN_W}x{SCREEN_H}", "-i", s.display, "-c:v", "libx264",
-                         "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(mp4)]),
-            env=s.env(), stdout=rec_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            cwd=str(s.dir),
+    rec: dict[str, Any] | None = None
+    rec_verify: dict[str, Any] | None = None
+    try:
+        rec = start_screen_recorder(
+            s, mp4, out / "ffmpeg.log", fps=10, size=f"{SCREEN_W}x{SCREEN_H}",
+            preset="ultrafast", crf=23, threads=2, draw_mouse=True, duration=None,
         )
-        s.add_to_cgroup(rec.pid)
-        step("screen_recording_started", pid=rec.pid, file=str(mp4))
+        step("screen_recording_started", pid=rec["proc"].pid, file=str(mp4))
+    except Exception as e:  # noqa: BLE001 - continue other demo steps; report failure in ok
+        step("screen_recording_error", error=str(e), file=str(mp4))
 
     try:
         # 2. desktop screenshot before
@@ -3063,27 +3806,38 @@ def cmd_demo(args: argparse.Namespace) -> int:
         log(f"demo error: {e}")
     finally:
         if rec is not None:
-            time.sleep(1.0)
-            rec.send_signal(signal.SIGINT)
-            try:
-                rec.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                rec.kill()
+            time.sleep(0.5)
+            st = stop_screen_recorder(rec, grace=10.0)
+            rec_verify = _verify_mp4_snapshot_in_tmp(mp4, rec["ffmpeg"])
             step("screen_recording_stopped", file=str(mp4), exists=mp4.exists(),
-                 bytes=mp4.stat().st_size if mp4.exists() else 0)
+                 bytes=mp4.stat().st_size if mp4.exists() else 0,
+                 exit=st["exit"], verified=bool(rec_verify.get("ok")),
+                 frames=rec_verify.get("frames"))
 
     report["finished_at"] = now_iso()
     report["evidence_dir"] = str(out)
-    # A capture that could not be written (e.g. the evidence dir was not
-    # writable by the service account) must not be reported as a pass.
+    # A capture that could not be written or finalized (e.g. 48-byte ftyp-only
+    # MP4 left by signaling the bwrap wrapper instead of ffmpeg) must not pass.
     missing = [name for name in ("screen-recording.mp4", "desktop-before.png",
                                  "desktop-after.png", "window-after.png")
                if not (out / name).exists() or (out / name).stat().st_size == 0]
     report["missing_evidence"] = missing
-    if missing:
+    invalid: list[str] = []
+    if "screen-recording.mp4" not in missing and not (rec_verify and rec_verify.get("ok")):
+        invalid.append("screen-recording.mp4")
+    report["invalid_evidence"] = invalid
+    report["evidence_ownership_ok"] = chown_ok
+    if missing or invalid or not chown_ok:
         report["ok"] = False
-    (out / "report.json").write_text(json.dumps(report, indent=2, default=str))
-    s.audit.event("demo_complete", ok=report["ok"], evidence_dir=str(out))
+    try:
+        _atomic_write_json(out / "report.json", report)
+    except OSError as e:
+        report["ok"] = False
+        report["error"] = f"failed to write report.json: {e}"
+    try:
+        s.audit.event("demo_complete", ok=report["ok"], evidence_dir=str(out))
+    except Exception as ae:
+        log(f"warning: demo_complete audit failed: {ae}")
     print(json.dumps(report, indent=2, default=str))
     return 0 if report["ok"] else 1
 
@@ -3402,6 +4156,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--session")
     p.add_argument("--out")
     p.set_defaults(func=cmd_demo)
+
+    p = sub.add_parser("record", help="record a bounded MP4 video of a session's X display")
+    p.add_argument("--session", help="session id (default: newest session)")
+    p.add_argument("--duration", type=float, default=10.0,
+                   help="recording length in seconds (0.5..3600, default 10)")
+    p.add_argument("--fps", type=int, default=30, help="capture framerate (default 30)")
+    p.add_argument("--size", help="video size WxH (default: session screen size)")
+    p.add_argument("--preset", default="veryfast",
+                   help="libx264 preset (default veryfast; ultrafast..veryslow)")
+    p.add_argument("--crf", type=int, default=23, help="libx264 CRF 0..51 (default 23)")
+    p.add_argument("--threads", type=int, default=2, help="x264 threads (default 2)")
+    p.add_argument("--no-cursor", action="store_true", help="do not draw the mouse cursor")
+    p.add_argument("--out", help="output MP4 path (or directory); default <evidence>/record-.../screen.mp4")
+    p.set_defaults(func=cmd_record)
 
     p = sub.add_parser("cua", help="call one allowlisted CUA tool on a session")
     p.add_argument("--session")

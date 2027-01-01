@@ -68,6 +68,7 @@ agentos --agent-id <your-id> session ensure --label "my desktop"
 # -> read JSON: session.id (e.g. session-203), status "running"; one session per agent id, ensure is idempotent
 agentos --agent-id <your-id> session status     # omit --session for your agent's current session; or --session session-203
 agentos --agent-id <your-id> session exec --session session-203 -- sh -c 'id; pwd'
+agentos --agent-id <your-id> session record --session session-203 --duration 10 --out ./screen.mp4   # verified H.264 MP4 video of the display
 agentos --agent-id <your-id> session destroy --session session-203   # free the UID, display, ports and DB row
 ```
 

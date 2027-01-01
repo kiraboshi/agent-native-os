@@ -16,11 +16,6 @@ let find_binary name =
   let path = Option.value ~default:"/usr/bin:/bin" (Sys.getenv_opt "PATH") in
   String.split_on_char ':' path |> List.find_map (fun d -> let p = Filename.concat d name in if Sys.file_exists p && not (Sys.is_directory p) then Some p else None)
 
-let add_to_cgroup ~data pid =
-  match Session_paths.cgroup_path data with
-  | Some cg -> (try let oc = open_out_gen [ Open_creat; Open_wronly; Open_append ] 0o600 (Filename.concat cg "cgroup.procs") in output_string oc (string_of_int pid ^ "\n"); close_out oc with _ -> ())
-  | None -> ()
-
 let child_cmd ~root ~sid ~data cmd =
   Session_isolation_service.wrap ~session_dir:(State_store.session_dir (runtime root) sid) ~data ~cmd
 
@@ -40,6 +35,9 @@ let run ~root ~session ~out =
          match Session_start_service.run ~root ~sid:session with
          | j when Json_util.bool_default "ok" j false -> ()
          | _ -> ok_start := false));
+      (match State_store.read_session (runtime root) session with
+       | Ok (_, fresh) -> data := fresh
+       | Error _ -> ());
       if not !ok_start then Ok (`Assoc [ ("session", `String session); ("ok", `Bool false); ("error", `String "session start failed") ])
       else (
         let out_dir =
@@ -51,7 +49,17 @@ let run ~root ~session ~out =
               Filename.concat (Filename.concat root "evidence") (Printf.sprintf "demo-%s-%s" session ts)
         in
         let out_dir = try Unix.realpath out_dir with _ -> out_dir in
+        let created_out = not (Sys.file_exists out_dir) in
         State_store.rec_mkdir out_dir;
+        let root_abs = try Unix.realpath root with _ -> (if Filename.is_relative root then Filename.concat (Sys.getcwd ()) root else root) in
+        let chown_ok =
+          match Session_record_service.chown_evidence_dir ~data:!data
+                  ~evidence_dir:(Filename.concat root_abs "evidence")
+                  ~session_dir:(State_store.session_dir (Paths.runtime_of_root root_abs) session)
+                  ~created_out out_dir with
+          | Ok () -> true
+          | Error e -> log e; false
+        in
         let started_at = now_iso () in
         let steps = ref [] in
         let step name fields =
@@ -63,21 +71,21 @@ let run ~root ~session ~out =
         let url = Printf.sprintf "http://127.0.0.1:%d/index.html" (Json_util.int_default "http_port" !data 0) in
         let session_label = "demo-" ^ session in
         let mp4 = Filename.concat out_dir "screen-recording.mp4" in
-        let rec_pid = ref None in
-        (match find_binary "ffmpeg" with
-        | None -> ()
-        | Some ffmpeg ->
-            let logp = Filename.concat out_dir "ffmpeg.log" in
-            let fd = Unix.openfile logp [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600 in
-            let argv = child_cmd ~root ~sid:session ~data:!data [ ffmpeg; "-y"; "-f"; "x11grab"; "-framerate"; "10"; "-video_size"; "1280x800"; "-i"; Printf.sprintf ":%d" (Json_util.int_default "display" !data 98); "-c:v"; "libx264"; "-preset"; "ultrafast"; "-pix_fmt"; "yuv420p"; mp4 ] in
-            let a = Array.of_list argv in
-            (try
-               let pid = Unix.create_process_env a.(0) a (Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) (env_of ~root ~sid:session ~data:!data))) Unix.stdin fd fd in
-               Unix.close fd;
-               add_to_cgroup ~data:!data pid;
-               rec_pid := Some pid;
-               step "screen_recording_started" [ ("pid", `Int pid); ("file", `String mp4) ]
-             with _ -> (try Unix.close fd with _ -> ())));
+        let rec_handle : Session_record_service.recorder option ref = ref None in
+        let rec_ffmpeg = ref "" in
+        let rec_verify : Yojson.Safe.t option ref = ref None in
+        (match
+           Session_record_service.start_screen_recorder ~on_spawn:(fun _ -> ()) ~root ~sid:session ~data:!data
+             ~mp4_path:mp4 ~log_path:(Filename.concat out_dir "ffmpeg.log")
+             ~fps:10 ~size:"1280x800" ~preset:"ultrafast" ~crf:23 ~threads:2
+             ~draw_mouse:true ~duration:None
+         with
+         | Ok (h, ffmpeg) ->
+             rec_handle := Some h;
+             rec_ffmpeg := ffmpeg;
+             step "screen_recording_started" [ ("pid", `Int h.pid); ("file", `String mp4) ]
+         | Error e ->
+             step "screen_recording_error" [ ("error", `String e); ("file", `String mp4) ]);
         let report_ok = ref false in
         let error = ref None in
         (try
@@ -213,27 +221,48 @@ let run ~root ~session ~out =
            error := Some (Printexc.to_string e);
            ignore (Audit_store.append_session_detail root session ~event:"demo_error"(`Assoc [ ("error", `String (Printexc.to_string e)) ]));
            log ("demo error: " ^ Printexc.to_string e));
-        (match !rec_pid with
-        | Some pid ->
-            Unix.sleepf 1.0;
-            (try Unix.kill pid Sys.sigint with _ -> ());
-            let deadline = Unix.gettimeofday () +. 10.0 in
-            let rec wait () = match Unix.waitpid [ Unix.WNOHANG ] pid with
-              | 0, _ -> if Unix.gettimeofday () >= deadline then ((try Unix.kill pid Sys.sigkill with _ -> ()); ignore (Unix.waitpid [] pid)) else (Unix.sleepf 0.05; wait ())
-              | _ -> ()
+        (match !rec_handle with
+        | Some h ->
+            Unix.sleepf 0.5;
+            let code = Session_record_service.stop_screen_recorder ~grace:10.0 h in
+            let v =
+              match Session_record_service.copy_to_temp_nofollow ~src:mp4 ~dst_dir:(Filename.get_temp_dir_name ()) with
+              | Error e -> `Assoc [ ("ok", `Bool false); ("error", `String e) ]
+              | Ok snap ->
+                  Fun.protect ~finally:(fun () -> (try Unix.unlink snap with _ -> ()))
+                    (fun () -> Session_record_service.verify_mp4 ~ffmpeg:!rec_ffmpeg snap)
             in
-            wait ();
-            step "screen_recording_stopped" [ ("file", `String mp4); ("exists", `Bool (file_exists mp4)); ("bytes", `Int (file_bytes mp4)) ]
+            rec_verify := Some v;
+            step "screen_recording_stopped"
+              [ ("file", `String mp4); ("exists", `Bool (file_exists mp4));
+                ("bytes", `Int (file_bytes mp4)); ("exit", `Int code);
+                ("verified", `Bool (Json_util.bool_default "ok" v false));
+                ("frames", (match Json_util.member "frames" v with Some x -> x | None -> `Null)) ]
         | None -> ());
         let missing = List.filter (fun name -> file_bytes (Filename.concat out_dir name) = 0) [ "screen-recording.mp4"; "desktop-before.png"; "desktop-after.png"; "window-after.png" ] in
+        let invalid =
+          if List.mem "screen-recording.mp4" missing then []
+          else (match !rec_verify with Some v when Json_util.bool_default "ok" v false -> [] | _ -> [ "screen-recording.mp4" ])
+        in
         let finished_at = now_iso () in
-        let ok = !report_ok && missing = [] in
-        let report =
+        let ok = !report_ok && chown_ok && missing = [] && invalid = [] in
+        let report0 =
           `Assoc
             ([ ("session", `String session); ("started_at", `String started_at); ("steps", `List !steps); ("ok", `Bool ok) ]
             @ (match !error with Some e -> [ ("error", `String e) ] | None -> [])
-            @ [ ("finished_at", `String finished_at); ("evidence_dir", `String out_dir); ("missing_evidence", `List (List.map (fun s -> `String s) missing)) ])
+            @ [ ("finished_at", `String finished_at); ("evidence_dir", `String out_dir);
+                ("missing_evidence", `List (List.map (fun s -> `String s) missing));
+                ("invalid_evidence", `List (List.map (fun s -> `String s) invalid));
+                ("evidence_ownership_ok", `Bool chown_ok) ])
         in
-        State_store.atomic_write ~mode:0o600 (Filename.concat out_dir "report.json") report;
-        ignore (Audit_store.append_session_detail root session ~event:"demo_complete"(`Assoc [ ("ok", `Bool ok); ("evidence_dir", `String out_dir) ]));
+        let report =
+          match (try Session_record_service.atomic_write_json ~mode:0o600 (Filename.concat out_dir "report.json") report0; Ok () with e -> Error ("failed to write report.json: " ^ Printexc.to_string e)) with
+          | Ok () -> report0
+          | Error msg ->
+              let f = Json_util.assoc report0 in
+              let prev_err = match List.assoc_opt "error" f with Some (`String s) -> s ^ "; " | _ -> "" in
+              `Assoc (("ok", `Bool false) :: ("error", `String (prev_err ^ msg)) :: List.filter (fun (k, _) -> k <> "ok" && k <> "error") f)
+        in
+        let final_ok = Json_util.bool_default "ok" report false in
+        (try ignore (Audit_store.append_session_detail root session ~event:"demo_complete" (`Assoc [ ("ok", `Bool final_ok); ("evidence_dir", `String out_dir) ])) with _ -> ());
         Ok report)

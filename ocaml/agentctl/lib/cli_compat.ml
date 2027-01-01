@@ -33,7 +33,7 @@ let value_flags =
     "--network-policy"; "--display-base"; "--port-base"; "--stage-dir"; "--action";
     "--detail"; "--ttl"; "--agent"; "--args-json"; "--screenshot-out"; "--to"; "--out";
     "--max-ticks"; "--network-policy"; "--fs-grant"; "--device-grant"; "--env";
-    "--sandbox-config";
+    "--sandbox-config"; "--duration"; "--fps"; "--size"; "--preset"; "--crf"; "--threads";
   ]
 
 let split_positionals_flags args =
