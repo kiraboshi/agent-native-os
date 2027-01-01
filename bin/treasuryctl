@@ -1,0 +1,5 @@
+#!/bin/sh
+# treasuryctl — human operator CLI for treasuryd.
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PY="${AGENTOS_TREASURY_PYTHON:-/usr/bin/python3}"
+exec "$PY" "$DIR/src/treasuryctl.py" "$@"

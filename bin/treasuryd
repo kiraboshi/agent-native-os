@@ -1,0 +1,5 @@
+#!/bin/sh
+# treasuryd — full-reserve recursive budget bank daemon (requires /usr/bin/python3 for cryptography).
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PY="${AGENTOS_TREASURY_PYTHON:-/usr/bin/python3}"
+exec "$PY" "$DIR/src/treasuryd.py" "$@"

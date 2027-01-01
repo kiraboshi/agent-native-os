@@ -1,0 +1,35 @@
+{
+  "name": "@local/dsh-treasury",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Native treasury bank account tools (treasury_balance, treasury_overview, treasury_allocate, treasury_pay, treasury_attest) for agent-native-os treasuryd over Unix socket or loopback HTTP. Bearer token is read from the environment at call time and never configured or printed.",
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.5"
+  }
+}

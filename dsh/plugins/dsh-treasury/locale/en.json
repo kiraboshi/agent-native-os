@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Treasury bank account",
+    "description": "Connects a DSH agent session to its own Treasury bank account on treasuryd (agent-native-os bank hierarchy above the hardware-wallet reserve vault) over a Unix domain socket or loopback HTTP. Registers treasury_balance, treasury_overview, treasury_allocate (fund direct child accounts from available_sats), treasury_pay (internal 0-fee transfers, capped external BTC withdrawals, and execution of out-of-band human-approved authorizations) and treasury_attest (domain-separated BIP-340 signed statements). The bearer token is read from process.env[tokenEnv] at call time, never stored in configuration and never returned or logged. Authority and account identity are derived from the token server-side; caps, reserved balances and network checks are enforced atomically by treasuryd. Approvals above the auto-external limit require out-of-band human approval and are never self-approved."
+  }
+}
