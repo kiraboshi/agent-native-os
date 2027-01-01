@@ -105,3 +105,16 @@
  (modules test_indexer)
  (libraries agentkb alcotest yojson unix)
  (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_pool)
+ (modules test_pool)
+ (libraries agentkb alcotest eio_main eio pgx pgx_eio yojson unix)
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))
+
+(test
+ (name test_cli_timeout)
+ (modules test_cli_timeout)
+ (libraries agentkb alcotest eio_main eio cohttp-eio yojson unix)
+ (deps %{bin:agentkb})
+ (link_flags (-cclib %{env:ZSTD_STUBS=})))

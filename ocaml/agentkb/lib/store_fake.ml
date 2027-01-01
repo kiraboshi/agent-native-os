@@ -433,6 +433,7 @@ let list_docs_under (st : t) ~(base_id : string) ~(generation : int) ~(area : st
   match area_ok area with
   | Error e -> Error e
   | Ok area ->
+      let prefix = normalize_prefix prefix in
       let under p =
         prefix = "" || p = prefix || String.starts_with ~prefix:(prefix ^ "/") p
       in

@@ -220,11 +220,17 @@ val listen :
 
 (** Serve HTTP on [socket] until [stop] resolves. Uses cohttp-eio
     [Server.make_response_action] with the request limits of §2.4.1:
-    body ≤ 64 KiB, header block ≤ 16 KiB. [clock] is used for the per-request
-    latency log line. *)
+    body ≤ 64 KiB, header block ≤ 16 KiB. [clock] drives the latency log and
+    the per-request timeout ([request_timeout], else
+    [AGENTKB_HANDLER_TIMEOUT_SECONDS], else [handler_timeout_seconds] = 20s;
+    on expiry the client gets HTTP 503 [unreachable] and the handler fibre is
+    cancelled). [max_connections] (default [default_max_connections] = 256)
+    bounds concurrent connections so socket fds stay bounded. *)
 val serve :
   ?stop:unit Eio.Promise.t ->
   ?clock:_ Eio.Time.clock ->
+  ?request_timeout:float ->
+  ?max_connections:int ->
   meta -> [> [> `Generic ] Eio.Net.listening_socket_ty ] Eio.Resource.t -> unit
 
 (** Parse the [bind] configuration value. *)
@@ -233,3 +239,4 @@ val listen_address : string -> [ `Unix of string | `Tcp of string * int ]
 val max_body_bytes : int
 val max_header_bytes : int
 val handler_timeout_seconds : float
+val default_max_connections : int

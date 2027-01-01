@@ -129,10 +129,19 @@ let () =
       | () -> ());
       let url = database_url ~dir ~port in
       let exit_code =
-        Fun.protect
-          ~finally:(fun () ->
+        (* Alcotest.run exits via Stdlib.exit by default (skipping Fun.protect),
+           so also register an idempotent at_exit cleanup so throwaway clusters
+           are always stopped and removed. *)
+        let cleaned = ref false in
+        let cleanup () =
+          if not !cleaned then (
+            cleaned := true;
             stop_cluster ~bin ~dir;
             rm_rf dir)
+        in
+        Stdlib.at_exit cleanup;
+        Fun.protect
+          ~finally:cleanup
           (fun () ->
             let rc = ref 0 in
             Eio_main.run @@ fun env ->

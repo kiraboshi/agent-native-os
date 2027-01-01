@@ -365,3 +365,13 @@ module type S = sig
   val revoke_memory_grant : t -> principal_id:string -> project_id:string -> (unit, Err.t) result
   val has_memory_grant : t -> principal_id:string -> project_id:string -> (bool, Err.t) result
 end
+
+(** Normalise a [list_docs_under] path prefix: strip trailing slashes so
+    [dir/] and [dir] mean the same prefix (and never produce [dir//]).
+    Empty string means all documents. *)
+let normalize_prefix (prefix : string) : string =
+  let n = ref (String.length prefix) in
+  while !n > 0 && prefix.[!n - 1] = '/' do
+    decr n
+  done;
+  if !n = String.length prefix then prefix else String.sub prefix 0 !n
