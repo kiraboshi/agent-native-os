@@ -15,8 +15,8 @@ open Store_sig
 type state = {
   pool : Pool.t;
   schema : string;
-  mutable tx : bool;
-  mutable tx_conn : Pool.conn option;
+  tx : bool;
+  tx_conn : Pool.conn option;
   mutable savepoints : int;
 }
 
@@ -224,69 +224,84 @@ let with_pool (st : state) (f : Pgx_eio.t -> 'a) : 'a =
   | Some c -> f (Pool.conn c)
   | None -> Pool.with_conn st.pool (fun c -> f (Pool.conn c))
 
-(** Run a function inside a transaction on [st]. If [st.tx] is already true
-    (nested), a savepoint is used so the inner body's failure leaves the
-    outer transaction usable. *)
-let transaction (st : state) (f : unit -> ('a, Err.t) result) : ('a, Err.t) result =
+(** Run [f] inside a transaction on a per-transaction [state] record passed
+    to [f]. Never mutates the caller's [st] ([tx]/[tx_conn] stay false/None on
+    the root handle), so other fibres using the same store handle never run
+    their SQL inside this transaction. If [st.tx] is already true (nested on
+    the same fibre's handle), a savepoint is used. On any exception the
+    connection is marked unhealthy and returned via [Pool.checkin] (closed,
+    not reused), shielded from cancellation so slots are never leaked. *)
+let transaction (st : state) (f : state -> ('a, Err.t) result) : ('a, Err.t) result =
   if st.tx then (
     let name = Printf.sprintf "agentkb_sp_%d" st.savepoints in
     st.savepoints <- st.savepoints + 1;
+    let run_unit sql = with_pool st (fun q -> Pgx_eio.execute_unit q sql) in
+    let rollback_sp () =
+      try
+        run_unit ("ROLLBACK TO SAVEPOINT " ^ name);
+        run_unit ("RELEASE SAVEPOINT " ^ name)
+      with
+      | Store_sig.Pg_error _ | Pgx.PostgreSQL_Error _ | Eio.Io _ ->
+          (match st.tx_conn with Some c -> Pool.kill st.pool c | None -> ())
+    in
     with_pool st (fun q -> Pgx_eio.execute_unit q ("SAVEPOINT " ^ name));
-    match f () with
+    match f st with
     | Ok v ->
         with_pool st (fun q -> Pgx_eio.execute_unit q ("RELEASE SAVEPOINT " ^ name));
         Ok v
     | Error e ->
-        with_pool st (fun q -> Pgx_eio.execute_unit q ("ROLLBACK TO SAVEPOINT " ^ name));
-        with_pool st (fun q -> Pgx_eio.execute_unit q ("RELEASE SAVEPOINT " ^ name));
+        Eio.Cancel.protect rollback_sp;
         Error e
+    | exception (Eio.Cancel.Cancelled _ as exn) ->
+        let bt = Printexc.get_raw_backtrace () in
+        (match st.tx_conn with Some c -> Pool.kill st.pool c | None -> ());
+        Printexc.raise_with_backtrace exn bt
     | exception exn ->
-        with_pool st (fun q -> Pgx_eio.execute_unit q ("ROLLBACK TO SAVEPOINT " ^ name));
-        with_pool st (fun q -> Pgx_eio.execute_unit q ("RELEASE SAVEPOINT " ^ name));
-        raise exn)
+        let bt = Printexc.get_raw_backtrace () in
+        Eio.Cancel.protect rollback_sp;
+        Printexc.raise_with_backtrace exn bt)
   else (
-    (* Pin one connection for the whole transaction: every statement in
-       [f] must run on the connection that holds BEGIN. *)
+    (* Pin one connection for the whole transaction on a fresh state record. *)
     let c = Pool.checkout st.pool in
     let q = Pool.conn c in
-    st.tx <- true;
-    st.tx_conn <- Some c;
-    st.savepoints <- 0;
-    let finish () =
-      st.tx <- false;
-      st.tx_conn <- None
+    let discard () =
+      Eio.Cancel.protect (fun () ->
+          Pool.kill st.pool c;
+          Pool.checkin st.pool c)
     in
-    let end_tx sql = try Pgx_eio.execute_unit q sql with _ -> () in
-    (match Pgx_eio.execute_unit q "BEGIN ISOLATION LEVEL READ COMMITTED" with
-    | () -> ()
-    | exception e ->
-        finish ();
-        Pool.kill st.pool c;
-        Pool.checkin st.pool c;
-        raise e);
-    match f () with
+    (try Pgx_eio.execute_unit q "BEGIN ISOLATION LEVEL READ COMMITTED" with
+    | exn ->
+        let bt = Printexc.get_raw_backtrace () in
+        discard ();
+        Printexc.raise_with_backtrace exn bt);
+    let st' =
+      { pool = st.pool; schema = st.schema; tx = true; tx_conn = Some c; savepoints = 0 }
+    in
+    match f st' with
     | Ok v -> (
-        finish ();
-        match Pgx_eio.execute_unit q "COMMIT" with
-        | () ->
-            Pool.checkin st.pool c;
-            Ok v
-        | exception e ->
-            (* the connection may be in an unknown state: discard it *)
-            Pool.kill st.pool c;
-            Pool.checkin st.pool c;
-            raise e)
+        try
+          Pgx_eio.execute_unit q "COMMIT";
+          Pool.checkin st.pool c;
+          Ok v
+        with exn ->
+          let bt = Printexc.get_raw_backtrace () in
+          discard ();
+          Printexc.raise_with_backtrace exn bt)
     | Error e ->
-        finish ();
-        end_tx "ROLLBACK";
-        Pool.checkin st.pool c;
+        Eio.Cancel.protect (fun () ->
+            let rb_ok =
+              try
+                Pgx_eio.execute_unit q "ROLLBACK";
+                true
+              with Store_sig.Pg_error _ | Pgx.PostgreSQL_Error _ | Eio.Io _ -> false
+            in
+            if not rb_ok then Pool.kill st.pool c;
+            Pool.checkin st.pool c);
         Error e
     | exception exn ->
-        finish ();
-        end_tx "ROLLBACK";
-        Pool.kill st.pool c;
-        Pool.checkin st.pool c;
-        raise exn)
+        let bt = Printexc.get_raw_backtrace () in
+        discard ();
+        Printexc.raise_with_backtrace exn bt)
 
 let exec (st : state) (sql : string) : Pgx.row list =
   try with_pool st (fun q -> Pgx_eio.execute q sql) with
@@ -648,7 +663,8 @@ let schema_version (st : t) : (int, Err.t) result =
 let migrate (st : t) : (int, Err.t) result =
   let lock = lit (Migrate.schema_lock_key ~schema:st.schema) in
   let meta = tbl st "schema_meta" in
-  transaction st (fun () ->
+  transaction st (fun st' ->
+      let st = st' in
       exec st (Printf.sprintf "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))" lock) |> ignore;
       exec st (Printf.sprintf "CREATE SCHEMA IF NOT EXISTS %s" (qi st.schema)) |> ignore;
       exec st
@@ -825,7 +841,8 @@ let create_generation (st : t) (g : generation) : (generation, Err.t) result =
       generation_cols
   in
   try
-    transaction st (fun () ->
+    transaction st (fun st' ->
+        let st = st' in
         (* Creating a generation is a plain insert; the caller marks stale
            builds failed (the rebuild flow does so explicitly). The schema's
            partial unique indexes keep at most one building and one validating
@@ -882,7 +899,7 @@ let update_generation (st : t) ~(base_id : string) (g : int) ~(status : generati
   (* One validating generation per base: moving a generation to validating
      demotes any other validating generation of the same base to building
      in the same transaction. *)
-  let demote_other_validating () =
+  let demote_other_validating (st : state) () =
     match status with
     | Validating ->
         ignore
@@ -893,7 +910,8 @@ let update_generation (st : t) ~(base_id : string) (g : int) ~(status : generati
     | _ -> ()
   in
   try
-    transaction st (fun () ->
+    transaction st (fun st' ->
+        let st = st' in
         (* the target must exist before anything is demoted *)
         let exists =
           match
@@ -906,7 +924,7 @@ let update_generation (st : t) ~(base_id : string) (g : int) ~(status : generati
         in
         if not exists then Error (Err.make Err.Not_found (Printf.sprintf "generation %d not found" g))
         else (
-          demote_other_validating ();
+          demote_other_validating st ();
           match exec st sql with
           | [ _ ] -> Ok ()
           | _ -> Error (Err.make Err.Not_found (Printf.sprintf "generation %d not found" g))))
@@ -921,7 +939,8 @@ let update_generation (st : t) ~(base_id : string) (g : int) ~(status : generati
 let swap_generation (st : t) ~(base_id : string) ~(new_generation : int)
     ~(expected_active : int option) ~(expected_revision : string option) : (unit, Err.t) result =
   let lock = lit (Migrate.base_lock_key base_id) in
-  transaction st (fun () ->
+  transaction st (fun st' ->
+      let st = st' in
       exec st (Printf.sprintf "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))" lock) |> ignore;
       match
         try
@@ -1026,7 +1045,8 @@ let drop_generation_rows (st : t) ~(base_id : string) (g : int) ~(limit : int) :
     Ok (loop (max 0 limit) 0 derived_tables)
 
 let delete_generation (st : t) ~(base_id : string) (g : int) : (unit, Err.t) result =
-  transaction st (fun () ->
+  transaction st (fun st' ->
+      let st = st' in
       let active =
         match exec st (Printf.sprintf "SELECT active_generation FROM %s WHERE id = %s::uuid" (tbl st "knowledge_bases") (lit base_id)) with
         | [ r ] -> int_opt (List.nth r 0)
@@ -1082,7 +1102,8 @@ let upsert_turn (st : t) ~(base_id : string) ~(generation : int) (t : turn_doc) 
 (** Delete a path's derived rows (search document, concepts, edges, phrases,
     hypertext document and links) in one generation. *)
 let delete_path (st : t) ~(base_id : string) ~(generation : int) ~(path : string) : (unit, Err.t) result =
-  transaction st (fun () ->
+  transaction st (fun st' ->
+      let st = st' in
       let where = Printf.sprintf "knowledge_base_id = %s::uuid AND generation = %d" (lit base_id) generation in
       let p = lit path in
       List.iter
@@ -1132,6 +1153,7 @@ let list_docs_under (st : t) ~(base_id : string) ~(generation : int) ~(area : st
   match area_ok area with
   | Error e -> Error e
   | Ok area ->
+      let prefix = normalize_prefix prefix in
       let cond =
         if prefix = "" then "true"
         else
@@ -1156,7 +1178,8 @@ let page_count (st : t) ~(base_id : string) ~(generation : int) : (int, Err.t) r
 
 let replace_concepts (st : t) ~(base_id : string) ~(generation : int) ~(concepts : concept list)
     ~(edges : edge list) : (unit, Err.t) result =
-  transaction st (fun () ->
+  transaction st (fun st' ->
+      let st = st' in
       let where = Printf.sprintf "knowledge_base_id = %s::uuid AND generation = %d" (lit base_id) generation in
       exec st (Printf.sprintf "DELETE FROM %s WHERE %s" (tbl st "knowledge_concepts") where) |> ignore;
       exec st (Printf.sprintf "DELETE FROM %s WHERE %s" (tbl st "knowledge_edges") where) |> ignore;
@@ -1200,7 +1223,8 @@ let list_edges (st : t) ~(base_id : string) ~(generation : int) : (edge list, Er
 
 let replace_hypertext (st : t) ~(base_id : string) ~(generation : int) ~(docs : hypertext_doc list)
     ~(links : link list) : (unit, Err.t) result =
-  transaction st (fun () ->
+  transaction st (fun st' ->
+      let st = st' in
       let where = Printf.sprintf "knowledge_base_id = %s::uuid AND generation = %d" (lit base_id) generation in
       exec st (Printf.sprintf "DELETE FROM %s WHERE %s" (tbl st "knowledge_hypertext_documents") where) |> ignore;
       exec st (Printf.sprintf "DELETE FROM %s WHERE %s" (tbl st "knowledge_hypertext_links") where) |> ignore;
@@ -1259,7 +1283,8 @@ let list_unresolved_links (st : t) ~(base_id : string) ~(generation : int) : (li
 
 let replace_phrases (st : t) ~(base_id : string) ~(generation : int) ~(extractor_version : string)
     ~(path : string) (phrases : phrase_candidate list) : (unit, Err.t) result =
-  transaction st (fun () ->
+  transaction st (fun st' ->
+      let st = st' in
       exec st
         (Printf.sprintf
            "DELETE FROM %s WHERE knowledge_base_id = %s::uuid AND generation = %d AND extractor_version = %s AND path = %s"
@@ -1530,7 +1555,8 @@ let dedupe_limit (s : string) : string = if String.length s > 500 then String.su
 let enqueue_job (st : t) ~(kind : job_kind) ~(base_id : string) ~(dedupe_key : string)
     ~(payload : Yojson.Safe.t) ~(priority : int) ~(max_attempts : int) : (job, Err.t) result =
   let key = dedupe_limit dedupe_key in
-  transaction st (fun () ->
+  transaction st (fun st' ->
+      let st = st' in
       let inserted =
         exec st
           (Printf.sprintf
@@ -1805,6 +1831,6 @@ let connect ~net ~sw ~database_url ~schema ~pool_size : t =
   let pool = Pool.create ~net ~sw ~database_url ~size:pool_size ~statement_timeout:"300s" in
   { pool; schema; tx = false; tx_conn = None; savepoints = 0 }
 
-let with_tx (st : t) (f : t -> ('a, Err.t) result) : ('a, Err.t) result = transaction st (fun () -> f st)
+let with_tx (st : t) (f : t -> ('a, Err.t) result) : ('a, Err.t) result = transaction st (fun st' -> f st')
 
 let close (st : t) : unit = Pool.close st.pool

@@ -287,9 +287,9 @@ let t_store_tx_cancel_no_leak url =
           for _ = 1 to 2 do
             (try
                ignore
-                 (Eio.Time.with_timeout_exn clock 0.15 (fun () ->
+                (Eio.Time.with_timeout_exn clock 0.05 (fun () ->
                       Store_pg.with_tx store (fun tx ->
-                          ignore (Store_pg.exec tx "SELECT pg_sleep(10)");
+                          ignore (Store_pg.exec tx "SELECT pg_sleep(0.4)");
                           Ok ())))
              with Eio.Time.Timeout -> ())
           done;
@@ -330,10 +330,16 @@ let () =
           exit 0);
       let url = database_url ~dir ~port in
       let exit_code =
-        Fun.protect
-          ~finally:(fun () ->
+        let cleaned = ref false in
+        let cleanup () =
+          if not !cleaned then (
+            cleaned := true;
             stop_cluster ~bin ~dir;
             rm_rf dir)
+        in
+        Stdlib.at_exit cleanup;
+        Fun.protect
+          ~finally:cleanup
           (fun () ->
             let rc = ref 0 in
             (try
