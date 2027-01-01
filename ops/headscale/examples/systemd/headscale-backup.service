@@ -1,0 +1,25 @@
+# Install to /etc/systemd/system/headscale-backup.service (root:root 0644).
+# Runs as root to read Noise private key (0600 headscale) and write root-only backup dir;
+# sandboxed so writes are confined to backup and export directories.
+
+[Unit]
+Description=Headscale online SQLite backup (age encrypted) and inventory export
+After=headscale.service
+OnFailure=headscale-ops-failure-notify@%n.service
+
+[Service]
+Type=oneshot
+Environment=HS_OPS_HOME=/opt/headscale-ops
+ExecStart=/opt/headscale-ops/scripts/hs_root_backup.sh
+
+ProtectSystem=strict
+ReadWritePaths=/var/backups/headscale /var/lib/hs-ops-export
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# Note: ProtectHome=true hides /root — if using rclone for HS_BACKUP_OFFBOX_CMD,
+# keep rclone config at /etc/rclone/rclone.conf (0640 root:root) and run:
+# rclone --config /etc/rclone/rclone.conf copyto "$BACKUP_ARCHIVE" remote:bucket/headscale/

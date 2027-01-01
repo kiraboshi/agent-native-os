@@ -1,0 +1,24 @@
+# Install to /etc/systemd/system/headscale-probe.service (root:root 0644).
+# Deterministic probe every few minutes — NO LLM tokens consumed unless an anomaly occurs.
+# Set optional env overrides in a drop-in (e.g. HS_PROBE_CERT_HOST=hs.example.com).
+
+[Unit]
+Description=Headscale read-only health/policy/backup probe (deterministic)
+After=headscale.service
+# Uncomment to trigger a webhook/wake unit when probe exits nonzero (severity != ok):
+# OnFailure=headscale-ops-wake@%n.service
+
+[Service]
+Type=oneshot
+Environment=HS_OPS_HOME=/opt/headscale-ops
+# Optional external checks (leave cert host empty to disable TLS check):
+Environment=HS_PROBE_CERT_HOST=hs.example.com
+ExecStart=/opt/headscale-ops/scripts/hs_probe.sh
+
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hs-ops-export
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

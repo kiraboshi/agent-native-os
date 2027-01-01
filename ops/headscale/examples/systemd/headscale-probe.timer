@@ -1,0 +1,12 @@
+# Install to /etc/systemd/system/headscale-probe.timer (root:root 0644).
+[Unit]
+Description=Run Headscale deterministic probe every 3 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=3min
+AccuracySec=30s
+Unit=headscale-probe.service
+
+[Install]
+WantedBy=timers.target

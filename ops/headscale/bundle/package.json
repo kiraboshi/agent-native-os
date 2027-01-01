@@ -1,0 +1,10 @@
+{
+  "name": "@local/headscale-ops-bundle",
+  "version": "1.0.0",
+  "type": "module",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

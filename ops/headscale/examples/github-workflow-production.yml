@@ -1,0 +1,149 @@
+# Reference GitHub Actions workflow for Mode A (`ci-gated`) Headscale production changes.
+# Install into your infrastructure repo as `.github/workflows/headscale-prod-apply.yml`.
+#
+# Required GitHub repo settings (configure by human in GitHub UI):
+#   Settings -> Environments -> production:
+#     - Required reviewers: <your human GitHub handle(s)>
+#     - Prevent self-review: ON (if your plan supports it)
+#     - Deployment branches: selected branch `main` only
+#     - Environment secrets: HS_DEPLOY_SSH_KEY (only if using SSH apply from runner) or none when using
+#       a locked-down self-hosted runner on an isolated management host with sudo wrapper access.
+#   Pin third-party actions (`actions/checkout`) to a full commit SHA per your org supply-chain policy
+#   (left as v4 tag here so we never invent a fake SHA — replace before production use).
+#   Self-hosted runner option (`runs-on: [self-hosted, hs-ops]`) must run as a dedicated unprivileged user
+#   with `sudo -n` ONLY for `/usr/local/libexec/hs-ops/*` wrappers (never general NOPASSWD ALL).
+
+name: headscale-prod-apply
+
+on:
+  workflow_dispatch:
+    inputs:
+      manifest_commit:
+        description: "Full 40-char commit SHA on main containing manifest.json and manifest.sig.b64"
+        required: true
+        type: string
+      manifest_path:
+        description: "Repo-relative path to signed hs-ops-change/v1 manifest JSON"
+        required: true
+        default: "changes/headscale-manifest.json"
+      signature_b64_path:
+        description: "Repo-relative path to base64-encoded detached Ed25519 signature"
+        required: true
+        default: "changes/headscale-manifest.sig.b64"
+      kind:
+        description: "Change kind handled by root wrappers"
+        required: true
+        type: choice
+        options:
+          - policy-sync
+          - upgrade
+
+# Never cancel an in-flight Headscale DB migration; queue runs serially.
+concurrency:
+  group: headscale-prod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  precheck:
+    # Runs before human Environment approval so reviewers only see green, verifiable changes.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact reviewed commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.manifest_commit }}
+          fetch-depth: 0
+
+      - name: Verify checked out commit matches requested commit
+        run: |
+          ACTUAL="$(git rev-parse HEAD)"
+          test "$ACTUAL" = "${{ inputs.manifest_commit }}" || { echo "commit mismatch"; exit 1; }
+
+      - name: Install root-owned read-only scripts onto workspace for precheck (no prod secrets)
+        run: |
+          sudo install -d -m 0755 /opt/headscale-ops
+          sudo cp -a ops/headscale/. /opt/headscale-ops/
+          echo "HS_OPS_HOME=/opt/headscale-ops" >> "$GITHUB_ENV"
+
+      - name: Run static policy/config linters and signature format check
+        env:
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          SIG_B64_PATH: ${{ inputs.signature_b64_path }}
+        run: |
+          set -euo pipefail
+          test -f "$MANIFEST_PATH"
+          test -f "$SIG_B64_PATH"
+          # Decode signature cleanly to ensure valid base64 (signature cryptographic check runs on target host
+          # where /etc/machine-id and root-owned human.pub live).
+          base64 -d "$SIG_B64_PATH" > /tmp/manifest.sig
+          test -s /tmp/manifest.sig
+          KIND="${{ inputs.kind }}"
+          python3 - "$MANIFEST_PATH" "$KIND" <<'PY'
+          import json, sys
+          m = json.load(open(sys.argv[1]))
+          assert m.get("schema_version") == "hs-ops-change/v1", "bad schema_version"
+          assert m.get("operation") == sys.argv[2], "manifest operation != kind input"
+          assert m.get("target_version"), "target_version missing"
+          print("manifest metadata precheck OK:", m["operation"], m.get("target_version"), m.get("run_id"))
+          PY
+          if [ -f policy/policy.hujson ]; then
+            python3 /opt/headscale-ops/scripts/hs_policy_lint.py policy/policy.hujson --strict-warnings
+          fi
+
+  apply:
+    needs: precheck
+    runs-on: [self-hosted, hs-ops]   # OR use an SSH step to prod with pinned known_hosts and environment secret
+    environment: production
+    steps:
+      - name: Checkout exact reviewed commit on runner workspace
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.manifest_commit }}
+          fetch-depth: 0
+
+      - name: Verify human signature + invoke approved root wrapper on target host
+        env:
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          SIG_B64_PATH: ${{ inputs.signature_b64_path }}
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          chmod 0700 "$WORK"
+          trap 'rm -rf "$WORK"' EXIT
+          base64 -d "$SIG_B64_PATH" > "$WORK/manifest.sig"
+          chmod 0644 "$WORK/manifest.sig"
+          KIND="${{ inputs.kind }}"
+          if [ "$KIND" = "policy-sync" ]; then
+            # Staged policy path comes from manifest field or fixed repo location (here policy/policy.hujson).
+            sudo -n /usr/local/libexec/hs-ops/apply-policy.sh \
+              --manifest "$MANIFEST_PATH" \
+              --signature "$WORK/manifest.sig" \
+              --staged-policy policy/policy.hujson
+          elif [ "$KIND" = "upgrade" ]; then
+            # Release asset downloaded & sha256-verified by a prior release-packaging job or staged by manifest.
+            # Pin staged binary path from explicit manifest field `staged_binary_path` and backup manifest path.
+            STAGED_BIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["staged_binary_path"])' "$MANIFEST_PATH")"
+            BAK_MANIFEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["backup_manifest_path"])' "$MANIFEST_PATH")"
+            EXTRA_ARGS=()
+            if [ -n "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("config_path") or "")' "$MANIFEST_PATH")" ]; then
+              CFG_PATH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["config_path"])' "$MANIFEST_PATH")"
+              EXTRA_ARGS+=(--config-file "$CFG_PATH")
+            fi
+            sudo -n /usr/local/libexec/hs-ops/apply-release.sh \
+              --manifest "$MANIFEST_PATH" \
+              --signature "$WORK/manifest.sig" \
+              --staged-binary "$STAGED_BIN" \
+              --backup-manifest "$BAK_MANIFEST" \
+              "${EXTRA_ARGS[@]}"
+          fi
+
+      - name: Independent post-apply read-only verification
+        run: |
+          set -euo pipefail
+          hs_ctl() { /opt/headscale-ops/scripts/hs_ctl.sh "$@"; }
+          hs_ctl health
+          hs_ctl live-policy-check --file /etc/headscale/policy.hujson
+          hs_ctl nodes-summary

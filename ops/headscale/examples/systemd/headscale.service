@@ -1,0 +1,60 @@
+# Install to /etc/systemd/system/headscale.service (root:root 0644).
+# Matches Headscale 0.29.x .deb unit hardening, with ExecStart pointing to
+# /opt/headscale/current/headscale so apply-release.sh symlink flips take effect.
+# If using upstream .deb `/usr/bin/headscale` instead, change ExecStart to
+# /usr/bin/headscale serve and do not use apply-release.sh symlink flips.
+
+[Unit]
+Description=headscale coordination server for Tailscale (managed)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=headscale
+Group=headscale
+ExecStart=/opt/headscale/current/headscale serve
+ExecReload=/usr/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=5
+
+WorkingDirectory=/var/lib/headscale
+ReadWritePaths=/var/lib/headscale
+
+# Optional OIDC secret via LoadCredential (0.29 config uses client_secret_path: "${CREDENTIALS_DIRECTORY}/oidc_client_secret"):
+# LoadCredential=oidc_client_secret:/run/secrets/headscale-oidc-client-secret
+
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_CHOWN
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_CHOWN
+LockPersonality=true
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateMounts=true
+PrivateTmp=true
+ProcSubset=pid
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+ProtectSystem=strict
+RemoveIPC=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RuntimeDirectory=headscale
+RuntimeDirectoryMode=0750
+StateDirectory=headscale
+StateDirectoryMode=0750
+SystemCallArchitectures=native
+SystemCallFilter=@chown
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
