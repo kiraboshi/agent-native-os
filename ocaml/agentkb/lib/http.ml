@@ -372,6 +372,11 @@ let decode_path rest =
 let guard f =
   match f () with
   | r -> r
+  | exception (Eio.Cancel.Cancelled _ as exn) ->
+      (* Cancellation (client timeout, shutdown, switch teardown) must never
+         be converted into an Internal error response and swallowed. *)
+      let bt = Printexc.get_raw_backtrace () in
+      Printexc.raise_with_backtrace exn bt
   | exception exn ->
       Error
         (Err.make Err.Internal
@@ -796,13 +801,24 @@ let status_code (n : int) : Cohttp.Code.status_code =
   | c when c = n -> Cohttp.Code.status_of_code n
   | _ -> `Internal_server_error
 
+(** Default per-request wall-clock timeout: [request_timeout] argument, else
+    [AGENTKB_HANDLER_TIMEOUT_SECONDS] env, else [handler_timeout_seconds]. *)
+let default_request_timeout () =
+  match Sys.getenv_opt "AGENTKB_HANDLER_TIMEOUT_SECONDS" with
+  | Some s -> (
+      match float_of_string_opt (String.trim s) with
+      | Some f when Float.is_finite f && f > 0. -> f
+      | _ -> handler_timeout_seconds)
+  | None -> handler_timeout_seconds
+
 let serve ?stop ?(clock : _ Eio.Time.clock option)
     ?(request_timeout : float option) ?(max_connections : int option) (meta : meta)
     (socket : [> [> `Generic ] Eio.Net.listening_socket_ty ] Eio.Resource.t) : unit =
   let clock = Option.get clock in
-  let request_timeout = Option.value request_timeout ~default:handler_timeout_seconds in
-  let max_connections = Option.value max_connections ~default:default_max_connections in
-  ignore (request_timeout, max_connections);
+  let timeout_s =
+    max 0.05 (Option.value request_timeout ~default:(default_request_timeout ()))
+  in
+  let max_conn = max 1 (Option.value max_connections ~default:default_max_connections) in
   let callback (_conn : _) (req : Cohttp.Request.t) (body : Cohttp_eio.Body.t) :
       Cohttp_eio.Server.response_action =
     let t0 = Eio.Time.now clock in
@@ -827,8 +843,9 @@ let serve ?stop ?(clock : _ Eio.Time.clock option)
       Cohttp_eio.Server.respond_string ~status:(status_code status) ~headers
         ~body:body_str ()
     in
-    let req_headers = Cohttp.Request.headers req in
-    let body_res =
+    let compute_response () =
+      let req_headers = Cohttp.Request.headers req in
+      let body_res =
       if header_block_size req_headers > max_header_bytes then
         Error (Err.make Err.Body_too_large "request headers exceed 16 KiB")
       else
@@ -862,7 +879,6 @@ let serve ?stop ?(clock : _ Eio.Time.clock option)
                if String.length s > max_body_bytes then Error too_large else Ok s
              with Eio.Io _ | End_of_file -> Error too_large)
     in
-    let resp =
       match body_res with
       | Error e -> err_response e
       | Ok body_str ->
@@ -874,6 +890,14 @@ let serve ?stop ?(clock : _ Eio.Time.clock option)
            | Error _ -> ());
           handle meta r
     in
+    let resp =
+      try Eio.Time.with_timeout_exn clock timeout_s compute_response with
+      | Eio.Time.Timeout ->
+          Printf.eprintf "agentkb: request timed out after %.1fs: %s %s\n%!"
+            timeout_s (meth_name m) path;
+          err_response
+            (Err.make Err.Unreachable (Printf.sprintf "request timed out after %.1fs" timeout_s))
+    in
     `Response (respond resp.status (json_body resp.body))
   in
   let server = Cohttp_eio.Server.make_response_action ~callback () in
@@ -881,7 +905,7 @@ let serve ?stop ?(clock : _ Eio.Time.clock option)
      [Cohttp_eio.Client.call] waits on a domain) — without extra domains in
      the process, cohttp clients deadlock on our socket. A small executor is
      cheap and also keeps a slow handler from stalling the accept loop. *)
-  Cohttp_eio.Server.run ?stop
+  Cohttp_eio.Server.run ?stop ~max_connections:max_conn
     ~on_error:(fun exn ->
       Printf.eprintf "agentkb: connection error: %s\n%!" (Printexc.to_string exn))
     socket server

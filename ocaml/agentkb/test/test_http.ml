@@ -412,43 +412,59 @@ let test_memory_wake_ok () =
   Alcotest.(check int) "out of range" 400 bad.Http.status
 
 (* Bounded request timeout and connection cap tests over real HTTP on a Unix socket. *)
-let with_server_opts ?(request_timeout = 20.) ?(max_connections = 256) ?(health_for_clock = fun _ () -> Ok (`Assoc [ ("ok", `Bool true) ])) f =
-  Eio_main.run @@ fun env ->
-  Eio.Switch.run @@ fun sw ->
-  let net = Eio.Stdenv.net env in
-  let clock = Eio.Stdenv.clock env in
-  let dir = Filename.temp_file "agentkb-http-to-" "" in
-  Sys.remove dir;
-  Unix.mkdir dir 0o700;
-  let sock = Filename.concat dir "kb.sock" in
-  let listening =
-    Http.listen ~sw net { Http.bind = sock; sock_mode = 0o600; cors_origins = [] }
+let with_server_opts ?(request_timeout = 20.) ?(max_connections = 256)
+    ?(health_for_clock = fun _ () -> Ok (`Assoc [ ("ok", `Bool true) ])) f =
+  let result =
+    Eio_main.run @@ fun env ->
+    Eio.Switch.run @@ fun sw ->
+    let net = Eio.Stdenv.net env in
+    let clock = Eio.Stdenv.clock env in
+    let dir = Filename.temp_file "agentkb-http-to-" "" in
+    Sys.remove dir;
+    Unix.mkdir dir 0o700;
+    let sock = Filename.concat dir "kb.sock" in
+    let listening =
+      Http.listen ~sw net { Http.bind = sock; sock_mode = 0o600; cors_origins = [] }
+    in
+    let stop, stop_u = Eio.Promise.create () in
+    let base_meta = meta () in
+    let m : Http.meta =
+      { base_meta with health = (fun () -> health_for_clock clock ()) }
+    in
+    let client = Cohttp_eio.Client.make ~https:None net in
+    let unix_base = "httpunix://" ^ Uri.pct_encode sock in
+    let call ~sw ?(meth = `GET) ?(headers = []) path =
+      let uri = Uri.of_string (unix_base ^ path) in
+      let headers =
+        Cohttp.Header.of_list ([ ("host", "localhost"); ("connection", "close") ] @ headers)
+      in
+      let resp, rbody = Cohttp_eio.Client.call client ~sw ~headers meth uri in
+      let buf = Buffer.create 256 in
+      Eio.Flow.copy rbody (Eio.Flow.buffer_sink buf);
+      (Cohttp.Code.code_of_status (Cohttp.Response.status resp), Buffer.contents buf)
+    in
+    let dir_holder = dir in
+    let result =
+      (fun () ->
+        let exception Done_server in
+        (try
+           Eio.Switch.run (fun ssw ->
+               Eio.Fiber.fork ~sw:ssw (fun () ->
+                   Http.serve ~stop ~clock ~request_timeout ~max_connections m listening);
+               let call ?meth ?headers path = call ~sw:ssw ?meth ?headers path in
+               f ~clock call;
+               Eio.Promise.resolve stop_u ();
+               raise Done_server)
+         with Done_server -> ()))
+        ()
+    in
+    (result, dir_holder, sock)
   in
-  let stop, stop_u = Eio.Promise.create () in
-  let base_meta = meta () in
-  let m : Http.meta =
-    {
-      base_meta with
-      health = (fun () -> health_for_clock clock ());
-    }
-  in
-  Eio.Fiber.fork ~sw (fun () ->
-      Http.serve ~stop ~clock ~request_timeout ~max_connections m listening);
-  let client = Cohttp_eio.Client.make ~https:None net in
-  let unix_base = "httpunix://" ^ Uri.pct_encode sock in
-  let call ?(meth = `GET) ?(headers = []) path =
-    let uri = Uri.of_string (unix_base ^ path) in
-    let headers = Cohttp.Header.of_list ([ ("host", "localhost"); ("connection", "close") ] @ headers) in
-    let resp, rbody = Cohttp_eio.Client.call client ~sw ~headers meth uri in
-    let buf = Buffer.create 256 in
-    Eio.Flow.copy rbody (Eio.Flow.buffer_sink buf);
-    (Cohttp.Code.code_of_status (Cohttp.Response.status resp), Buffer.contents buf)
-  in
-  Fun.protect
-    ~finally:(fun () ->
-      Eio.Promise.resolve stop_u ();
-      (try Unix.rmdir dir with _ -> ()))
-    (fun () -> f ~clock call)
+  let result, dir, sock = result in
+  (* Outer switch (and its listener) has closed; Eio unlinked sock on close. *)
+  (try Sys.remove sock with Sys_error _ -> ());
+  (try Unix.rmdir dir with Unix.Unix_error _ -> ());
+  result
 
 let test_socket_handler_timeout () =
   let slow = ref true in

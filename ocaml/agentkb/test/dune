@@ -116,5 +116,5 @@
  (name test_cli_timeout)
  (modules test_cli_timeout)
  (libraries agentkb alcotest eio_main eio cohttp-eio yojson unix)
- (deps ../../bin/main.exe)
+ (deps %{bin:agentkb})
  (link_flags (-cclib %{env:ZSTD_STUBS=})))
