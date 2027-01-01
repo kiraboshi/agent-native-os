@@ -270,6 +270,14 @@ module type S = sig
   val list_bases : t -> (base list, Err.t) result
   val set_active_generation : t -> base_id:string -> int -> (unit, Err.t) result
   val set_source_revision : t -> base_id:string -> string -> (unit, Err.t) result
+  (* mark_source_synced: marks a memory base's source as synced
+     (source_status = "synced", source_last_synced_at = now();
+     source_last_revision stays null). *)
+  val mark_source_synced : t -> base_id:string -> (unit, Err.t) result
+  (* remove_base: retires a base by name or id (removed_at = now(),
+     source_status = "removed"). Removed bases are hidden from lists and
+     denied for reads; their rows and content ledger stay. *)
+  val remove_base : t -> string -> (base, Err.t) result
 
   (* ---- generations ---- *)
   val create_generation : t -> generation -> (generation, Err.t) result

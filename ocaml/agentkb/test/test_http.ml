@@ -115,6 +115,7 @@ let fake_api () : Http.Api.t =
         ignore (name, ref_, path, description);
         Ok (`Assoc [ ("project", `Assoc [ ("root", `String root) ]) ]));
     project_remove = (fun ~ctx:_ ~id -> Ok (`Assoc [ ("removed", `Bool true); ("base", `String id) ]));
+    base_remove = (fun ~ctx:_ ~kb -> Ok (`Assoc [ ("removed", `Bool true); ("base", `String kb) ]));
     sync = (fun ~ctx:_ ~kb ~force -> ignore (force); Ok (`Assoc [ ("knowledgeBase", `String kb); ("synced", `Bool true) ]));
     rebuild = (fun ~ctx:_ ~kb ~extractor_version ~reason -> ignore (kb, extractor_version, reason); Ok (`Assoc [ ("jobId", `Int 7) ]));
     generations = (fun ~ctx:_ ~kb -> ignore kb; Ok (`Assoc [ ("generations", `List []) ]));
@@ -182,6 +183,13 @@ let test_unknown_base_404 () =
   let r = Http.handle (meta ()) (req ~auth:bearer "/kb/v1/bases/nope") in
   Alcotest.(check int) "status" 404 r.Http.status;
   Alcotest.(check (option string)) "code" (Some "unknown_base") (code_of r)
+
+let test_base_remove_delete () =
+  let r = Http.handle (meta ()) (req ~meth:`DELETE ~auth:bearer "/kb/v1/bases/lib") in
+  Alcotest.(check int) "status" 200 r.Http.status;
+  Alcotest.(check (option string)) "removed" (Some "true")
+    (Option.map (fun b -> string_of_bool b) (Json.bool_opt "removed" r.body));
+  Alcotest.(check (option string)) "base echoed" (Some "lib") (Json.string_opt "base" r.body)
 
 let test_unknown_query_param_400 () =
   let r =
@@ -515,6 +523,7 @@ let () =
           Alcotest.test_case "revoked key" `Quick test_revoked_key;
           Alcotest.test_case "bases ok" `Quick test_bases_ok;
           Alcotest.test_case "unknown base 404" `Quick test_unknown_base_404;
+          Alcotest.test_case "base remove DELETE" `Quick test_base_remove_delete;
           Alcotest.test_case "unknown query param 400" `Quick test_unknown_query_param_400;
           Alcotest.test_case "wrong type query 400" `Quick test_wrong_type_query_400;
           Alcotest.test_case "out of range query 400" `Quick test_out_of_range_query_400;

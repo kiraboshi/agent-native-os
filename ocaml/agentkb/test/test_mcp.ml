@@ -69,6 +69,7 @@ let fake_api () : Http.Api.t =
     projects_list = (fun ~ctx:_ () -> echo "agentkb_project_list" []);
     project_register = (fun ~ctx:_ ~root ~name ~ref_ ~path ~description -> ignore (name, ref_, path, description); echo "agentkb_project_register" [ ("root", root) ]);
     project_remove = (fun ~ctx:_ ~id -> echo "agentkb_project_remove" [ ("id", id) ]);
+    base_remove = (fun ~ctx:_ ~kb -> echo "agentkb_base_remove" [ ("kbName", kb) ]);
     sync = (fun ~ctx:_ ~kb ~force -> ignore force; echo "agentkb_sync" [ ("kbName", kb) ]);
     rebuild = (fun ~ctx:_ ~kb ~extractor_version ~reason -> ignore (extractor_version, reason); echo "agentkb_rebuild" [ ("kbName", kb) ]);
     generations = (fun ~ctx:_ ~kb -> echo "agentkb_generations" [ ("kbName", kb) ]);

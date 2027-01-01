@@ -155,6 +155,38 @@ let () =
               let _store, svc = setup_store () in
               expect_err (Err.code_name (Err.Invalid_argument "root"))
                 (Service.Fake.register_project svc ~token:(admin_token ()) ~root ~name:None ~ref_:None ~path:None ~description:None) );
+          (
+            "remove_project retires its library and memory bases", `Quick, fun () ->
+              let root = git_root () in
+              add_doc root "docs/a.md" "# Alpha\n\nAlpha body text.\n";
+              let _rev = commit root "init" in
+              let store, svc = setup_store () in
+              let reg = register_demo root svc in
+              let pid = jstr "id" (jassoc "project" reg) in
+              let r = ok_json (Service.Fake.remove_project svc ~token:(admin_token ()) ~id:pid) in
+              check bool "removed" true (jbool "removed" r);
+              let lib = ok_json (Store_fake.get_base store "demo") in
+              let mem = ok_json (Store_fake.get_base store "demo-sessions") in
+              check bool "library base retired" true (lib.Store_sig.removed_at <> None);
+              check string "library source removed" "removed" lib.Store_sig.source_status;
+              check bool "memory base retired" true (mem.Store_sig.removed_at <> None);
+              check string "memory source removed" "removed" mem.Store_sig.source_status;
+              let list = ok_json (Service.Fake.list_bases svc ~token:(admin_token ())) in
+              check int "no bases listed" 0 (List.length (jlist "bases" list)) );
+          (
+            "remove_base retires one base and hides it from reads", `Quick, fun () ->
+              let root = git_root () in
+              add_doc root "docs/a.md" "# Alpha\n\nAlpha body text.\n";
+              let _rev = commit root "init" in
+              let _store, svc = setup_store () in
+              let _ = register_demo root svc in
+              let r = ok_json (Service.Fake.remove_base svc ~token:(admin_token ()) ~kb:"demo-sessions") in
+              check bool "removed" true (jbool "removed" r);
+              let list = ok_json (Service.Fake.list_bases svc ~token:(admin_token ())) in
+              let names = List.map (fun b -> jstr "name" b) (jlist "bases" list) in
+              check (Alcotest.list string) "only the library remains" [ "demo" ] names;
+              expect_err (Err.code_name Err.Unknown_base)
+                (Service.Fake.get_base svc ~token:(admin_token ()) ~kb:"demo-sessions") );
         ] );
       ( "sync",
         [
@@ -351,6 +383,27 @@ let () =
               let wake = ok_json (Service.Fake.memory_wake svc ~token:tok ~project:None ~cwd:(Some "/tmp/not-a-project") ~max_lines:(Some 5) ~max_bytes:None ~verbatim_lines:None) in
               check string "central base" "sessions" (jstr "base" wake);
               check int "one turn" 1 (jint "returned" wake) );
+          (
+            "memory base manifest stats count turns and sync marks the source synced", `Quick, fun () ->
+              let store, svc = setup_store () in
+              let _ = ok_json (Service.Fake.memory_sync svc ~config:(empty_mem_cfg ()) ()) in
+              let b = ok_json (Store_fake.get_base store "sessions") in
+              check string "synced after a sync pass" "synced" b.Store_sig.source_status;
+              let gen = Option.value b.Store_sig.active_generation ~default:1 in
+              let add_turn i =
+                let content = Printf.sprintf "## Request\n\nquestion %d alpha\n\n## Response\n\nanswer %d beta\n" i i in
+                ignore (Store_fake.upsert_turn store ~base_id:b.id ~generation:gen
+                          { path = Printf.sprintf "threads/t1/turn-%d" i; title = "q"; content;
+                            content_hash = Content_address.digest_bytes content;
+                            metadata = `Assoc [ ("project", `Null) ] })
+              in
+              add_turn 1;
+              add_turn 2;
+              let tok = { (reader_token ~caps:[ Store_sig.Read; Store_sig.Memory ] ()) with principal_id = "human:alice"; memory_owner = Some "human:alice" } in
+              let m = ok_json (Service.Fake.get_base svc ~token:tok ~kb:"sessions") in
+              let stats = jassoc "stats" m in
+              check int "pageCount is the turn count" 2 (jint "pageCount" stats);
+              check bool "wordCount counts turn words" true (jint "wordCount" stats > 0) );
           (
             "memory base excluded from search_all unless asked and capability held", `Quick, fun () ->
               let root = git_root () in

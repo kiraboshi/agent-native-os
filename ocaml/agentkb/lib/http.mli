@@ -108,6 +108,8 @@ module Api : sig
       (Yojson.Safe.t, Err.t) result;
     project_remove :
       ctx:ctx -> id:string -> (Yojson.Safe.t, Err.t) result;
+    base_remove :
+      ctx:ctx -> kb:string -> (Yojson.Safe.t, Err.t) result;
     sync :
       ctx:ctx -> kb:string -> force:bool ->
       (Yojson.Safe.t, Err.t) result;

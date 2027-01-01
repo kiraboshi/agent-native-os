@@ -158,6 +158,15 @@ module Suite (H : HARNESS) = struct
         check_bool "active" true ((expect_ok (S.get_base st "alpha")).active_generation = Some 1);
         expect_ok (S.set_source_revision st ~base_id:b.id "abc123");
         check_bool "revision" true ((expect_ok (S.get_base st "alpha")).source_last_revision = Some "abc123");
+        expect_ok (S.mark_source_synced st ~base_id:m1.id);
+        check_bool "memory source synced" true ((expect_ok (S.get_base st "alpha-sessions")).source_status = "synced");
+        check_bool "memory revision stays null" true ((expect_ok (S.get_base st "alpha-sessions")).source_last_revision = None);
+        let retired = expect_ok (S.remove_base st "alpha-sessions") in
+        check_bool "removed_at set" true (retired.removed_at <> None);
+        check_string "source removed" "removed" retired.source_status;
+        let retired_by_id = expect_ok (S.remove_base st b.id) in
+        check_bool "removed by id" true (retired_by_id.removed_at <> None);
+        expect_err_code Err.Unknown_base (S.remove_base st "missing");
         expect_err_code Err.Unknown_base (S.set_active_generation st ~base_id:(uuid 998) 1))
 
   let t_generations () =

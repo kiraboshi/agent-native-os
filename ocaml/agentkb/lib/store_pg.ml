@@ -826,6 +826,39 @@ let set_source_revision (st : t) ~(base_id : string) (rev : string) : (unit, Err
   | [ _ ] -> Ok ()
   | _ -> Error (Err.make Err.Unknown_base ("base not found: " ^ base_id))
 
+let mark_source_synced (st : t) ~(base_id : string) : (unit, Err.t) result =
+  match
+    try
+      exec st
+        (Printf.sprintf
+           "UPDATE %s SET source_last_synced_at = now(), source_status = 'synced', source_last_error = NULL, updated_at = now() WHERE id = %s::uuid RETURNING id"
+           (tbl st "knowledge_bases") (lit base_id))
+    with Store_sig.Pg_error m when is_invalid_input m -> []
+  with
+  | [ _ ] -> Ok ()
+  | _ -> Error (Err.make Err.Unknown_base ("base not found: " ^ base_id))
+
+let remove_base (st : t) (id_or_name : string) : (base, Err.t) result =
+  let found =
+    match base_row st (Printf.sprintf "name = %s" (lit id_or_name)) with
+    | Ok b -> Ok b
+    | Error _ -> (
+        try base_row st (Printf.sprintf "id = %s::uuid" (lit id_or_name)) with
+        | Store_sig.Pg_error m when is_invalid_input m ->
+            Error (Err.make Err.Unknown_base ("base not found: " ^ id_or_name)))
+  in
+  match found with
+  | Error e -> Error e
+  | Ok b -> (
+      match
+        exec st
+          (Printf.sprintf
+             "UPDATE %s SET removed_at = COALESCE(removed_at, now()), source_status = 'removed', updated_at = now() WHERE id = %s::uuid RETURNING %s"
+             (tbl st "knowledge_bases") (lit b.id) base_cols)
+      with
+      | [ r ] -> decode_base r
+      | _ -> Error (Err.make Err.Unknown_base ("base not found: " ^ id_or_name)))
+
 (* ---- generations ---- *)
 
 

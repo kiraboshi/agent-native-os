@@ -88,6 +88,8 @@ module Api = struct
       (Yojson.Safe.t, Err.t) result;
     project_remove :
       ctx:ctx -> id:string -> (Yojson.Safe.t, Err.t) result;
+    base_remove :
+      ctx:ctx -> kb:string -> (Yojson.Safe.t, Err.t) result;
     sync :
       ctx:ctx -> kb:string -> force:bool ->
       (Yojson.Safe.t, Err.t) result;
@@ -427,6 +429,9 @@ let route_authed (meta : meta) ~(principal : ctx) ~meth ~path ~query ~body :
           | [ kb ] when meth = `GET ->
               let kb = Uri.pct_decode kb in
               with_query "knowledge_get" [] (fun _ -> api.get_base ~ctx:principal ~kb)
+          | [ kb ] when meth = `DELETE ->
+              let kb = Uri.pct_decode kb in
+              with_query "agentkb_base_remove" [] (fun _ -> api.base_remove ~ctx:principal ~kb)
           | [ kb; "pages" ] when meth = `GET ->
               let kb = Uri.pct_decode kb in
               with_query "knowledge_pages_list"

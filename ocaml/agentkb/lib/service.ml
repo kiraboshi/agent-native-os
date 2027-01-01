@@ -415,24 +415,39 @@ module Make (S : Store_sig.S) = struct
         Ok b
 
   let manifest_json (t : t) (b : Store_sig.base) : Yojson.Safe.t =
-    let page_count =
+    (* Stats describe the documents of the base's active generation. A
+       library's documents are pages (area "pages") and it has hypertext
+       word counts; a memory base's documents are turns (area "turns") and it
+       has no hypertext, so its words are counted from the turn content. *)
+    let page_count, word_count =
       match b.active_generation with
-      | Some g -> (
-          match S.page_count t.store ~base_id:b.id ~generation:g with
-          | Ok n -> n
-          | Error _ -> 0)
-      | None -> 0
-    in
-    let word_count =
-      match b.active_generation with
-      | Some g -> (
-          match S.list_hypertext_docs t.store ~base_id:b.id ~generation:g with
-          | Ok docs ->
-              List.fold_left
-                (fun acc (d : Store_sig.hypertext_doc) -> acc + d.word_count)
-                0 docs
-          | Error _ -> 0)
-      | None -> 0
+      | None -> (0, 0)
+      | Some g ->
+          if is_memory b then (
+            match S.list_docs_under t.store ~base_id:b.id ~generation:g ~area:"turns" ~prefix:"" with
+            | Ok docs ->
+                let words =
+                  List.fold_left
+                    (fun acc (d : Store_sig.search_doc) -> acc + Markdown.word_count d.content)
+                    0 docs
+                in
+                (List.length docs, words)
+            | Error _ -> (0, 0))
+          else (
+            let pages =
+              match S.page_count t.store ~base_id:b.id ~generation:g with
+              | Ok n -> n
+              | Error _ -> 0
+            in
+            let words =
+              match S.list_hypertext_docs t.store ~base_id:b.id ~generation:g with
+              | Ok docs ->
+                  List.fold_left
+                    (fun acc (d : Store_sig.hypertext_doc) -> acc + d.word_count)
+                    0 docs
+              | Error _ -> 0
+            in
+            (pages, words))
     in
     `Assoc
       [
@@ -2454,6 +2469,20 @@ module Make (S : Store_sig.S) = struct
       in
       loop items
     in
+    (* A memory base's source is the session transcripts; once a sync pass
+       has run the source is synced (no revision: memory bases have none). *)
+    let* () =
+      match S.get_base t.store cfg.Memory_source.sessions_base with
+      | Ok b when b.removed_at = None -> S.mark_source_synced t.store ~base_id:b.id
+      | _ -> Ok ()
+    in
+    let* () =
+      Hashtbl.fold
+        (fun _ ((b : Store_sig.base), _) acc ->
+          let* () = acc in
+          S.mark_source_synced t.store ~base_id:b.id)
+        touched (Ok ())
+    in
     Ok
       (`Assoc
          [
@@ -3044,7 +3073,7 @@ module Make (S : Store_sig.S) = struct
               | (b : Store_sig.base) :: rest ->
                   if b.removed_at <> None then loop rest
                   else
-                    let* _ = S.remove_project t.store b.name in
+                    let* _ = S.remove_base t.store b.name in
                     loop rest
             in
             loop owned
@@ -3052,6 +3081,21 @@ module Make (S : Store_sig.S) = struct
           Ok
             (`Assoc
                [ ("removed", `Bool true); ("project", `String p.slug) ]))
+
+  let remove_base (t : t) ~(token : Store_sig.token) ~(kb : string) :
+      (Yojson.Safe.t, Err.t) result =
+    if not (has_cap token Store_sig.Admin_register) then
+      Error
+        (Err.make (Err.Capability_required "admin:register")
+           "removing a base needs admin:register")
+    else
+      let* b =
+        match S.get_base t.store kb with
+        | Ok b -> Ok b
+        | Error _ -> Error (Err.make Err.Unknown_base ("knowledge base not found: " ^ kb))
+      in
+      let* _ = S.remove_base t.store b.name in
+      Ok (`Assoc [ ("removed", `Bool true); ("base", `String b.name) ])
 
   let list_bases (t : t) ~(token : Store_sig.token) :
       (Yojson.Safe.t, Err.t) result =
@@ -3494,6 +3538,7 @@ module To_api (S : Store_sig.S) = struct
           ~description);
     project_remove =
       (fun ~ctx ~id -> remove_project svc ~token:(tok ctx) ~id);
+    base_remove = (fun ~ctx ~kb -> remove_base svc ~token:(tok ctx) ~kb);
     sync = (fun ~ctx ~kb ~force -> sync_library svc ~token:(tok ctx) ~kb ~force);
     rebuild =
       (fun ~ctx ~kb ~extractor_version ~reason ->
