@@ -92,3 +92,10 @@ For tests that need a clean, disposable machine (provisioning, hardened demos,
 desktop/browser checks), use the host-local QEMU test VM instead of this
 machine's live desktop. Its location, access, lifecycle and fresh-build steps
 are in the "Test VM (QEMU)" section of `README.md`.
+
+**DSH Web profile changes** (bundle order, preset composition) before any
+`dsh-web.service` restart: run `scripts/dsh-web-vm-profile-test.sh` — it ships
+a relinked copy of the live profile to the VM, composes it, boots `dsh web` and
+probes `agentPresets/list` without touching `~/.dsh`. See
+`docs/notes/dsh-web-vm-profile-test.md`. Then run the in-place
+`~/.dsh/maintenance/dsh-web-preflight.sh` immediately before the restart.

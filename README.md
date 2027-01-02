@@ -912,6 +912,15 @@ Notes: VNC and SSH are bound to localhost; do not expose them. The VM is not a
 system service. Guest networking is QEMU user-mode NAT: outbound internet works,
 inbound only through the `127.0.0.1:2222` SSH forward.
 
+### DSH Web profile validation in the VM
+
+`scripts/dsh-web-vm-profile-test.sh` validates the live DSH Web profile
+(bundle order, `agent-preset-registry`, preset API) in the test VM before a
+`dsh-web.service` restart, without touching `~/.dsh`. It ships a relinked copy
+of the profile plus its `@local` bundle sources to the VM, composes it, boots
+`dsh web` and probes `agentPresets/list`. See
+`docs/notes/dsh-web-vm-profile-test.md`.
+
 ## Evidence
 
 The demo evidence directories are not committed (they contain large PNGs and
