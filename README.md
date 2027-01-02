@@ -102,18 +102,26 @@ agentos --agent-id <your-id> session destroy --session session-203   # free the 
   id. It is a **separate workspace checkout** (a sibling directory
   `../dsh-agent-native-os`, not part of this repository); link it into a
   profile with `dsh plugin --profile <p> add ../dsh-agent-native-os`. This
-  repository ships four bundles under `dsh/plugins/`: `dsh-sandbox-agentos`
-  (the `ctx.sandbox` provider), `dsh-sandbox-isolation-prompt` (the
-  `sandbox-isolation` prompt section), `dsh-xmpp-wake`, and
-  `dsh-cell-agentctl` (a `cell` tool + `agentctl-cell` skill that drives the
-  `agentctl cell` CLI).
+  repository ships six Cordis bundles under `dsh/plugins/` with package
+  manifests: `dsh-sandbox-agentos` (the `ctx.sandbox` provider),
+  `dsh-sandbox-isolation-prompt` (the `sandbox-isolation` prompt section),
+  `dsh-xmpp-wake`, `dsh-cell-agentctl` (a `cell` tool + `agentctl-cell` skill that
+  drives the `agentctl cell` CLI), `dsh-knowledge` (knowledge tools), and
+  `dsh-treasury` (the five `treasury_*` bank tools below).
 - **Recursive Treasury bank (`treasuryd` + `@local/dsh-treasury`)**: a
   hardware-wallet-anchored full-reserve budget ledger (`src/treasury/`) where
   each agent principal owns a dedicated secp256k1 keypair and BIP-86 Taproot
   deposit address, parent agents allocate budgets to direct child accounts
   recursively, and external cash-outs require admin approval above a default
-  zero auto limit. Includes a DSH tool bundle under `dsh/plugins/dsh-treasury/`,
-  hardened `systemd/treasuryd.service`, and `docs/treasury-bank.md`.
+  zero auto limit. Includes `--chain-adapter {bitcoin,custom}` with the
+  `ChainAdapter` Protocol and `CustomChainAdapter` (confirmed 8-decimal UTXO,
+  BIP-340 Schnorr, Bech32m, Bitcoin Script CSV/CLTV profile on `bitcoind` regtest;
+  CSV vault helpers built in, raw CLTV delegated to node consensus), a DSH tool
+  bundle under `dsh/plugins/dsh-treasury/`, hardened `systemd/treasuryd.service`,
+  and the canonical bank runbook [`docs/treasury-bank.md`](docs/treasury-bank.md).
+  Canonical crypto/x402/wallet research, security gates, currency-spec worksheet
+  (Appendix A), and the cross-track landing plan (section 16.5) are in
+  [`docs/research/crypto-wallet-integration.md`](docs/research/crypto-wallet-integration.md).
 
 ## Layout
 
@@ -142,7 +150,8 @@ www/index.html                        local test page used by the demo
 spec/SPEC.md                          full design contract
 spec/bounded-manifest.md              bounded capability manifest notes
 docs/knowledge-system.md              knowledge system architecture (library + session memory)
-docs/treasury-bank.md                 hardware-wallet reserve & recursive agent budgets (design, threat model, runbook)
+docs/treasury-bank.md                 canonical bank/ChainAdapter design, threat model, regtest walkthrough, runbook
+docs/research/crypto-wallet-integration.md  canonical crypto/x402/wallet research, security gates, Appendix A spec status, landing plan
 evidence/*.txt                        small probe notes (kept in git)
 runtime/                              per-session state (gitignored)
 hosts/                                nested host roots (gitignored)

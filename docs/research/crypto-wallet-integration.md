@@ -4,6 +4,7 @@ title: "Integrating cryptocurrency and wallets into agent-native-os and your own
 description: Best-practice crypto payment rails, wallet custody, sandbox/network trust boundaries, DSH bundles and tools, pre-flight security findings, and a parameterized architecture for integrating a custom theoretical cryptocurrency and wallet.
 tags: [crypto, wallet, x402, payments, agentctl, dsh, ocaml, llmproxy, security, research]
 links:
+  treasury: [doc:treasury-bank]
   llmproxy: [doc:llmproxy]
   env: [doc:research/nix-ocaml-env-guidance]
 ---
@@ -20,6 +21,29 @@ Nature of document: **research and architecture design only.** No mainnet wallet
 or live transfers were created during this research; all external protocol claims cite sources
 actually fetched on 2026-12-31.
 
+**Post-merge status and canonical authority (updated 2027-01-01 on `origin/master` `bfe7122`):**
+all four related stack PRs are now **merged into `master`** — treasury bank
+[#292](https://github.com/kiraboshi/agent-native-os/pull/292) (`627137e`),
+custom chain adapter [#294](https://github.com/kiraboshi/agent-native-os/pull/294)
+(`e702ef9`), this research deliverable
+[#293](https://github.com/kiraboshi/agent-native-os/pull/293) (`1e78ed7`), and fixture
+review fixes [#296](https://github.com/kiraboshi/agent-native-os/pull/296) (`bfe7122`).
+The reconciled document set has **two canonical authorities**:
+
+1. [`docs/treasury-bank.md`](../treasury-bank.md) — canonical for the **implemented**
+   `treasuryd` / `treasuryctl` / `@local/dsh-treasury` bank and `ChainAdapter` /
+   `CurrencySpec` contracts and runbooks. All `file:line` repository citations in
+   this research document were originally verified against `67bc74a`; they are
+   also bounds-checked (and 20 spot-checked for exact line content) against
+   current `master` by `verify_research_doc.py`.
+2. **This document** — canonical for external payment rail research, the pre-flight
+   security audit and track-specific gates (section 16.1), personal custody firewall
+   (section 17), greenfield `walletd` design, and **your currency specification
+   worksheet and canonical answer status in Appendix A**. Section 16.5 is the
+   canonical **cross-track landing plan** after the merged stack. The former bridge
+   file [`treasury-chain-adapter-reconciliation.md`](treasury-chain-adapter-reconciliation.md)
+   is a **retired redirect only**, kept solely so old GitHub links do not 404.
+
 Labels used throughout:
 
 - **[verified: file:line]** — read directly from tracked source on the baseline commit above, or
@@ -32,12 +56,31 @@ Labels used throughout:
 
 ## 0. Executive summary (the short version)
 
+> **Canonical near-term decision for your confirmed UTXO currency profile (2027-01-01):**
+> `treasuryd` (merged in #292 and extended with `CustomChainAdapter` in #294) is
+> **implemented** and is the **single ledger of record and custody daemon** for
+> that UTXO asset pool. Agents use the **shipped** `@local/dsh-treasury` bundle
+> (`treasury_balance`, `treasury_overview`, `treasury_allocate`, `treasury_pay`,
+> `treasury_attest`) today. The OCaml/Eio + PostgreSQL `walletd` described below is
+> **greenfield design and research** — for external USDC x402 rails, stateless
+> policy/`paid_fetch` front ends placed **in front of** `treasuryd`, or an explicit
+> one-time single-ledger migration. **Never run a parallel PostgreSQL `walletd`
+> balance book over the same UTXO pool.** The tested section 7 `wallet_quote` /
+> `wallet_execute_payment` wrappers use `/v1/quotes` and cannot talk to `treasuryd`
+> unmodified (they get HTTP 404 on `/v1/quotes`). Landing order and what remains
+> unbuilt are canonical in [section 16.5](#165-canonical-post-stack-landing-plan-and-merged-pr-record)
+> and [Appendix A](#appendix-a--fill-in-specification-worksheet-for-your-theoretical-cryptocurrency-system-and-wallet).
+
 1. **Do not put private keys, seed phrases, or broad signing permissions inside DSH, inside the
-   model's context, or inside an agent's shell environment.** The winning architecture is not "give
-   the LLM a wallet library with a key"; it is a **dedicated wallet/policy daemon (`walletd`) outside
-   the sandbox** that holds or delegates keys, evaluates hard policy over structured payment
-   intents, and signs/broadcasts only constrained payloads, while a narrow DSH bundle (or a local
-   MCP bridge) offers ergonomic `wallet_*` tools and UI cards.
+   model's context, or inside an agent's shell environment.** For banked UTXO
+   budgets the implemented daemon is **`treasuryd`** (Python, SQLite ledger,
+   hardware-wallet cold reserve + encrypted hot keys, admin approvals), fronted by
+   `@local/dsh-treasury`. For external USDC x402 payments and merchant HTTP
+   purchases, the recommended greenfield pattern is a dedicated wallet/policy
+   daemon (`walletd` or a policy gateway in front of `treasuryd`) outside the
+   sandbox that holds or delegates keys, evaluates hard policy over structured
+   payment intents, and signs/broadcasts only constrained payloads — never a key
+   inside the model or a DSH tool body.
 2. **For paying external services with cryptocurrency, use x402 v2 for new HTTP integrations,
    with canonical USDC on a low-fee chain (start on Base Sepolia `eip155:84532`, later Base mainnet
    `eip155:8453`).** x402 v2 is hosted by **LF Projects (Linux Foundation)** and uses `PAYMENT-REQUIRED`,
@@ -60,24 +103,36 @@ Labels used throughout:
    seller mode in front of paid routes (`x402` facilitator verification/settlement before or
    bounded against streaming tokens). Non-custodial treasury M-of-N cold storage holds reserves;
    only small hot float lives in `walletd`.
-4. **Integrate your own theoretical coin through a two-plane model** (details in §§9–13):
-   - **Control/ledger plane (off-chain, PostgreSQL):** deterministic double-entry ledger with
-     integer minor units (`bigint` / OCaml `Int64` or Zarith, never `float`), atomic reserve-before-spend,
-     idempotency keys unique in SQL (not dedup by human string), transaction state machine with
-     `settlement_pending` reconciliation, and root-parent-anchored hash chains.
-   - **Settlement plane (on-chain / protocol adapter):** a pluggable `CurrencyBackend` interface set
-     (`ValueBackend` and `SettlementAdapter` OCaml module signatures) so the rest of the OS does not care whether your coin is (A) an ERC-20
-     on an EVM chain, (B) an account-based custom L1, (C) a UTXO coin, or (D) an internal/off-chain
-     ledger or blind-signed ecash token. Connect to external rails via canonical USDC exchange/settlement
-     or a facilitator/bridge path you explicitly trust — **avoid lock-and-mint bridges in v1**.
-5. **Budget hierarchy unites with cell lifecycle, not prompt instructions.** `spec/cell.md` already
-   assumes hostile cells (`A6`), caps nested delegation (`max_depth`, `fleet_size_max`), revokes
-   keys on `cell destroy`, and explicitly declares in-process DSH subagents of a cell to be
-   **trusted within one cell** (not isolation boundaries). Allocate each cell principal a bounded
-   spend account inside `walletd`, fund child subagent sub-accounts by moving budget out of the
-   parent's sub-account atomically inside PostgreSQL, set TTL = cell lease TTL, and sweep unspent
-   allowance back to treasury on destroy/quarantine. A runaway agent spawning subagents exhausts
-   its own cell budget, never the cold treasury.
+4. **Integrate your own theoretical coin through a two-plane model** (details in §§9–13;
+   near-term implemented mapping in brackets):
+   - **Control/ledger plane (off-chain double-entry bookkeeping):** integer minor
+     units (`bigint` / OCaml `Int64` or Zarith, never `float`), atomic
+     reserve-before-spend, unique idempotency keys in SQL, explicit state
+     transitions, and tamper-evident audit chains. **[Implemented near term for
+     the confirmed UTXO pool: `treasuryd` SQLite `Ledger` with SQL triggers and
+     HMAC audit chain — not a new PostgreSQL `walletd` book.]** The OCaml/PostgreSQL
+     schema in §8.5 belongs to the greenfield `walletd` proposal.
+   - **Settlement plane (on-chain / protocol adapter):** a pluggable
+     `CurrencyBackend` interface set (`ValueBackend` and `SettlementAdapter`
+     OCaml module signatures) in the greenfield design. **[Implemented near term:
+     `ChainAdapter` (chain/UTXO/mempool binding) plus `service.py` / `psbt.py` /
+     `signers.py` native PSBT construction, policy checks, and signing in
+     `treasuryd`; see section 10.6 of `docs/treasury-bank.md`.]** External USDC
+     obligations use canonical USDC x402 on Base (section 3), not day-one issuance
+     of your custom coin — avoid lock-and-mint bridges in v1.
+5. **Budget hierarchy unites with principal lifecycle, not prompt instructions.**
+   `spec/cell.md` assumes hostile cells (`A6`), caps nested delegation
+   (`max_depth`, `fleet_size_max`), and explicitly declares in-process DSH
+   subagents of a cell to be **trusted within one cell** (not isolation boundaries).
+   Give each principal a bounded spend account and fund child sub-accounts by
+   atomic parent-to-direct-child moves so a runaway subtree exhausts only its own
+   budget, never the cold reserve. **[Implemented in `treasuryd` today: SQLite
+   account tree with immutable `parent_id`, direct-child `allocate`/`reclaim`,
+   TTL budgets with expiry sweep, per-tx/24h caps, and depth cap 32.]** Mapping
+   `agentctl cell destroy` or quarantine automatically to budget reclamation is a
+   **policy hook to wire, not an existing `agentctl` integration** (`agentctl` has
+   no `treasuryd` calls today); the greenfield PostgreSQL group-cap version of
+   this model is §6/§8.5.
 6. **Fix the highest-priority pre-existing repo blockers before trusting money on this runtime** (four highlighted
    below; full audit in §2 covers F1–F5 code findings plus F6 cross-cutting design rules):
    - `scripts/ocaml-env.sh` explicitly pins `mirage-crypto-ec` **2.1.0** via `permittedInsecurePackages`,
@@ -1026,6 +1081,15 @@ These three came out of cross-checking actual runtime path specifications agains
 
 Combine the three systems that match this exact OS's strongest verified traits:
 
+**Scope of this section (reconciled post-merge):** the OCaml/PostgreSQL `walletd`
+described in §§6.1–6.3 is the **greenfield design** for external x402/USDC policy and
+for a possible future consolidated ledger. For the confirmed UTXO currency pool
+today, `treasuryd` already provides the ledger, account tree, UTXO locks, approvals,
+and `@local/dsh-treasury` tools (section 0's canonical note and section 17.2). Do
+not stand up `walletd`'s PostgreSQL ledger beside `treasuryd` over the same UTXOs;
+reuse `walletd`'s policy and `paid_fetch` rules as a stateless/front-end layer that
+calls `treasuryd` with translated fields.
+
 1. **`walletd` (OCaml 5.4.1 side-effect broker + secrets custodian + policy ledger)** — running outside all agent UIDs, netns, mount namespaces, and DSH processes.
    - Recall the user's own stated direction from earlier design discussion (`session-bde94760-1111-47a9-85a5-25e159efc50d`, `user/message` with `source.kind:"user"` at event `seq=180`, timestamp `2026-12-30T20:35:38+11:00`, read directly from the decompressed session JSONL [provisional session history, verified quote; not a design decision record]):
      > "i think we just want a small in-house proxy that allows us to integrate into agent-native-os. we can develop libraries to continue building a side effect broker and secrets custodian as well. the proxy should allow provider registration with: ... cost table ... token metrics tracking ... transparent api pass through to provider"
@@ -1046,7 +1110,7 @@ Combine the three systems that match this exact OS's strongest verified traits:
   - Every row `principal_keys` (hashed bearer tokens held in trusted plugin memory or per-principal unix socket) maps server-side to `(leaf_group_id, owner_operator_scope)`. Every request presents a principal key token and `Idempotency-Key` (or `quote_id`); model-supplied `principal_id`/group overrides **rejected** (`400 unknown_field` because server JSON decoder sets `additionalProperties: false` on request structs or intentionally ignores fields not in allowlisted field switch).
   - Each group row stores `group_id`, `parent_group_id`, `ancestor_ids string[]` (materialized path array of all ancestors including itself!), `budget_limit_min`, `window_spent_min`, `window_reserved_min`, `window_ends/horizon_start`. A payment of `x` against any descendant **locks all ancestor group rows in canonical sorted `group_id` order** (`SELECT ... WHERE group_id = ANY($anc) ORDER BY group_id FOR UPDATE`; locking sorted order prevents AB–BA deadlocks under parallel concurrent subagents) and checks `spent_min + reserved_min + x <= limit_min` **for every ancestor group on path**.
   - Consequence: even if subagent B steals its sibling subagent A's tool key (or reads environment/loopback file exposure in tier-1), **all spend charged to group `cell:c-<id>` or subgroup still charges ancestor cap `cell:c-<id>`**, because even if B uses A's key B cannot escape ancestor `cell:c-<id>` outer budget without having an admin token (and B using A's key still draws on A's budget group and ancestor caps, so `group` caps bound max damage strictly to operator-granted root group budget!). Every key tied to the same fleet/cell budget group cannot exceed that outer group's budget no matter which subset of keys an attacker collects (as an algebraic bound, the marginal sum spent against group G across all member keys ≤ `limit(G)` because checks and reservations are serialized on G's locked row). This is **provable containment relative to group G** — formal, minimal assumptions, and resilient against channel spoofing!
-  - At group TTL expiry (`group.expires_at <= now`, aligned with broker `sessions`/cells lease TTL and GC policy spec `spec/cell.md:312-316`), all new reservations reject (`group_expired`); remaining reserved spots from expired/unfinished quotes expire lazily or by sweeper after their server-side hold expiration (`reservation_expires_at < now()` also released atomically when re-evaluating, so a crashed subagent's in-flight reservation cannot lock funds forever!). Never do blind timer-only decrement: reservations live in **SQL rows** `payment_reservations (id, group_id, principal_key_id, status: 'held'|'consumed'|'released', amount_min, expires_at, ...)` summed dynamically with SQL `SUM(amount_min)` over active holds (`FOR UPDATE` on locked group parent first serializes all group writers, keeping sum + insert atomic and race-free without cached-counter drift!). Using sum-recompute over active reservation rows locks only rows in that group (numerically bounded — small counts of active spends per cell < hundreds), inherently immune to restart decrement bookkeeping bugs (open holds in DB survive process crash, time-based expiry after `expires_at` automatically frees them via `WHERE status='held' AND expires_at <= now()` transition!).
+  - At group TTL expiry (`group.expires_at <= now`, aligned with broker `sessions`/cells lease TTL and GC policy spec `spec/cell.md:312-316`), all new reservations reject (`group_expired`). **Pre-dispatch quote hold expiry (strictly bounded):** holds in `payment_holds` (`hold_id, quote_id, leaf_group_id, held_minor, hold_state, expires_at` — the actual table name and columns in tested `schema.sql`, §8.5) may be released early only while their quote has **never entered dispatch or signing** (pre-dispatch states `QUOTED`/`AWAITING_HUMAN`, or an `APPROVED_UNCONSUMED` hold with no signed/dispatched attempt row), and only inside one SQL transaction that locks the quote and ancestor group rows `FOR UPDATE` and performs an atomic state transition `WHERE hold_state = 'held'` to `'released'` plus quote-state CAS excluding concurrent transition to `SIGNING`. **Never timer-release post-dispatch holds:** once a quote enters `SIGNING` or any attempt has been dispatched (or outcome is unknown, `RECONCILING`), the hold stays `held` and budget remains reserved until chain proof of settlement, cancellation, or expiry per §6.2's reconciliation rule — a crashed or slow subagent's broadcast transaction must never be allowed to settle after its budget hold was blindly freed by a timer.
 
 ### 6.2 Concrete data flow and state machine of `walletd` (fail-closed everywhere money moves)
 
@@ -1123,7 +1187,7 @@ Pure PolicyDecision ADT (never strings from LLM):
 
 | Rank | Layer / insertion point | When to use | Build vs reuse | Verdict |
 |---|---|---|---|---|
-| **1** | **`ocaml/wallet` daemon (`walletd`) + thin native DSH bundle `@local/dsh-wallet`** over Unix socket (HTTP-over-UDS like `dsh-knowledge` / `agentkb`), optional MCP bridge layer behind same server policies | Almost every new wallet or custom coin integration need: spending allowances, custom currency adapter, policy engine, UTXO sweep key/PSBT signing, human approval gate, audit. | Build: `walletd` core (policy, double-entry ledger, reserving budgets, canonical preimage encoders, `Intent`/`SignerAdapter` interfaces). Reuse (study/adapt): `agentkb` Unix-socket HTTP server + token abilities (`ocaml/agentkb/lib/http.ml,token.ml,pool.ml`) and `llmproxy` TLS client pool & upstream key-as-reference pattern. | **Primary foundation.** Keeps all signing/ledger criticality out of DSH plugin JS, driving policies server-side. |
+| **1** | **`ocaml/wallet` policy daemon (`walletd`) or stateless policy front end + thin native DSH bundle (§7 wrappers only if backed by a `walletd` ledger; use `@local/dsh-treasury` for `treasuryd`)** over Unix socket, optional MCP bridge behind same policies | External USDC x402 buying, custom `CurrencyBackend` experiments on new non-UTXO models, or an explicit single-ledger migration. For existing `treasuryd` UTXO budgets use `treasuryd` + `@local/dsh-treasury` directly today. | Build pure policy/preimage/approval policy modules first; build PostgreSQL `Store_pg` **only** if migrating the single ledger of record (never beside `treasuryd` on the same pool). Reuse `agentkb` UDS HTTP/token patterns (`ocaml/agentkb/lib/http.ml,token.ml,pool.ml`) and `llmproxy` TLS pool / key-reference ideas. | **Primary foundation for the greenfield policy/x402 plane — NOT a second balance book alongside `treasuryd`.** For near-term UTXO pool custody and ledger truth, `treasuryd` is already the primary foundation (section 0 and section 16.5). |
 | **2** | **Payment-aware fetch gateway (`x402-proxy`) fused with `walletd` enforcement (`Option B`)** | Let isolated agents buy x402 resources without ever seeing crypto keys, payment headers, or private wallet RPC. Especially potent with tier-2 netns allowlisting only gateway port `10.200.0.1:<x402-gateway>`. | Build HTTP resource client with SSRF checks + facilitator call + x402 v2 SDK adapter. Can **not** drop this directly into `ocaml/llmproxy/lib/proxy.ml` as-is (`Proxy.handle` wipes caller `Authorization` to force upstream provider key `proxy.ml:800-810`, restricts target paths to registered URL base `join_url`, ignores 402 headers, records `Meter.charge` on non-200 statuses including any 402 body `proxy.ml:848-875` e.g. if payload contained `usage` it would bill!). Reuse: connection pooling structure and `fake/` server testing harness (`ocaml/llmproxy/fake/` — a type-safe deterministic OCaml Eio HTTP fake provider for integration tests offline with zero external chain needed!). Also reuse CDN-free SSRF mitigation via vetted vendor registry (`/p/<vendor>/<path>` mapping `base_url` one level under known vendor host like `llmproxy` does for LLM vendors — strong guard against arbitrary URL fetching). | **Best surface for paid HTTP browsing/fetching by agents.** High leverage, immediate value without giving LLM custody. |
 | **3** | **`llmproxy` compute-credit ledger & per-cell allowances (`Option C`):** funding `llmproxy` `sk-cell-` keys from topped-up wallet budgets, or selling cell compute balance with USDC (`walletd` merchant endpoint -> credits principal spending allowance on `llmproxy` or your custom chain's credit). | Funding agent work budgets: bridge between a token's staked balance and token-purchased inference compute hours (`inference credit` or your **currency's utility loop**). | Must first fix `llmproxy` quotas into transactional integer reservations and stop `float` billing math (same F2 fixes) before coupling real-redeemable funds to `llmproxy` keys; also partition bridge gateway listener so cells can't read `/ui/api/events`. Keep compute-credit currency versus transferable cryptocurrency explicitly separate if your theoretical system has both utility units and money asset (see §9!). | **Strong second-order companion** for "agents earn your coin and buy LLM inference" economies — not general-purpose crypto wallet core. |
 | **Avoid as core authority** | Putting wallet keys/ledger into `agentosd` root broker `grants` store; or relying on `dsh-sandbox-agentos` prototype wrapper as the isolation boundary for funds; or wrapping user funds in `agentctl` internal command runners (`api_worker`). | — | Root broker `grants` schema fixed columns `agent_id, kind('fs'\|'device'\|'network'), value, mode, created_at, revoked_at` (`src/agentosd.py:119-127`) applied only when **creating** broker session (`session.ensure` on existing session returns cached session packet without reapplying changes!), only values `'host'\|'isolated'` for network, admin peer UID 0 for writes. Broker token sharing by UID 1000 and fail-open audit make it unsuitable grant-plane for money. | Keep broker grants for OS capability opt-in only (`network`, `fs` mount); keep financial policy & grants in `walletd`. |
@@ -2364,28 +2428,37 @@ At the time of that scan, **two early human-authored turns** in those searched s
 4. Hardware-wallet root budget / recursive physical bank (`seq=222`, verified verbatim `user/message`):
    > "I love the idea of building our own. It would be great if we could use a hardware wallet to control the total budget of the age native OS and then pay into agent owns keys from the from the hardware wallet with some sort of interface so it essentially is the physical bank account for the for this system and resources can be allocated by me or sub-resources can also use their key as a bank account for set of downstream agents it requires us quite nicely"
 
-Session `ebbc0168` implemented a Bitcoin/Taproot-anchored prototype of item 4 and opened **PR [#292](https://github.com/kiraboshi/agent-native-os/pull/292)** (`lead/treasury-bank`, **open** against `master` at publication; design doc `docs/treasury-bank.md` and section 10 custom-coin `ChainAdapter` seam; PR #292 subsequently merged into `master` on 2027-01-01 as merge commit `627137e`). For PR #292 considered alone, its choice of Bitcoin, satoshis, secp256k1 and Taproot was the bank implementer's interim concrete chain — **not user-stated rules for your theoretical coin as of 2026-12-31** (superseded for the confirmed regtest chain profile on 2027-01-01, as recorded immediately below). §17.2 connects that hardware-wallet-anchored `treasuryd` bank and its `ChainAdapter` seam explicitly to our `walletd` `CurrencyBackend` architecture, and §17 holds the **personal self-custody vs agent-runtime money firewall** (also drawing on `seq=8` personal-custody best practices).
+Session `ebbc0168` implemented a Bitcoin/Taproot-anchored prototype of item 4 as **[PR #292](https://github.com/kiraboshi/agent-native-os/pull/292)** (`lead/treasury-bank`, merged into `master` on 2027-01-01 as merge commit `627137e`; canonical design doc [`docs/treasury-bank.md`](../treasury-bank.md)). For PR #292 considered alone, its choice of Bitcoin, satoshis, secp256k1 and Taproot was the bank implementer's interim concrete chain — **not user-stated rules for your theoretical coin as of 2026-12-31** (the confirmed regtest chain profile was supplied separately on 2027-01-01, below). Section 17.2 connects that hardware-wallet-anchored `treasuryd` bank to the `walletd` `CurrencyBackend` design without operating two ledgers over one pool, and section 17 holds the **personal self-custody vs agent-runtime money firewall** (drawing on `seq=8` personal-custody best practices).
 
 **Dated update on 2027-01-01 — chain-adapter parameters explicitly confirmed by the user:** in chain-adapter session `session-068401cc-b2dc-488c-916f-f5433614bac6`, after re-verifying the negative local scan above, the user was asked the chain-adapter questions via two structured prompts and explicitly confirmed the chain-layer parameters for the regtest reference profile:
-- **Ledger/state model and base units:** UTXO model with 8-decimal integer base units (`ledger_model="utxo"`, `base_decimals=8`, integer amounts bounded by `MAX_SATS`).
+- **Ledger/state model and base units:** UTXO model with 8-decimal integer base units (`ledger_model="utxo"`, `base_decimals=8`; individual amounts, UTXOs, fees and limits bounded per item by `MAX_SATS`, which is not a total-supply parameter).
 - **Key curve and address format:** secp256k1 BIP-340 Schnorr signatures with Bech32m addresses (HRP `bcrt` on regtest; `signature_scheme="bip340-schnorr-secp256k1"`, `address_format="bech32m"`, native Taproot/P2TR account addresses in `treasuryd`).
-- **Script and timelock model:** Bitcoin Script with CSV/CLTV timelocks (`script_model="bitcoin-script-csv-cltv"`).
+- **Script and timelock model:** Bitcoin Script with CSV/CLTV timelocks (`script_model="bitcoin-script-csv-cltv"`). `bitcoind` enforces both CSV and CLTV opcodes at consensus; `treasuryd` ships **CSV-only** clawback vault builders/planners/signers and **no CLTV builder** (raw CLTV scripts are node-consensus validated only when constructed externally).
 - **Fee model, mempool acceptance and deposit finality:** fee rate in integer base units per vByte plus mempool policy acceptance (`fee_model="base-units-per-vbyte"`, `mempool_model="mempool"`, `test_mempool_accept`) and **1-confirmation** deposit credit (`credit_confirmations=1`).
-- **Reference node and chain identity:** Bitcoin Core 31.1 `bitcoind` on regtest (`reference_node="bitcoind-31.1"`), native chain name `regtest` (`network="regtest"`, `chain_rpc_name="regtest"`) and HRP `bcrt` (`hrp="bcrt"`).
+- **Reference node and chain identity:** Bitcoin Core 31.1 `bitcoind` on regtest (`network="regtest"`, `chain_rpc_name="regtest"`, `hrp="bcrt"`). `reference_node="bitcoind-31.1"` is a label field only — `assert_chain()` checks node chain name, while the test suite itself runs against the real Bitcoin Core 31.1 binary.
 
-These confirmed chain rules are implemented by `CustomChainAdapter` and the `@runtime_checkable` `ChainAdapter` Protocol in `src/treasury/adapter.py` on **PR #294** ([PR #294](https://github.com/kiraboshi/agent-native-os/pull/294), merged into `master` after PR #292 on 2027-01-01 as merge commit `e702ef9`; `--chain-adapter custom` selects it). The full parameter mapping and section-by-section reconciliation live in `docs/research/treasury-chain-adapter-reconciliation.md` (see section 1 and section 2 of that document; present on `master` and on this branch after merging `origin/master`).
+These confirmed chain rules are implemented by `CustomChainAdapter` and the `@runtime_checkable` `ChainAdapter` Protocol in `src/treasury/adapter.py`, merged into `master` in **PR #294** ([PR #294](https://github.com/kiraboshi/agent-native-os/pull/294), merge commit `e702ef9`, 2027-01-01; select with `--chain-adapter custom`). Canonical method signatures, lock/error contracts, and enforcement boundaries belong to [`docs/treasury-bank.md` section 10](../treasury-bank.md#10-custom-currency-profile-and-the-chainadapter-seam); the cross-track landing sequence is [section 16.5](#165-canonical-post-stack-landing-plan-and-merged-pr-record), and the canonical per-row answer status is [Appendix A](#appendix-a--fill-in-specification-worksheet-for-your-theoretical-cryptocurrency-system-and-wallet).
 
-**What remains OPEN and deliberately uninvented** (consistent with §17.2 and the Appendix A status note):
-- **Currency name, ticker, concept narrative and display unit symbol** — Appendix A **#1** (`CurrencySpec.unit_label` is display-only metadata defaulting to `"sats"`, never branched on for amounts or consensus).
-- **Mainnet supply schedule, issuance/burn rules and max-supply creation policy** — Appendix A **#4** (and the max-supply policy side of **#6** beyond confirmed 8-decimal precision; `treasuryd` itself stays 100% full-reserve and creates no unbacked liabilities).
-- **Backing and redemption policy** — Appendix A **#5** (1:1 pool-UTXO reserve backing of bank liabilities on the reference chain is solvency custody, not a user-stated fiat/USDC/compute redemption promise).
-- **Independent mainnet consensus / validators and non-regtest mainnet identity** — mainnet parts of Appendix A **#3** and **#10** (independent mainnet consensus mechanism, validator set, genesis parameters and custom mainnet HRP remain open; `regtest` consensus and `regtest`/`bcrt` identity are confirmed, and other standard Bitcoin networks in `CHAIN_SPECS` apply only when explicitly configured).
-- **External wallet / interoperability goals and public distribution scope** — Appendix A **#14** (bridges, swaps, or an x402 UTXO payment rail are not built here; native bank withdrawals pay native addresses with the configured `hrp`, such as `bcrt1p...` on regtest) and **#16** (jurisdiction and target users).
-- Rows governed by `treasuryd` conservative defaults pending your explicit preference (not invented coin rules): **#12** beyond existing hardware PSBT top-up and hot per-account keys, **#13** agent permissions (`max_external_auto_sats = 0` admin-approval default for external withdrawals, direct-child-only recursion, per-tx and rolling-24h limits, immutable `parent_id`), and **#15** non-default failure-priority tradeoffs beyond the confirmed 1-confirmation inbound credit and conservative custody defaults.
+**What remains OPEN, partially answered, or defaulted (canonical detail in Appendix A):**
+the 16-row status table in [Appendix A](#appendix-a--fill-in-specification-worksheet-for-your-theoretical-cryptocurrency-system-and-wallet)
+is the single authoritative record and is machine-checked by
+`verify_research_doc.py` against a fixed 16-row partition: `Confirmed` rows #2 and
+#8; `Derived` row #7 (native Bitcoin format entailed by confirmed consensus, not
+`AGW`); `Partial` rows #3, #6, #9, #10, and #11; fully `Open` rows #1, #4, #5, #14,
+and #16; and `Default`-governed rows #12, #13, and #15 where safe `treasuryd`
+defaults apply unless you prefer otherwise. Notice two common misreadings the
+status table explicitly corrects: **#11's** reference-oracle answer did **not**
+answer whether *your own* coin code or notes already exist somewhere, and **#9's**
+address-encoding answer did **not** choose a human BIP-39/BIP-32 derivation or
+recovery policy (`treasuryd` generates random per-account keys encrypted under its
+master key). For mainnet value, also decide **#15** confirmation depth and reorg
+handling because `Ledger` credits at 1 confirmation and quarantines vanished
+already-credited UTXOs (`solvency_ok=False`) without automatically reversing
+journal entries.
 
 **Where the rest of your theoretical currency design probably lives:** for the concept/economic rows still open above (name/ticker, supply, backing, mainnet consensus, interop), your original design notes may sit in a browser-only chat (`Kimi`, `ChatGPT`, `Claude`, `Gemini` on web or mobile — `Gajim` and local CLI logs were ~Dec 27–31 only), notes on your phone or another machine, root-owned XMPP server archive (Prosody `/var/lib/prosody` unreadable without root and Prosody stopped during the scan window; your Gajim 5,631-message local cache had zero currency-rule hits), a VM disk image `.qcow2` under `~/vms`, or **in your head as a concept not yet written down**. That is completely normal — the chain profile above did not come from recovering an old note; it came from your explicit 2027-01-01 answers.
 
-**What is needed from you to specialise further:** paste the remaining rules, point us to the file or external chat snippet, or fill in the open rows of the **16 short questions in Appendix A** below (even partial answers or `?` are fine — read Appendix A's status note first so you only answer rows that are still open). The architecture in §10–§13 is explicitly designed as parameterised mapping paths so that *any of the remaining answers you provide* slots into `walletd`'s `CurrencyBackend` interface set (`ValueBackend` and `SettlementAdapter`) and Wallet Key Manager without rewriting policy, budgets, DSH bundles or ledger invariants.
+**What is needed from you to specialise further:** paste the remaining rules, point us to the file or external chat snippet (if **#11** pre-existing notes or code exist), or fill in only the `Open`, `Partial`, and `Default` rows you want to override in the **16-question worksheet in Appendix A** — read its status table first so you never re-answer `Confirmed` rows #2/#8 or `Derived` row #7 unnecessarily. For non-UTXO or non-Bitcoin mainnet profiles the parameterized paths in §§10–13 of the greenfield design apply; for extensions of the confirmed UTXO profile, extend `treasuryd` and `CustomChainAdapter` directly (section 16.5 rows C1 and W1–W3).
 
 ### 9.2 Closest design anchor that *is* your words: the `side-effect broker` and `secrets custodian`
 
@@ -2480,7 +2553,7 @@ ocaml/wallet/
                              ; official x402 SDK while `walletd` never shares keys or handles wider merchant requests outside fixed endpoints.
 ```
 
-**Near-term `CurrencySpec` status vs the proposed `Spec.mli` tree above:** the `Spec.mli` / `CurrencySpec` closed algebra ADT in that tree (and `spec/wallet.md` in §16.2 Phase 0) belongs to the proposed greenfield OCaml `walletd` layout — it is not the only place `CurrencySpec` exists today. In `treasuryd` on PR #294, `CurrencySpec` already exists as a validated Python **frozen dataclass** (`@dataclass(frozen=True)`) in `src/treasury/adapter.py` (merged into `master` via PR #294 and present on this branch after merging `origin/master`) for the confirmed UTXO profile: `base_decimals=8`, `ledger_model="utxo"`, `signature_scheme="bip340-schnorr-secp256k1"`, `address_format="bech32m"`, `script_model="bitcoin-script-csv-cltv"`, `fee_model="base-units-per-vbyte"`, `mempool_model="mempool"`, `credit_confirmations=1`, `network="regtest"` / `chain_rpc_name="regtest"` / `hrp="bcrt"` (cross-checked against `CHAIN_SPECS` for any configured network), display-only `unit_label="sats"` by default, and `reference_node="bitcoind-31.1"`. Its `__post_init__` **fails closed** on unsupported specs with typed `TreasuryError` (`unsupported_currency_spec` HTTP 400, or `currency_spec_network_mismatch` HTTP 400 on network/chain-name/HRP mismatch) rather than rescaling units or falling back to defaults. The greenfield `walletd` phases in §16.2 are longer-term / alternative proposals; the near-term implemented path is `treasuryd` + `ChainAdapter` (PR #292 + PR #294) following §17.2's one-authoritative-ledger-per-asset-pool rule.
+**Near-term `CurrencySpec` status vs the proposed `Spec.mli` tree above:** the `Spec.mli` / `CurrencySpec` OCaml ADT in that tree (and `spec/wallet.md` in §16.2 Phase 0) belongs to the proposed greenfield OCaml `walletd` layout — it is not the only place `CurrencySpec` exists today. On `master` (merged via PR #294), `treasuryd` already has a validated Python **frozen dataclass** `CurrencySpec` in `src/treasury/adapter.py` (full field and error contract in [`docs/treasury-bank.md` section 10](../treasury-bank.md#10-custom-currency-profile-and-the-chainadapter-seam)): `base_decimals=8`, `ledger_model="utxo"`, `signature_scheme="bip340-schnorr-secp256k1"`, `address_format="bech32m"`, `script_model="bitcoin-script-csv-cltv"` (CSV helpers built; CLTV node-consensus only), `fee_model="base-units-per-vbyte"`, `mempool_model="mempool"`, `credit_confirmations=1`, and `network`/`chain_rpc_name`/`hrp` cross-checked against `CHAIN_SPECS` (default `regtest`/`regtest`/`bcrt`), display-only health metadata `unit_label="sats"` (render caveat in `docs/treasury-bank.md` section 10.5), and label-only `reference_node="bitcoind-31.1"`. `__post_init__` fails closed with `unsupported_currency_spec` or `currency_spec_network_mismatch` (HTTP 400), and `CustomChainAdapter.__init__` separately cross-checks the wrapped backend's `network`/`hrp`/`chain_rpc_name`. Greenfield `walletd` Phases 1–2 in §16.2 are alternative/longer-term proposals; the near-term path is `treasuryd` + `ChainAdapter` with policy front ends placed in front of it.
 
 ### 10.2 `ValueBackend` and `SettlementAdapter` — minimal principal operations worth exposing to model code
 
@@ -2623,7 +2696,7 @@ Choose this if your theoretical coin models money as indivisible traceable outpu
 1. Why naive parallel agents break a UTXO wallet:
    - Two subagents both run `listUnspent` on chain RPC and pick UTXO `U = (txid_A, 2)` and generate separate unsigned transactions spending `U` to different recipients. Both pass "I have balance" simulations, but on-chain consensus accepts **only one** (`first seen valid spend set` wins or conflict mempool rejection); the loser fails unpredictably. Across whole cells sharing one hot xpub pool, even partial overlap causes daily throughput collapses and stranded retry loops.
    - Fix at wallet core inside `walletd` (greenfield PostgreSQL proposal — see the implemented SQLite `treasuryd` note below): **one global atomic CoinPool in PostgreSQL** owning unspent outputs `utxos(outpoint_txid CHAR(64), outpoint_index INTEGER, value_minor, script_pubkey_hex, state: 'confirmed'|'reserved'|'pending_spent'|'spent', reserved_for_quote TEXT, reservation_expires_at TIMESTAMPTZ, PRIMARY KEY (outpoint_txid, outpoint_index))`. **Scope of `reservation_expires_at`:** this expiry column may apply **only to unsigned pre-broadcast quote reservations**; it must **never** be used for timer-based release of signed or potentially broadcast UTXO reservations. A signed or potentially broadcast UTXO lock may be released **only on confirmed settlement or on a verified unspent / never-broadcast abort**, and recovery rebroadcasts the exact stored signed transaction bytes (`tx_hex`) — never a freshly built competing spend (this is the `Never naively release` safety rule in the sub-bullets below, and it governs over any timer column on UTXO locks).
-     - Under a transaction `BEGIN IMMEDIATE` (SQLite) or row locks `FOR UPDATE` (Postgres), select disjoint candidate inputs (`FOR UPDATE SKIP LOCKED`) with coin-selection objective minimizing fee waste/dust creation, and **immediately** insert reservation row/update `state='reserved'` for that exact quote ID before leaving TX. No two parallel `create_quote` processes can ever receive same outpoint from `walletd` even inside one cell, where in-process subagents share trust rather than security boundaries (`spec/cell.md:367`).
+     - Under one database transaction — `BEGIN IMMEDIATE` in SQLite (what `treasuryd` uses) **or** row locks `FOR UPDATE` in PostgreSQL (two different engines, never one mixed statement) — select disjoint candidate inputs and **immediately** insert the reservation row/update `state='reserved'` for that exact quote ID before leaving the transaction. In PostgreSQL multi-input selection can use `FOR UPDATE` row locks (or `SKIP LOCKED` where skipping contended candidates is explicitly desired); `treasuryd` serializes SQLite writers with `BEGIN IMMEDIATE`, `Ledger.lock`, and `TreasuryService.spend_gate`. No two parallel quote builders can reserve the same outpoint even inside one cell where in-process subagents share a trust boundary (`spec/cell.md:367`).
      - One **signed transaction attempt row** persists (`unsigned_tx_bytes_hex`, `input_outpoints` array, `output_destinations` exact mapping, computed fee minor, signed serialized bytes digest, broadcast txid, block height status) **in durable storage before signing and again before network broadcast** — on crash on restart reconcile: query chain whether `txid` is mined or still in mempool and confirm whether reserved input outpoints already appear in another confirmed spent transaction. Never naively release reserved UTXOs whose transaction might have already been broadcast (otherwise next cycle spends them in a conflicting second transaction = self-inflicted double spend!).
      - **Implemented `treasuryd` `Ledger` already does this on SQLite — PostgreSQL `CoinPool` is not a prerequisite:** `treasuryd`'s `Ledger` (PR #292) already implements this pool UTXO locking and reservation model on SQLite via `pool_utxos`, `utxo_locks`, and `prepared_payouts` (serialized with SQLite `BEGIN IMMEDIATE` transactions and the service spend gate). In `treasuryd`, `utxo_locks` carries `created_at_ms` and **no timer-based lock-expiry column**: recovery checks `mempool_has`, `tx_confirmations`, and prevout `gettxout`, rebroadcasts the exact stored `tx_hex`, and aborts locks only on verified definitive non-mempool rejection or an externally spent input. Also do not confuse budget-quote hold TTLs (`payment_holds.expires_at` on unexecuted credit holds in §6.2 and §8.5) with signed UTXO lock release: the former never releases a broadcast UTXO spend.
 2. Two-phase PSBT (`Partially Signed Bitcoin Transaction`) native signer model (`BIP-174` verified):
@@ -2639,7 +2712,7 @@ Choose this if your theoretical coin models money as indivisible traceable outpu
    - Fragmentation and consolidation:
      - Hundreds of tiny micro-coins from receiving per-token micropayments make future transactions spend 50+ inputs — fee grows and can exceed payout. Avoid UTXO for per-token micropayments; receive value in escrow/pooled merchant treasury (settle in larger batches to UTXO pool via batched multi-output payments) and schedule **off-peak low-fee consolidation sweeps** within policy fee caps and minimum output limits.
    - Finality and special maturity locks:
-     - Crediting an incoming coin amount to agent internal balance should follow chain's confirmation policy `minConfirmations(value_minor)` (`higher amount = deeper confirmation count`, never 1-confirmation for large treasury deposits under probabilistic PoW). Handle chain's **coinbase output maturity rule** explicitly (e.g. Bitcoin base rewards cannot be spent until 100 blocks mature; on custom chain bake maturity height in `utxos.state` check — transactions trying to spend immature coinbase outputs are rejected by signer checks and consensus).
+     - Crediting an incoming coin amount to agent internal balance should follow chain confirmation policy `minConfirmations(value_minor)` (`higher amount = deeper confirmation count` for high-value probabilistic-PoW treasury deposits) and handle **coinbase maturity** explicitly (e.g. Bitcoin base rewards cannot be spent until 100 blocks mature; on a custom chain enforce maturity in UTXO state checks and rely on node consensus). **Reconciled with `treasuryd` today:** the confirmed custom profile explicitly chose `credit_confirmations = 1`, which `CurrencySpec` enforces and `Ledger.apply_chain_snapshot` hardcodes (`confirmations < 1` skipped), so `minConfirmations(value_minor)` is **not enabled** in `treasuryd`. Deeper or amount-tiered confirmation depth for mainnet/large deposits and PoW reorg handling are **open user choices in Appendix A #3/#15** (see [`docs/treasury-bank.md` section 10.1](../treasury-bank.md#101-confirmed-chain-answers-and-what-is-still-not-specified) for exact vanished-UTXO quarantine semantics without automatic journal reversal).
 
 3. x402 integration for UTXO custom coin — non-generic routes:
    - Reusing x402 `scheme: "exact"` is a trap (`SDK dispatches` EVM or SVM exact scheme parsers). Either:
@@ -2796,6 +2869,16 @@ Solutions (ranked):
    - Derive independent 32-byte random-looking per-agent seed from one offline master secret using standardized HKDF-SHA256 ([RFC 5869](https://www.rfc-editor.org/info/rfc5869)) with explicit structured big-endian `info` bytes (`domain = "AGENTOS_AGENT_SEED_V1" || len16(network_magic) || network_magic_32 || slot_u64be || key_epoch_u32be`) — binary seed independent and not algebraically linked to other agents (no xpub chain-code relation leaks!). Persist explicit `(slot, key_epoch)` allocation manifest + master seed cold backup. Importing this into generic BIP-32 wallet as mnemonic wouldn't work, but **our own signer daemon (and a small reference recovery tool script you keep) restores exact child Ed25519 seeds deterministically from master root seed + slot manifest** — perfect fit for custom theoretical coin not designed for BIP-39 vendor wallets!
 
 ### 13.2 Address encoding rules and canonical binary envelope (`AGW v1`) — verified vectors included
+
+> **Illustrative teaching vector — NOT your currency specification and NOT consensus.**
+> `AGW`, `AGW:sign:v1`, ASCII tag `AGCOINTX` (hex `4147434f494e5458`), `agm`, and
+> `native:aga` were invented by research agents to test deterministic binary
+> layouts and signature verification. The 195-byte sample body deliberately mixes
+> an **Ed25519** public key with CAIP-2 **`eip155:8453`** (Ethereum mainnet) and
+> asset **`native:aga`** — it is synthetic by construction. None of it is used on
+> chain by `treasuryd` or `CustomChainAdapter` (which use native Bitcoin PSBTv0 and
+> BIP-341 Taproot sighash), and none of its names is user-chosen. What these vectors
+> prove is codec byte offsets and Ed25519 signature verification, nothing more.
 
 #### Address encoding rules per namespace (`never blindly lowercase everything`)
 
@@ -3070,7 +3153,33 @@ Repo instructions (`AGENTS.md`) are explicit: **`master` is integration-only, ev
 
 ### 16.1 Pre-requisite security PRs — must merge BEFORE any real cryptocurrency funds
 
-Our audit surfaced concrete vulnerabilities in current runtime code (some exposing LLM provider API keys right now, unrelated to crypto). **File these as focused individual security fix PRs first** — mixing security hardening into one giant "crypto wallet" PR makes review weak and risky to merge:
+Our audit surfaced concrete vulnerabilities in current runtime code (some exposing LLM provider API keys right now, unrelated to crypto). **File these as focused individual security fix PRs first** — mixing security hardening into one giant "crypto wallet" PR makes review weak and risky to merge.
+
+**Track-specific applicability (reconciled with `docs/treasury-bank.md` section 9 on
+`origin/master` `bfe7122`):** the applicability table below maps the canonical
+security-gate defect table further down onto both tracks. On `bfe7122` the defects
+in rows P0-A through P0-H are **still present** (P0-A's four 2.1.0
+`permittedInsecurePackages` pins at `scripts/ocaml-env.sh:26-31`, P0-B's
+`TRYMORSE_API_KEY` fallback at `src/agentctl_cell.py:2660`, P0-C's
+`_quota_state_dir` at `src/agentctl_cell.py:3675-3683`, zero `key revoke` calls in
+`agentctl_cell.py`, P0-E's `-- *` wildcard at `scripts/provision-cell.sh:357`, and
+P0-F's truthy `netpid` check at `src/agentctl.py:842` all verified present; none of
+PRs #292–#296 touched those files). Which rows gate **real money on the `treasuryd`
+track** versus the **greenfield cell/OCaml `walletd`/x402 USDC track**:
+
+| Gate | `treasuryd` Python UTXO bank track | Greenfield cell / OCaml `walletd` / x402 USDC track |
+|---|---|---|
+| **P0-A** `mirage-crypto` 2.1.0 CVE pin | Not inside Python `treasuryd` itself (uses stdlib + `cryptography` + loopback HTTP `bitcoind` RPC); **mandatory** before any OCaml `tls-eio` policy, signer, or `llmproxy` component touches money | **Mandatory before any real funds** on OCaml `walletd` or OCaml signing/RPC bridges |
+| **P0-B, P0-C, P0-D** real provider-key fallback, `cdir` quota state, unrevoked `sk-cell` keys and unauthenticated `/ui*` | **Mandatory before funding `agentctl` cell agents from real `treasuryd` accounts**; standalone non-cell `treasuryd` still must follow `treasury-bank.md` section 6 process/UID and token-file separation | **Mandatory before any real funds** (cells are a primary budget principal boundary) |
+| **P0-E** `nsenter -- *` sudoers wildcard | **Mandatory if that sudoers rule is ever installed on the host** (currently absent per probe): root escalation defeats `0600` admin-token DAC and socket permissions | **Mandatory before tier-2 sudoers provisioning on any money-bearing host** |
+| **P0-F** broker `agentctl` netns fail-open to host network | **Mandatory when principals rely on broker session netns isolation from host loopback/RPC bridges holding money** | **Mandatory before any real funds** in broker-isolated sessions |
+| **P1-G** sibling cell bwrap mount visibility | **Mandatory if token files or treasury socket directories sit under a shared cells mount parent** (default state dirs outside cells mitigate; never mount sibling token files) | **Mandatory before multi-cell token/key isolation claims** |
+| **P1-H** `llmproxy` float reservations, write-error swallowing, header identity | **Not a dependency of pure `treasuryd` narrow banking** (`treasuryd` never uses `llmproxy` meters as money); **mandatory before linking `llmproxy` credits/billing to redeemable value** | **Mandatory before selling or crediting compute through `llmproxy`** |
+| §16.4 items 1–3 (prompt injection, fake asset/network params, concurrency/`SIGKILL` kill tests) | Mandatory before putting a `paid_fetch` / x402 gateway in front of `treasuryd` (`treasuryd`'s own SQL/PSBT/lock/recovery suites are in `docs/treasury-bank.md` section 8) | Mandatory before testnet/mainnet rollout |
+| §16.4 item 4 (tiny dollar caps: `$50` hot float etc.) | Apply the **principle** with sats-denominated tiny hot float, `max_external_auto_sats=0` unless raised, separate UIDs, human-held admin token, offline `verify-audit`, and explicit Appendix A **#15** confirmation/reorg policy — do not copy dollar caps into `treasuryd` | Apply exact USDC/Base testnet-to-mainnet runbook gates as written |
+
+Each row below is still a **focused individual PR from fresh `origin/master`**
+per `AGENTS.md` — never mix security hardening into a giant wallet feature PR:
 
 | PR / Priority | Verified defect and exact location | Minimal targeted fix | Required regression test |
 |---|---|---|---|
@@ -3087,7 +3196,7 @@ Our audit surfaced concrete vulnerabilities in current runtime code (some exposi
 
 Each row below is its own clean PR from fresh `origin/master` worktree (respecting `AGENTS.md` workflow and `.agents/skills/dsh-agentos-integration` guidelines — one seam per plugin; build separate provider bundle vs tool bundle so they don't co-mingle unrelated responsibilities):
 
-**Greenfield `walletd` phases vs the near-term `treasuryd` path:** the phases in this table — including Phase 0's proposed `spec/wallet.md` and Phase 1's OCaml `CurrencySpec` ADT — are **longer-term / alternative greenfield proposals** for an OCaml/Eio + PostgreSQL `walletd` stack. Near term, the implemented path for your confirmed UTXO currency profile is **`treasuryd` + `ChainAdapter`** (PR #292's `treasuryd` plus PR #294's `CustomChainAdapter` and Python `CurrencySpec` dataclass) following §17.2's one-authoritative-ledger-per-asset-pool rule. Do not stand up Phase 2's PostgreSQL ledger as a second parallel balance book over the same UTXO pool. Phase 0's `spec/wallet.md` (if written) and Appendix A should scope any future policy-gateway/x402 front end to `treasuryd` or an explicit single-ledger migration, and read Appendix A's 2027-01-01 status note so already-answered chain rows are not treated as open blockers.
+**Greenfield `walletd` phases vs the near-term `treasuryd` path:** the phases in this table — including Phase 0's proposed `spec/wallet.md` and Phase 1's OCaml `CurrencySpec` ADT — are **longer-term or alternative greenfield proposals** for an OCaml/Eio + PostgreSQL `walletd` stack. Near term, the implemented path for your confirmed UTXO currency profile is **`treasuryd` + `ChainAdapter`** (merged PRs #292 and #294) with `@local/dsh-treasury` tools, following section 17.2's one-authoritative-ledger-per-asset-pool rule. Do not stand up Phase 2's PostgreSQL ledger as a second parallel balance book over the same UTXO pool. Any policy/`paid_fetch` work should compose in front of `treasuryd` by default (landing plan in section 16.5), and Appendix A's status table separates already-answered chain axes from genuinely open user choices.
 
 | Phase | PR scope & main files added/touched | Exact deliverable contract | Exit gate to advance to next phase |
 |---|---|---|---|
@@ -3151,6 +3260,162 @@ Treat these as go/no-go release gates (automated in CI/local isolated tests with
    - Treasury reserve in **human cold hardware / multisig wallet OFF this machine**; only pre-defined tiny hot float (`USDC $50` initial ceiling, `per-tx $2–$5`, `per-cell 24h ≤ $10`, `fleet 24h ≤ $50`, hard per-vendor cap `$10`, only native Base USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, network exact `eip155:8453`) exists in `walletd` hot account.
    - Base Sepolia chain origin isolation: distinct API keys, distinct `signer` service state dir, and distinct chain allowlist config file for testnet vs mainnet — testnet state config cannot have `eip155:8453` in its allowlist even by accident (`mainnet` blocked by explicit deny constant on testnet profile). Base mainnet EIP-712 domain name differs (`"USD Coin"`), config loaded read-only from explicit `profile: "base-mainnet"` selected at process startup, never switchable at runtime via model tool argument.
    - Manual kill switch on server accessible **outside** DSH (CLI on `walletd` admin socket or systemd stop (`systemctl stop walletd` + automated refill pause)) with immediate revocation on all principal keys; configure systemd `Restart=no`/`on-failure` drain guard after 3 security violations so daemon does not loop-restart into compromised loop (exponential backoff plus global circuit breaker `paused_global` persisted in database so restart never auto-reactivates `paused` treasury!). Once flagged for quarantine due to reconciliation drift, require human admin password/sign-off to lift `paused_global` — never automatic self-healing unpause by code alone.
+
+### 16.5 Canonical post-stack landing plan and merged PR record
+
+This section is the **single canonical landing plan** joining the treasury-bank
+PR stack and the crypto/wallet research. It supersedes the former separate bridge
+document (now a link-only redirect at
+[`treasury-chain-adapter-reconciliation.md`](treasury-chain-adapter-reconciliation.md)).
+
+**A. Landed stack — already merged, nothing left to sequence or retarget**
+
+All four PRs merged into `master` on **2027-01-01** (UTC), executed by sequencing
+session `session-b8ad31a2-4540-4709-971f-477956020498` with merge commits whose
+resulting trees were verified byte-identical to pre-tested merge trees:
+
+| Order | PR and branch | Merge commit and UTC merge time | PR head commit | What it delivered |
+|---|---|---|---|---|
+| 1 | [#292](https://github.com/kiraboshi/agent-native-os/pull/292) `lead/treasury-bank` to `master` | `627137e2b898ab7c9f61f599293bf31ee039cafe` at `03:46:20Z` | `c50f1f8cefe80dddfd1bc141bf8b83cce534dd18` | Full-reserve `treasuryd` SQLite bank, hardware reserve/PSBT top-up, per-account keys and capability tokens, recursive budgets and TTL sweeps, admin approvals, `BitcoindChain` and CSV primitive, `@local/dsh-treasury` 5 tools, systemd unit and `docs/treasury-bank.md`. Review commit `c50f1f8` fixed 5 Codex findings (fee/change math, exact prepared reservations, TTL subtree roll-up, idempotent auth creation, auto-limit raw-column lookup) plus 15 regression tests (84 to 99 Python tests). |
+| 2 | [#294](https://github.com/kiraboshi/agent-native-os/pull/294) `lead/custom-chain-adapter` — originally stacked on `lead/treasury-bank`, retargeted to `master` after #292 merged | `e702ef96d193834296cd4a877ea1e62c8fadbc0a` at `03:48:11Z` (base-merge `5c0180d`) | `5c0180d067f246d76f9cf58f7234920925d2904e` | `ChainAdapter` runtime Protocol (3 attributes, 13 methods), Python `CurrencySpec` frozen dataclass and `CustomChainAdapter`, `--chain-adapter` and `--currency-unit-label` CLI/env flags, CSV vault planning/signing bridge, updated `docs/treasury-bank.md` section 10 and adapter tests (bringing full suite to 120 Python tests). Net diff after retarget was only its 6 files. |
+| 3 | [#293](https://github.com/kiraboshi/agent-native-os/pull/293) `lead/crypto-wallet-integration` to `master` | `1e78ed79fd7adcf8a2c42dbada682f7840e3efed` at `03:50:00Z` | `62bd1e76aab9982672d10e3ae510e02394289b93` | This research document (28 files with 27 fixture files at creation), cleaned prose/citations/Markdown, 12 embedded `FIXTURE` blocks, `verify_research_doc.py` master verifier, x402 and custom-coin vector verifiers, cross-references to confirmed chain answers and PR #294. Review commits `872ae6c` and `62bd1e7` fixed placeholders, USDC description text, PG `PASS 2` normalization, and cross-PR status. |
+| 4 | [#296](https://github.com/kiraboshi/agent-native-os/pull/296) `lead/research-fixture-review-fixes` to `master` | `bfe71223a11b2e9b10b09c7feec7ef72b603bbec` at `03:55:23Z` | `18c79c621ceb889f06fa7b86fd05160aca2621da` | Closed the two **later** Codex P2 findings on post-fix re-review of `872ae6c`: per-asset journal balance in `schema.sql` (`GROUP BY journal_id, asset_class`) and `RECONCILING` return on ambiguous post-dispatch execute failures in `wire-transport.mjs`, with red-before-green tests (Node fixture count 9 to **11**). |
+
+Current post-merge facts verified directly on GitHub and locally:
+- Remote branches `lead/treasury-bank`, `lead/custom-chain-adapter`,
+  `lead/crypto-wallet-integration`, and `lead/research-fixture-review-fixes` are
+  **deleted** (`git ls-remote --heads origin` returns none).
+- GitHub review threads are **all resolved, 0 unresolved**: #292 has 5 resolved,
+  #293 has 4 resolved, #294 and #296 have 0 threads total.
+- The repository has **no `.github/workflows`**, `master` has **0 check runs**, and
+  there is **no branch protection or ruleset** on `master`. Local verification on
+  the exact merge tree (plus pre-tested tree hash comparison) was the merge gate.
+- Two different Codex P2 pairs must not be conflated: pair A (wrong USDC atomic-unit
+  text and scheduling-dependent `PASS 2` `split` text) was fixed on PR #293 in
+  `872ae6c`; pair B (cross-asset journal offsetting and ambiguous execute
+  transport errors thrown instead of `RECONCILING`) was fixed later in PR #296
+  (`18c79c6`) after Codex re-reviewed `872ae6c`.
+
+The four open todos left by `session-47d3891b` (`todo/write` at `seq=1803` before its
+`max-tokens` cut) are accounted for:
+1. **Assemble design document:** done — salvaged and merged in PR #293.
+2. **Audit prose/links/Unicode/markers and re-run extraction tests:** done in PR
+   #293 and hardened again by PR #296 and this reconciliation's cross-document
+   checks; re-executed on current branch (section 18).
+3. **Clean scratch, commit on isolated branch, push, open PR:** commit, push, and
+   PR were completed by follow-up session `session-bfdf3267-aa61-4738-baf1-47ce3e30c2b6`
+   and merged as PR #293, with generator/scratch directories and the unfinished
+   subagent survey excluded from git. Verifier temporary directories clean
+   themselves up. Physical untracked leftovers still sit in the old registered
+   worktree `lead-crypto-wallet-research` for `AGENTS.md` worktree-ownership
+   reasons; archive-first operator cleanup instructions are in
+   [the fixture README cleanup reference](fixtures/wallet-reference-prototype/README.md#legacy-scratch-cleanup-reference-operator-run-outside-git)
+   and section 18.
+4. **Deliver user-facing synthesis:** delivered by the finisher session and now
+   consolidated across both canonical documents (section 0, Appendix A status
+   table, and this landing plan).
+
+**B. Ordered landing queue from `origin/master` (`bfe7122`)**
+
+Near-term rule: **`treasuryd` is the sole ledger of record for the confirmed UTXO
+pool.** Policy/x402 modules land **in front of** it (or settle an external asset
+such as USDC directly on their own chain with their own isolated keys); greenfield
+`walletd` PostgreSQL ledger phases are only pursued via an explicit single-ledger
+migration decision. Keep every PR focused, branched from fresh `origin/master`
+in its own worktree (`<agent>/<task>`), with full local test evidence and 0
+unresolved review threads before merge (no CI workflows exist).
+
+| Queue ID | PR scope and main touch points | Prerequisites | Exit gate |
+|---|---|---|---|
+| **R0 — Reconcile document set (this branch's PR)** | Docs and verifier only plus docstring accuracy: `docs/treasury-bank.md`, this research document, retired redirect `treasury-chain-adapter-reconciliation.md`, `docs/research/fixtures/wallet-reference-prototype/README.md`, `dsh/plugins/dsh-treasury/README.md`, root `README.md`, cross-document checks in `verify_research_doc.py`, and CLTV/`unit_label` docstrings in `src/treasury/adapter.py` (docstrings/comments only — zero runtime logic change). Branch `lead/treasury-crypto-reconcile` to PR against `master`; this task does not merge any PR. | Already-merged #292, #294, #293, #296. | Offline `verify_research_doc.py` (cross-doc + extraction execution) and `--external-links` pass; treasury Python suite 120 OK 0 skipped and plugin JS 29 pass; section 8 Option 2 walkthrough executed green for both `bitcoin` and `custom` adapters with clean teardown; clean `git status`. |
+| **P0-A — OCaml crypto CVE pin upgrade** | `scripts/ocaml-env.sh`: `mirage-crypto*` >= 2.4.1 and delete all four `permittedInsecurePackages` exemptions. | Fresh worktree from `origin/master`. | Nix env build + `ocaml/llmproxy` test suite pass; explicit point-at-infinity `pub_of_octets` rejection and forged `(r, s=1)` false unit tests. |
+| **P0-B / P0-C / P0-D — Cell secret and key-lifecycle PRs (separate focused PRs)** | `src/agentctl_cell.py` and `ocaml/llmproxy`: remove real `TRYMORSE_API_KEY` fallback; keep quota proxy state and provider API keys outside cell-writable `cdir` (shared external gateway or host-side root-owned dir + credential refs); pass `--expires`/`--max-cost-per-day`, call `llmproxy key revoke` on stop/destroy/reprovision/rotation, and split/authenticate `/ui*` listener. | Fresh worktrees from `origin/master` (P0-A before rebuilding OCaml crypto env). | Tests from section 16.1 pass: no provider key string anywhere under `cdir`, revoked cell key returns 401 after destroy/lease expiry, `/ui/api/summary` and `/ui/api/events` reject unauthenticated or cross-tier requests with 403. |
+| **P0-E / P0-F — Privilege and network-namespace fail-closed PRs** | `scripts/provision-cell.sh` (fixed root-owned wrapper script instead of `nsenter` `-- *` wildcard) and `src/agentctl.py` (`child_cmd` liveness-checked `netns_pid()`, hard refusal on dead isolated netns holder). | Fresh worktrees from `origin/master`. | Non-privileged negative sudo test refuses arbitrary command; dead-netpid session refuses `cmd_exec` without creating marker or running in host network namespace. |
+| **P1-G / P1-H — Mount hiding and `llmproxy` hygiene** | `_bwrap_isolation_args` in `src/agentctl_cell.py` (`--tmpfs` over cells parent after broad ro-binds and before own bind); integer reservations, missing-usage conservative accounting, ledger error propagation, non-root systemd sandboxing in `ocaml/llmproxy` (never turn it into a general wallet). | P0-B/C/D for shared gateway model. | Production `_bwrap_isolation_args` tests prove two real sibling cell trees hide sibling decoy tokens inside `bwrap` (beyond the existing synthetic mount recipe script); `llmproxy` concurrent check+enter race and ledger write failure tests pass. |
+| **W1 — `paid_fetch` / merchant policy front end in front of `treasuryd` (no second ledger)** | New isolated policy/gateway module implementing section 10.3's public-IP SSRF checks, origin allowlist, manual redirect policy stripping credentials/payment headers cross-origin, and per-vendor 24h rolling caps plus per-call `max_price_atomic` ceiling. Translates approved native bank payouts into `treasuryd`'s closed `/v1/pay` integer `amount_sats` contract (never loosening `check_keys`), reusing `treasuryd` accounts, `Ledger`, locks and approvals. | R0 merged; relevant P0 rows for chosen execution environment; explicit spec review. | UDS/integration tests prove merchant response prose is never treated as instructions, micro-drain bait of many tiny charges is bounded by vendor caps, wrong currency/network/asset rejected, and no second UTXO balance book or hot-key pool exists. |
+| **W2 — External USDC x402 testnet rail on Base Sepolia (`eip155:84532`)** | Isolated signer sidecar (keys outside OCaml GC heap and outside DSH/shell env — section 4.2) + pinned official `@x402/*` v2 SDK bridge in its own lockfile using `scheme="exact"`, `assetTransferMethod="eip3009"` on native Base Sepolia USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e` (EIP-712 domain `name` `"USDC"`, `version` `"2"` — verified by live `eth_call` on 2027-01-01 to be `"USDC"` on Sepolia and `"USD Coin"` on Base mainnet, a real cross-network difference). Optional `@local/dsh-wallet` bundle (section 7/Phase 4) only against a real backend implementing its DTO — never pointed raw at `treasuryd`. | P0-A (if OCaml TLS used), W1 policy primitives or standalone x402 policy spec, operator-supplied faucet USDC on Base Sepolia. | Real Base Sepolia tx verified on chain to exact recipient/asset/amount and network; negative tests for wrong domain `name`, wrong `chainId`, fake contract, excessive `validBefore`, `/verify` balance overcommit race (prefer `upfront` flow or reserve-backed seller policy), and `RECONCILING` single-broadcast reconciliation all pass. No mainnet funds without explicit human go-live decision. |
+| **W3 — Hardware/WebAuthn consent for `treasuryd` admin approvals** | Versioned extension of admin authorization authentication in `treasuryd` (or an out-of-band consent verifier signing admin decisions over `intent_digest`) verifying WebAuthn origin/rpId/`UV`/challenge and signature or hardware signature, with one-time challenge and short expiry stored/verified atomically. Keeps model tokens at 403 on all `/admin/*` routes (section 2 of `docs/treasury-bank.md`). | R0 merged; P0-A if verifier uses OCaml `mirage-crypto` (prefer audited secp256k1/Ed25519 libraries or Rust `webauthn-rs` after review). | Negative tests for point-at-infinity key spoof (post-P0-A library), wrong origin/rpId, missing `UV`, replayed challenge, expired challenge, and cross-`authorization_id`/`intent_digest` signature reuse all fail; account token still gets 403. |
+| **C1 — Custom currency profile specialization (user-spec gated)** | Implement only what Appendix A answers require. No-code today: `--currency-unit-label` (health metadata only) or standard `CHAIN_SPECS` network via `--network`. Code changes with tests: per-item `MAX_SATS` bound changes, custom HRP outside `("bc", "tb", "bcrt")`, `credit_confirmations != 1` (currently hardcoded in `Ledger`), amount-tiered confirmation/reorg policy (**#15**), custom wire/sighash fork rules, non-UTXO payout planner, or a separate mintable token contract/`IssuanceAuthority` service with minter keys outside agent runtime (**#4**, **#5**). | R0 merged **and** user's answers on Appendix A `Open`/`Partial` rows (at minimum #1 for naming, #4/#5 for any mint/backing, mainnet parts of #3/#10 and #15 before mainnet deployment, #11 path if custom validator code exists, #14/#16 for external rails/public distribution). | Differential accept/reject tests on serialized transactions and 1-byte mutations against the chosen reference node/validator; exact integer base-unit math with zero floats; PoW reorg tests proving no silent double-credit or unbacked liability drain; full treasury and adapter suites green with 0 skipped on regtest. |
+| **G1 — Optional greenfield OCaml/PostgreSQL `walletd` single-ledger migration (off critical path)** | Phases 1–2 of section 16.2 (`Money`, `Canonical`, closed `Spec.mli` ADT, pure `Policy.evaluate`, PostgreSQL `Store_pg` and stored functions, systemd unit) **only** if you explicitly choose to migrate a pool off SQLite `treasuryd` or build a non-UTXO ledger for a separate asset. Skip Phases 1–2 balance book otherwise; use pure policy modules statelessly in W1 if desired. | P0-A through P1-H relevant rows; explicit human architecture decision to migrate; Appendix A answers. | Pure property tests, PG fault/kill tests and `pg_dump`/WAL restore hash checks pass; explicit opening-balance double-entry migration transfers reconcile 1:1 against `treasuryd` before cutover; old `treasuryd` ledger retired for migrated pool (zero dual-write). |
+
+**Small operator/code traps documented here for future targeted PRs (not silently
+changed in this docs reconciliation):**
+- `BitcoindChain` default non-main RPC port is `18332` even for `regtest` and
+  `signet` (`src/treasury/chain.py:90,95`) — docs pass `--rpc-port` explicitly;
+  a small code PR could map default ports per network (`18443`, `38332`, `18332`,
+  `8332`) with regression tests.
+- `Ledger` does not pin creation `network_name` in `meta` against reopening an
+  existing DB under a different `--network` value (especially `signet` vs
+  `testnet` sharing HRP `tb`); a small PR could persist and check network identity
+  in `meta` with a migration test.
+- `treasuryctl` token commands print raw `token` on stdout when `--out-token-file`
+  is omitted (documented in `docs/treasury-bank.md` section 7); a hardening PR could
+  require `--out-token-file` by default with an explicit opt-in print flag for
+  interactive use, updating tests accordingly.
+- `test_04_csv_cltv_vault_timelock_consensus_and_keystore_signing` in
+  `src/test_treasury_chain_adapter.py` tests **CSV** and BIP-68 sequence/locktime
+  flags, not `OP_CLTV` script builders; renaming it or adding real CLTV builder
+  tests belongs in a separate code test PR.
+
+**Git and merge rules for every row above:** never push directly to `master`,
+never force-push a shared branch, never dual-write two balance books over one UTXO
+pool, and never invent Appendix A currency rules to fill silence. Each PR merges
+only after its exact (and, if `origin/master` advanced, updated) tree passes local
+suites and has 0 unresolved review threads.
+
+### 16.6 Five chain-adapter questions: status and recommended defaults
+
+`docs/treasury-bank.md` section 10 originally listed five unanswered chain-adapter
+questions. All five were **answered by you on 2027-01-01** in session
+`session-068401cc-b2dc-488c-916f-f5433614bac6` for the regtest reference profile
+and are implemented by `CustomChainAdapter` / `CurrencySpec` in
+`src/treasury/adapter.py` (PR #294, `--chain-adapter custom`). They are no longer
+open for that profile; the table below records the confirmed answer and the
+recommended default to use if you later change your mind or move to a new profile
+(a recommended default is a proposal, never a rule you have stated).
+
+| # | Chain-adapter question | Confirmed 2027-01-01 (regtest profile) | Recommended default if reopened |
+|---|---|---|---|
+| 1 | Base units and supply precision | UTXO ledger, 8-decimal integer base units (`base_decimals=8`, per-item bound `MAX_SATS = 2_100_000_000_000_000`) | Keep 8-decimal integer base units and exact integer arithmetic; never floats; `unit_label` stays display-only metadata |
+| 2 | UTXO vs account/nonce state model | UTXO (consumable `txid:vout` outputs) | Stay UTXO while the bank is `treasuryd`; an account/nonce model is a new adapter, never a faked `gettxout` entry |
+| 3 | Curve, signature scheme, address format | secp256k1 BIP-340 Schnorr, SHA-256 / BIP-340 tagged hashes, Bech32m P2TR (HRP `bcrt` on regtest) | Keep secp256k1 BIP-340 + Bech32m P2TR for the UTXO profile |
+| 4 | Script / timelock / escrow model | Bitcoin Script with CSV/CLTV timelocks (CSV clawback vault helpers shipped; CLTV enforced by node consensus only) | Keep Bitcoin Script CSV/CLTV; no custom covenant opcodes or EVM escrow in v1 |
+| 5 | Reference node / validator / simulator | Host Bitcoin Core 31.1 `bitcoind` on regtest, native chain name `regtest` and HRP `bcrt` | Keep `bitcoind` 31.1 regtest as the test oracle; an independent mainnet needs its own consensus/validator spec first |
+
+**Recommended defaults for what is still genuinely open** (Appendix A `Open` and
+`Partial` rows; these are proposals, not your stated rules):
+
+* **#1 name/ticker/concept/unit symbol:** leave unset; `unit_label` stays
+  display-only `"sats"` until you name the currency.
+* **#4 supply / issuance / burn / max supply:** stay 100% full-reserve with no
+  `mint` endpoint or minter role; do not add a token contract or premine until you
+  specify a supply schedule.
+* **#5 backing / redemption:** promise nothing (no fiat/USDC/compute redemption);
+  keep the pool as solvency custody only.
+* **#3 / #10 mainnet consensus and network identity:** stay on regtest (or an
+  explicitly configured standard network) until you specify an independent mainnet
+  consensus, validator set, genesis and HRP.
+* **#14 external interop:** none in v1 — native UTXO payouts to configured-network
+  addresses only; no bridge, swap, or custom x402 rail until you choose one.
+* **#16 jurisdiction / target users:** treat as personal use by your own agents
+  only; get legal review before any public distribution.
+
+**Concrete next steps (short list):**
+
+1. Merge this reconciliation PR (R0) so `docs/treasury-bank.md` and
+   `docs/research/crypto-wallet-integration.md` are the two canonical authorities.
+2. Land the focused security PRs from section 16.1 that the track matrix marks
+   mandatory before real funds (P0-A `mirage-crypto` pin, P0-B/C/D cell secrets,
+   P0-E/F privilege and netns fail-closed, P1-G/H hygiene).
+3. Build the `paid_fetch` / merchant policy front end in front of `treasuryd`
+   (W1), then the Base Sepolia USDC x402 testnet rail with an isolated signer (W2),
+   then WebAuthn/hardware consent for `treasuryd` admin approvals (W3).
+4. Answer the remaining Appendix A `Open`/`Partial` rows (at minimum #1, #4, #5,
+   #14, #16, and the mainnet parts of #3/#10) before any custom-currency
+   specialization PR (C1) or mainnet deployment.
+5. Treat the greenfield OCaml/PostgreSQL `walletd` ledger (G1) as off the critical
+   path: pursue it only via an explicit single-ledger migration decision, never as
+   a second balance book over the same UTXO pool.
 
 ---
 
@@ -3233,64 +3498,37 @@ What PR #292 (`lead/treasury-bank`, merged into `master` as `627137e`; paths bel
 
 - `treasuryd` (PR #292) is an implemented Python full-reserve **budget bank + chain payout daemon** (SQLite ledger, UTXO tracking, hardware PSBT top-up, admin-approved withdrawals). `walletd` in this document is the **proposed OCaml/Eio + PostgreSQL payment-policy and `x402` settlement daemon** (`CurrencyBackend` = `ValueBackend` + `SettlementAdapter`, §7 tested DSH tool wrappers, §8.5 PostgreSQL budget-tree reservations, §10.3 `paid_fetch` merchant/origin/SSRF policy and human H2 consent).
 - **Do not operate `treasuryd` and a separate `walletd` SQL ledger simultaneously as independent balance books over the same UTXO pool.** Two independent in-flight reservation sets would race on the same on-chain outputs (or double-count change/deposits) and defeat both full-reserve conservation and budget caps. Choose **one authoritative ledger of record per asset pool**:
-  - *Pragmatic near-term path:* keep PR #292's `treasuryd` ledger as the ledger of record for chain-UTXO accounts, and place our policy gates **in front of** its worker/approval endpoints — e.g. `walletd`-style merchant/URL/SSRF `paid_fetch` policy (§10.3) and H2 WebAuthn hardware consent (§7.6 H2) deciding when a withdrawal request may be approved — while exposing agents only the tested narrow DSH tool wrappers (§7) talking over a Unix socket. Do not give agents raw admin tokens.
+  - *Pragmatic near-term path (current decision):* keep `treasuryd`'s SQLite `Ledger` as the single ledger of record for chain-UTXO accounts. Agents today use the **shipped `@local/dsh-treasury`** bundle (`treasury_balance`, `treasury_overview`, `treasury_allocate`, `treasury_pay`, `treasury_attest`, which already speaks `treasuryd` over UDS or loopback HTTP — see [`dsh/plugins/dsh-treasury/README.md`](../../dsh/plugins/dsh-treasury/README.md)). Put future policy gates (`paid_fetch` merchant/URL/SSRF rules in §10.3 and hardware/WebAuthn consent in §7.6 H2) **in front of** `treasuryd` withdrawal requests and admin approval decisions, never holding parallel balances or giving agents admin tokens. The section 7 fixture wrappers (`wallet_quote`, `wallet_execute_payment`) **cannot** be exposed as `treasuryd` clients unmodified: they call `/v1/quotes` and would get HTTP 404 from `treasuryd` without an unbuilt translation layer (fixture README wire contract).
   - *Longer-term consolidated path:* if you build the PostgreSQL `walletd` ledger with the `ValueBackend`/`SettlementAdapter` interfaces, treat it as the single ledger of record for migrated accounts and port `treasuryd`'s verified PSBT/UTXO-reservation/`ChainAdapter` mechanisms into it via explicit opening-balance double-entry transfers — never dual-write two databases as sources of truth.
-- **`ChainAdapter` seam (PR #292 `docs/treasury-bank.md` section 10 and `src/treasury/chain.py` `BitcoindChain`; formalized as a runtime-checked Protocol in `src/treasury/adapter.py` on PR #294) mapped to `walletd` interfaces:**
-  - On PR #292, `BitcoindChain` in `src/treasury/chain.py` is the concrete Bitcoin Core adapter for the `docs/treasury-bank.md` section 10 seam. On **PR #294** ([PR #294](https://github.com/kiraboshi/agent-native-os/pull/294), `lead/custom-chain-adapter`, merged into `master` as `e702ef9`), `src/treasury/adapter.py` (present on `master`; cited without `:line` so line shifts never break the document's `file:line` bounds verifier) defines `@runtime_checkable class ChainAdapter(Protocol)` with **exactly 3 attributes and 13 methods** (signatures below are verbatim from `adapter.py`, omitting only `self`):
-    - **Attributes (3):** `hrp: str`, `network: str`, `chain_rpc_name: str`. (`TreasuryService` compares `hrp` to `ledger.network_hrp` and raises `network_hrp_mismatch` on mismatch; `network == "regtest"` selects scan timestamp `1`; `chain_rpc_name` is checked by `assert_chain`.)
-    - **Methods (13, exact parameter and return annotations):**
-    1. `assert_chain() -> dict`
-    2. `block_height() -> int`
-    3. `ensure_watch_wallet() -> None`
-    4. `track_address(address: str, *, label: str = "", scan_timestamp: int | None = None) -> dict`
-    5. `sync_tracked_addresses(addresses_with_created_ms: dict[str, int]) -> int`
-    6. `list_tracked_utxos(tracked_scripts_hex: set[str] | None = None, *, include_unconfirmed: bool = True) -> tuple[list[dict], int]`
-    7. `gettxout(txid: str, vout: int, include_mempool: bool = True) -> dict | None`
-    8. `mempool_has(txid: str) -> bool`
-    9. `tx_in_known_wallet(txid: str) -> bool`
-    10. `tx_confirmations(txid: str) -> int | None`
-    11. `test_mempool_accept(tx_hex: str) -> dict`
-    12. `broadcast_tx(tx_hex: str, expected_txid: str | None = None) -> str`
-    13. `broadcast_signed_topup_psbt(signed_psbt_b64: str, expected_dest_scripts_hex: set[str], max_fee_sats: int, min_pool_sats: int = 1) -> dict`
-    - **Mapping to `walletd` interfaces:** these 13 methods are the **chain binding subset of our `SettlementAdapter`** (node health/height `assert_chain`/`block_height`, watch-wallet and address tracking `ensure_watch_wallet`/`track_address`/`sync_tracked_addresses`, UTXO scan `list_tracked_utxos` and prevout lookup `gettxout` for `ValueBackend` pool tracking, mempool dry-run `test_mempool_accept`, broadcast and finality/visibility `broadcast_tx`/`mempool_has`/`tx_confirmations`/`tx_in_known_wallet`, and hardware PSBT pool top-up `broadcast_signed_topup_psbt`), while `treasuryd`'s address/script encoding, PSBT builder/policy verifier, transaction builder and signer in `service.py`/`psbt.py`/`signers.py` correspond to `ValueBackend` value-transfer construction. Both `BitcoindChain` (on PR #294, where `BitcoindChain` exposes the same 13 methods) and `CustomChainAdapter` satisfy `isinstance(x, ChainAdapter)` at runtime. (Earlier drafts of this paragraph listed only 10 methods and omitted `sync_tracked_addresses`, `tx_in_known_wallet` and `broadcast_signed_topup_psbt`; all 13 methods above are part of the real Protocol surface.)
-  - **`list_tracked_utxos` and `tx_confirmations` exact return contracts:**
-    - `list_tracked_utxos(...)` returns positional tuple **`(list[dict], tip_height)`** — i.e. `(utxos, tip_height)` with type `tuple[list[dict], int]` (`utxos` first, `tip_height` second). Its `utxos` list is the **complete current tracked-script UTXO snapshot** for the requested tracked scripts, not a page or partial subset: `TreasuryService._sync_pool_unlocked` unpacks `unspents, tip = self.chain.list_tracked_utxos(self._tracked_scripts(), include_unconfirmed=True)` and passes them directly to `Ledger.apply_chain_snapshot(unspents, chain_tip_height=tip)`, which rebuilds `pool_utxos` from that snapshot. Returning an incomplete snapshot can make `Ledger` mark still-held UTXOs vanished and trip `solvency_ok=False` quarantine.
-    - `tx_confirmations(txid)` returns **`None` for unknown/absent txid** (**never** return `0` for unknown — recovery and eviction-rebroadcast logic treat any non-`None` return as settled evidence that the tx is known to the node), **`0` for in-mempool unconfirmed** transactions, and an integer **`>= 1` for confirmed** depth. `mempool_has(txid)` returns `False` for an unknown txid rather than raising.
-  - **Adapter selection (`--chain-adapter`) and construction — not hard-coded `BitcoindChain`:**
-    - `treasuryd` selects its chain adapter with `--chain-adapter {bitcoin,custom}` (CLI flag in `src/treasury/cli.py`, default `bitcoin`, also settable via `TREASURY_CHAIN_ADAPTER`, choices restricted to `bitcoin` and `custom`).
-    - `--chain-adapter bitcoin` (default) constructs `BitcoindChain` (`src/treasury/chain.py`), byte-for-byte the pre-existing default construction.
-    - `--chain-adapter custom` first validates and constructs `CurrencySpec` (the frozen Python dataclass in `src/treasury/adapter.py` described in §10.1 — **before** loading the master key or opening/creating the SQLite ledger on disk) and then constructs `CustomChainAdapter(spec=spec, ...)` which holds that `CurrencySpec` and enforces its confirmed UTXO profile.
-  - **Error taxonomy, lock safety, and recovery semantics (`TreasuryService` + `ChainAdapter`):**
-    - **Uncertain transport/JSON failures never abort UTXO locks:** on `broadcast_tx`, `ChainRPCError` (from `src/treasury/chain.py`) and `TreasuryError` with codes `chain_rpc_unreachable` or `chain_rpc_bad_json` represent uncertain outcomes — bytes may already have reached the node. `_broadcast_and_settle_unlocked` checks `mempool_has(txid)` (settling immediately if the tx is already visible in mempool) and otherwise raises `TreasuryError("payout_outcome_uncertain", ..., status=503)` **keeping the prepared payout and UTXO locks intact** for idempotent retry with the same `idempotency_key`.
-    - **Definitive `TreasuryError` rejections abort locks only after two negative checks:** other `TreasuryError` codes (such as `broadcast_rejected`) trigger `abort_prepared_payout` **only when both `mempool_has(txid)` and `tx_in_known_wallet(txid)` are `False`**. (`adapter.py`'s docstring explicitly preserves a `BitcoindChain` nuance: `chain_rpc_unauthorized` / cookie errors raised in `_auth_header` before any bytes are sent are `TreasuryError` codes outside that two-code uncertain tuple, so they take the definitive branch — still guarded by both `mempool_has` and `tx_in_known_wallet` checks.) Non-broadcast methods may propagate `ChainRPCError` from backend RPC error replies, which `treasuryd` handles in its existing payout/recovery exception paths.
-    - **Recovery rebroadcasts exact stored `tx_hex` and treats non-`None` confirmations as settled evidence:** `_recover_single_payout_unlocked` never constructs a new competing transaction for a `prepared` payout — it checks `tx_confirmations(txid)` (non-`None` settles via `settle_prepared_payout`) or `mempool_has(txid)` (also settles), checks input-0 `gettxout` unspent status plus `test_mempool_accept(tx_hex)`, and only then rebroadcasts the **exact stored `tx_hex`** via `broadcast_tx(tx_hex, txid)` before settling. It aborts only on verified mempool rejection while not in mempool (`mempool_rejected` / recovery reject reason) or externally spent inputs (`utxo_spent_externally`), and raises `payout_recovery_inconclusive` (503) leaving locks intact when recovery cannot conclude. Background recovery also re-broadcasts the exact stored `tx_hex` for settled-but-unconfirmed payouts that have `tx_confirmations(txid) is None` and are absent from mempool (mempool-eviction robustness).
-  - **Direct `treasuryd` call sites requiring the full surface:** `TreasuryService._sync_pool_unlocked` calls `self.chain.sync_tracked_addresses(mapping)` on **every** pool sync and unpacks the `list_tracked_utxos` tuple into `ledger.apply_chain_snapshot`; `TreasuryService` calls `self.chain.tx_in_known_wallet(txid)` directly in its pre-abort check; and `TreasuryHTTPServer` (`src/treasury/server.py`, `POST /admin/psbt/import-signed` route) calls `svc.chain.broadcast_signed_topup_psbt(...)` directly after checking `psbt_base64`/`max_fee_sats`/`min_pool_sats` and deriving expected pool destination scripts, consuming its returned dict containing `txid` and `pool_received_sats`.
-  - **Four core UTXO methods plus full Protocol surface:** for a **UTXO-based** custom currency, the four core chain-binding methods are `list_tracked_utxos`, `gettxout`, `test_mempool_accept`, and `broadcast_tx` — plus native address/transaction serialization and signing (`coin.py`/`psbt.py`/`service.py`/`signers.py` in `treasuryd`) — and they map onto the bank's existing UTXO invariants **together with the companion Protocol methods and attributes above** (`hrp`/`network`/`chain_rpc_name`, `assert_chain`/`block_height`, `ensure_watch_wallet`/`track_address`/`sync_tracked_addresses`, `mempool_has`/`tx_in_known_wallet`/`tx_confirmations`, and `broadcast_signed_topup_psbt`), provided integer smallest units (`value_sats` name aside, exact integer base units; `CustomChainAdapter` enforces `base_decimals=8`) and outpoint/change tracking invariants are preserved.
-  - For an **account/nonce-based** or internal off-chain currency, section 10 of PR #292's `docs/treasury-bank.md` explicitly warns against forcing a UTXO adapter: you must adapt `TreasuryService`'s address/transaction construction in `service.py`/`signers.py` (sequential per-account nonces, lane allocation, fee model, account state proofs — **not** fake `{outpoint: "<txid>:<nonce>"}` strings), or use the bank's internal `pay_internal` ledger + off-chain account units directly. Never emulate a `gettxout` UTXO entry for an account balance that can be spent twice by nonce replay.
+- **Canonical mapping to `CurrencyBackend` (`ValueBackend` + `SettlementAdapter`) — details owned by [`docs/treasury-bank.md` section 10](../treasury-bank.md#10-custom-currency-profile-and-the-chainadapter-seam):**
+  - **`ValueBackend` internal bookkeeping maps to `treasuryd` `Ledger` and internal `TreasuryService` methods** (`allocate`, `reclaim`, `pay_internal`, `expiry_reclaim`): integer base units in SQLite, zero-fee internal moves, `sum(accounts) + CLEARING == 0`, SQL non-negativity and immutable journal triggers, `BEGIN IMMEDIATE` serialization, and HMAC-chained audit.
+  - **`ChainAdapter` is the chain-binding subset of `SettlementAdapter`, not the whole signing stack.** `@runtime_checkable` `ChainAdapter` in `src/treasury/adapter.py` has **3 attributes and 13 methods** implemented by both `BitcoindChain` and `CustomChainAdapter` and selected by `--chain-adapter {bitcoin,custom}` (default `bitcoin` unchanged). Exact signatures, return shapes, and error semantics are **owned by [`treasury-bank.md` section 10.2](../treasury-bank.md#102-the-chainadapter-protocol-in-code)** — consult that section and `adapter.py` rather than any duplicated list (including earlier drafts of this section).
+  - **Native value-transfer construction and signing sit beside `ChainAdapter`, in `service.py` / `psbt.py` / `signers.py` / `KeyStore`** (PSBTv0 construction, `verify_psbt_policy`, `SIGHASH_DEFAULT`-only `HotPoolSigner` signing at `src/treasury/signers.py:82`, and verified signature merge) plus CSV vault helpers in `adapter.py` (section 10.4 of `treasury-bank.md`). Together these map to the transaction-construction side of `ValueBackend` / `SettlementAdapter`; `ChainAdapter` alone is node/UTXO/mempool transport and boundary validation.
+  - **Four contract traps preserved:** (1) `list_tracked_utxos` returns positional tuple `(complete_utxo_snapshot, tip_height)` and `Ledger` rebuilds `pool_utxos` from that full snapshot — partial lists cause false vanished-UTXO `solvency_ok=False` quarantine; (2) `tx_confirmations` returns `None` for unknown, `0` for mempool, and integer `>=1` for confirmed — never `0` for unknown; (3) service/server code also requires `sync_tracked_addresses`, `tx_in_known_wallet`, and `broadcast_signed_topup_psbt` beyond the four core UTXO methods (`list_tracked_utxos`, `gettxout`, `test_mempool_accept`, `broadcast_tx`); (4) uncertain `ChainRPCError` / `chain_rpc_unreachable` / `chain_rpc_bad_json` broadcast errors keep locks (503 `payout_outcome_uncertain`), definitive `TreasuryError` rejections abort only after `mempool_has` and `tx_in_known_wallet` are both `False`, and recovery rebroadcasts only exact stored `tx_hex` (`src/treasury/service.py:510-583`).
+  - **Wire and approval non-mixing:** `treasuryd` `/v1/pay` uses strict integer `amount_sats` and closed field sets plus DB `authorizations` and admin tokens (`docs/treasury-bank.md` sections 2 and 7). Fixture `wire-transport.mjs` uses `/v1/quotes` with decimal-string `amount_atomic` (404 from `treasuryd` unmodified) and fixture `Approval.proof` uses symmetric HMAC tickets (research section 8.3 teaching stand-in — never bank authority). `AGW` (section 13.2 callout) is a synthetic teaching envelope, never chain serialization here.
 
-**Remaining open questions before plugging your currency into either bank (`treasuryd` `ChainAdapter` or `walletd` `CurrencyBackend`):**
+**Chain-adapter specification status (canonical detail in Appendix A):** the six
+technical chain questions listed on 2026-12-31 (base units, UTXO vs account state
+model, curve/address, script/timelocks, reference node/simulator, and
+mempool/fee/credit-depth rule — corresponding to five structured prompt questions
+because units and ledger model were one question) were **all answered by you on
+2027-01-01** in session `session-068401cc-b2dc-488c-916f-f5433614bac6` for the
+regtest reference profile and implemented in merged PR #294
+(`--chain-adapter custom`). Thus for that profile `treasuryd` + `CustomChainAdapter`
+is **implemented and live regtest-consensus tested**, not a parameterized blueprint.
 
-We deliberately **do not invent** your coin's rules. When this document was drafted (for PR #292 alone), replacing Bitcoin Core behind `ChainAdapter` (or implementing `ValueBackend`/`SettlementAdapter` for your coin) required your answers on the following six chain questions — recorded here in their original form and now **resolved for the confirmed regtest UTXO profile** in the dated update immediately after item 6:
-
-1. **Base units and supply precision:** smallest integer unit and decimal count (e.g. 8, 6, or 18 decimals), maximum supply magnitude (determines `int64` vs `Zarith`/256-bit integers), and fee rounding rules.
-2. **State model: UTXO vs account/nonce (or object/off-chain ledger):** whether ownership lives in consumable outputs (`txid:vout`) or sequential per-account nonces/lanes — this decides whether UTXO reservation/change tracking applies at all or must be replaced by nonce lanes and account locks.
-3. **Key curve, signature scheme, and address format:** curve (`secp256k1` ECDSA vs BIP-340 Schnorr vs `ed25519` vs WebAuthn P-256), digest hash (`SHA-256`, `Keccak-256`, `BLAKE2/3`), canonical preimage/serialization format with network domain separation, and address encoding/checksum (Bech32m HRP, Base58Check version, EIP-55 hex, or custom).
-4. **Script / timelock / escrow model:** whether non-custodial clawback vaults use Bitcoin-style CSV/CLTV relative/absolute timelocks, HTLC hashlocks, custom covenant/script opcodes, or EVM/smart-contract escrow (and what PSBT or unsigned-transaction equivalent hardware/external signers can verify and sign).
-5. **Reference node / validator / simulator:** which reference node binary, validator implementation, local testnet/regtest/devnet simulator, or RPC/REST API exists so we can run differential consensus tests (accept/reject parity on every serialized transaction and 1-byte mutation) against real chain logic the way PR #292 tests against Bitcoin Core `regtest`.
-6. **Mempool acceptance, fee model, and confirmation/finality rule (PR #292 `docs/treasury-bank.md` §10 item 4, grouped here explicitly):** whether mempool policy rejects non-standard or low-fee transactions (`test_mempool_accept` equivalent), how fees are priced and capped, what confirmation depth or finality gadget condition makes ledger credits irreversible (and coinbase/reward maturity delay, if any), and how reorgs/orphans are handled so ledger credits never finalize against a forked chain.
-
-Appendix A below expands these into the full 16-question worksheet (including supply/backing, redemption, consensus operators, interoperability, and jurisdiction).
-
-**Dated resolution on 2027-01-01 of chain questions 1–6 above (and what remains OPEN):** in chain-adapter session `session-068401cc-b2dc-488c-916f-f5433614bac6`, you explicitly answered all six chain-adapter questions for the regtest reference profile — question 1 (base units: 8-decimal integer base units, bounded by `MAX_SATS`) and question 2 (state model: UTXO) together, question 3 (curve/address: secp256k1 BIP-340 Schnorr + Bech32m addresses, HRP `bcrt` on regtest), question 4 (script/timelock: Bitcoin Script with CSV/CLTV timelocks), question 6 (mempool/finality: fee rate in base units per vB + mempool acceptance with 1-confirmation deposit credit), and question 5 (reference node: Bitcoin Core 31.1 `bitcoind` on regtest with native chain name `regtest` and HRP `bcrt`). They are implemented by `CustomChainAdapter` and the `ChainAdapter` Protocol in `src/treasury/adapter.py` on PR #294 ([PR #294](https://github.com/kiraboshi/agent-native-os/pull/294), merged into `master` after PR #292; `--chain-adapter custom`), with full mapping in `docs/research/treasury-chain-adapter-reconciliation.md` (section 1 and section 3.8 of that document, both present on `master`).
-
-Accordingly, **for the confirmed regtest UTXO profile `treasuryd` + `CustomChainAdapter` is no longer a parameterised blueprint — it is implemented and regtest-tested** (see §9.1 and Appendix A's status note; PR #294's adapter tests and the merged treasury suites were re-run on the combined `origin/master` merge tree — see section 18). **Still OPEN and deliberately uninvented** are only the non-chain or non-regtest rules:
-- Currency name/ticker, concept, and display unit symbol (Appendix A **#1**).
-- Mainnet supply schedule/issuance/burn and max-supply policy (Appendix A **#4** and the max-supply policy side of **#6**; `treasuryd` itself remains 100% full-reserve with no unbacked minting).
-- Backing and redemption policy (Appendix A **#5**).
-- Independent mainnet consensus/validators and mainnet identity parameters — mainnet parts of Appendix A **#3** and **#10** (non-regtest mainnet deployment).
-- External interoperability goals (Appendix A **#14**) and public jurisdiction/target users (**#16**), with **#12**, **#13** and **#15** governed by the conservative `treasuryd` defaults listed in the Appendix A status note unless you state otherwise.
-
-Greenfield `walletd` `CurrencyBackend` adapters beyond this confirmed profile, and any independent mainnet deployment, stay **parameterised blueprints** on those remaining open items — no name/ticker, mainnet issuance, backing/redemption, mainnet consensus, or interop rule is asserted here as your choice.
+The canonical record of **which worksheet rows remain open for user input** is
+[Appendix A's 16-row status table](#appendix-a--fill-in-specification-worksheet-for-your-theoretical-cryptocurrency-system-and-wallet)
+(`Confirmed` #2/#8, `Derived` #7, `Partial` #3/#6/#9/#10/#11, `Open`
+#1/#4/#5/#14/#16, `Default` #12/#13/#15), mirrored for operators in
+[`docs/treasury-bank.md` section 10.1](../treasury-bank.md#101-confirmed-chain-answers-and-what-is-still-not-specified).
+Do not treat this profile as confirming independent mainnet consensus, max supply
+or issuance/burn rules, backing/redemption, a custom mainnet HRP, a human HD
+seed/derivation policy, external interop, or public distribution scope — none of
+those was specified, and `CurrencySpec` fails closed on unimplemented alternatives
+rather than coercing them. Greenfield `walletd` `CurrencyBackend` adapters outside
+the confirmed Bitcoin-compatible profile stay **parameterized blueprints** until
+the relevant Appendix A rows are answered.
 
 ---
 
@@ -3324,21 +3562,88 @@ Being explicit about what was executed vs read vs inferred prevents mistaking an
    - Prose/Unicode/marker/structure gates: NFC normalization, no U+FFFD/control/mojibake characters, non-ASCII restricted to an explicit allowlist of typographic/math symbols, no unresolved template directives or stray HTML comments/anchors, no unresolved draft-marker keywords outside inline code, all fences balanced, CommonMark inline-code spans paired with zero unclosed/multi-paragraph spillovers, GFM table unescaped-pipe counts consistent per table (including escaped `\|` inside code spans), H2 numbering `0..18` plus Appendices A and B, H3 numbering consistent with parent section, internal `§` cross-reference targets existing (external `spec`/`draft`/`Rules` section citations excluded by context), local relative links and `#anchor` slugs resolving, and frontmatter `doc:` links resolving to real `docs/*.md` files.
    - **Embedded-code extraction tests (`<!-- FIXTURE: rel -->`):** all **12** embedded code blocks verified byte-identical to their committed files under `docs/research/fixtures/wallet-reference-prototype/`, **and then re-executed from the extracted text in a clean temporary staging directory** (adding only the non-embedded harness/dune files) rather than trusting the fixture directory alone: **11/11 Node tests**, **31 OCaml assertions** (`dune build` + `dune exec` on OCaml 5.4.1 with `Digestif.SHA256` and `KECCAK_256`), **1 positive + 2 negative `.mli` abstract-type compiler tests**, and **5 PostgreSQL check groups** (including 60-way/24-way concurrent budget-cap and idempotency races and per-asset journal balance negative checks for cross-asset cross-offsets and partial-asset imbalance on an isolated `-h ''` Unix-socket-only temporary PostgreSQL 17.12 server, stopped and deleted afterwards). The doc's `Verbatim observed summary` block is matched line-by-line against the actual PostgreSQL runner stdout, with all 6 lines compared verbatim except the scheduling-dependent `PASS 2` `split=(a,b)` field which is normalized to a canonical token for membership comparison while `a + b = 7` is explicitly asserted on the runner's actual `PASS 2` line. Canonical `run_reference_tests.py` is also run from repo root and leaves `_build` cleaned.
    - Offline vector, mount, and link checks: `verify_custom_coin_vectors.py` (5 vector groups + OpenSSL Ed25519 envelope), `verify_x402_vector.py`, `repro_sibling_mount_visibility.py` and `--require-hidden` (asserting `ABSENT` output, not just exit 0), and no leftover `_build`/`__pycache__`/`.pyc` artifacts in `docs/research/fixtures/`.
-   - Live link check (`verify_research_doc.py --external-links`, re-run on 2027-01-01 after adding the PR #294 cross-references): live HTTP GET checks on **118 external citation URLs** (link targets plus bare prose URLs outside inline code spans; code-span API endpoint examples are excluded from the link crawl) — **117 returned HTTP 200–399** (including the corrected AP2 spec URL `https://ap2-protocol.org/ap2/specification/`, PR #292's URL, and PR #294's URL `https://github.com/kiraboshi/agent-native-os/pull/294`; transient GitHub `429` rate limits all resolved to `200` on sequential retry) and **1 returned HTTP 403** (`https://doi.org/10.1145/3212734.3212736` after redirect to ACM `dl.acm.org` bot protection); **zero 404/410/5xx, timeouts, or persistent rate-limit failures**. Separately, the two vendor API endpoint URLs cited inside inline code spans (`api.cdp.coinbase.com/...` and `api.stripe.com/...`) returned expected HTTP `401` (auth-required) when probed. Live `scheme_exact_evm.md` fetch also matched `spec_sha256` (`dd9efac6...c1ac11`). Single-command reproduction: `python3 -B docs/research/fixtures/verify_research_doc.py` (add `--external-links` for the live network checks).
+   - Live link check (`verify_research_doc.py --external-links`): the verifier checks current external citation URLs dynamically (link targets plus bare prose URLs outside inline code spans across the checked canonical documents, excluding local/loopback/example URLs, plus live `scheme_exact_evm.md` sha256 against `spec_sha256`), so exact URL counts change when links are added and are reported per verification run rather than hardcoded as an eternal invariant. Historical record on the PR #293/#294 merge tree: 118 external citation URLs checked, 117 HTTP 200–399 and 1 HTTP 403 from ACM after DOI redirect (`https://doi.org/10.1145/3212734.3212736`, allowlisted bot-protection host), zero 404/410/5xx or persistent rate-limit failures, and live `scheme_exact_evm.md` sha256 matching `spec_sha256` (`dd9efac6...c1ac11`). Separately, the two vendor API endpoint URLs cited inside inline code spans (`api.cdp.coinbase.com/...` and `api.stripe.com/...`) returned expected HTTP `401` (auth-required) when probed. Single-command reproduction: `python3 -B docs/research/fixtures/verify_research_doc.py` (add `--external-links` for live network checks, `--skip-execution` for static-only checks, and `--run-walkthrough` to also extract and execute the `treasury-bank.md` section 8 Option 2 script live on regtest for both `--chain-adapter bitcoin` and `custom`).
 
 ### What was NOT executed or remains unverified (do not over-read our tests)
 
-- **PR #292 `treasuryd` tests — historical citation vs re-execution on the merged stack:** this deliverable was originally written while PR #292 (`lead/treasury-bank`) was a separate open PR, citing its reported 84 Python + 29 Node tests as PR-reported rather than re-run. PR #292 has since **merged into `master`** (merge commit `627137e`, including review-fix commit `c50f1f8` with 15 added regression tests). On the combined merge tree of `origin/master` into this branch (before merging this PR), we re-ran `PYTHONPATH=src /usr/bin/python3 -m unittest discover -s src -p 'test_treasury_*.py'` -> **120 tests, OK, 0 skipped**, and `(cd dsh/plugins/dsh-treasury && node --test)` -> **29 pass, 0 fail, 0 skipped**, on live Bitcoin Core 31.1 regtest. `verify_research_doc.py` itself remains research-only and does not invoke those treasury suites. This PR's own commits modify only `docs/research/` files — never `src/`, `ocaml/`, `dsh/` plugins, live profiles, or system services.
-- **PR #294 `CustomChainAdapter` / `ChainAdapter` tests — historical citation vs re-execution on the merged stack:** PR #294 ([PR #294](https://github.com/kiraboshi/agent-native-os/pull/294), merged into `master` as `e702ef9` after PR #292) implements `src/treasury/adapter.py` and wires `--chain-adapter custom` into `treasuryd`. Its originally reported evidence was 105 Python tests (84 + 21 adapter tests) and 29 `dsh-treasury` Node tests (section 4 of `docs/research/treasury-chain-adapter-reconciliation.md`). On the final combined `origin/master` merge tree we **re-ran** the full treasury Python suite (**120 tests, OK, 0 skipped**: 99 treasury base + review-fix tests plus 21 adapter tests — 13 offline unit/contract/policy, 7 live `bitcoind` 31.1 regtest Unix-socket HTTP, and 1 spawned CLI subprocess test) and the **29 `dsh-treasury` Node tests (29 pass, 0 fail)** alongside `verify_research_doc.py`. Our prose updates here record the 2027-01-01 user confirmations and the verified `ChainAdapter` / `CurrencySpec` contract from `adapter.py` source; no real value was moved on any non-regtest chain.
+- **PR #292 `treasuryd` tests — merged and re-executed:** PR #292 (`lead/treasury-bank`) merged into `master` as `627137e` (including review commit `c50f1f8` with 15 added regression tests, taking base tests from 84 to 99). On merged `origin/master` trees we re-ran `PYTHONPATH=src /usr/bin/python3 -m unittest discover -s src -p 'test_treasury_*.py'` (120 Python tests OK, 0 skipped once PR #294 was included) and `(cd dsh/plugins/dsh-treasury && node --test)` (29 pass, 0 fail) on live Bitcoin Core 31.1 regtest. `verify_research_doc.py` checks research fixtures plus cross-document static consistency and deliberately **does not** run those treasury suites — run them with the commands in [`docs/treasury-bank.md` section 8](../treasury-bank.md#8-end-to-end-regtest-walkthrough-isolated-no-real-money).
+- **PR #294 `CustomChainAdapter` / `ChainAdapter` tests — merged and re-executed:** PR #294 ([PR #294](https://github.com/kiraboshi/agent-native-os/pull/294), merged into `master` as `e702ef9` after PR #292) added `src/treasury/adapter.py` and `--chain-adapter custom`. Its standalone pre-merge report cited 105 Python tests (84 + 21 adapter) and 29 `dsh-treasury` JS tests; on merged `master` including PR #292's review fixes (`c50f1f8`) the re-run result is **120 Python tests, OK, 0 skipped** (99 base/review tests + 21 adapter tests: 13 offline contract/policy, 7 live regtest UDS HTTP, 1 spawned CLI/`SIGTERM` test) and **29 `dsh-treasury` JS tests passing**. Our reconciliation also re-executed the self-contained manual walkthrough in `docs/treasury-bank.md` section 8 Option 2 on live regtest for **both** `--chain-adapter bitcoin` and `--chain-adapter custom`, verifying full-reserve post-payout solvency (`pool_utxo_sats == liabilities_sats`) and clean teardown with no leftover processes or temp dirs. No real value moved on any non-regtest chain.
 - **No live blockchain money movement was executed** — we did not broadcast USDC on Base mainnet/Sepolia, did not call any live facilitator `/settle`, and did not create real mainnet/testnet wallets or private keys on the host. Vendor wallet features (Circle Agent Wallets 2-of-2 MPC, Turnkey QuorumOS enclave consensus, CDP server wallet policies, Privy) were verified from official documentation pages **not** tested against live vendor accounts. Live token runtime semantics still need Phase 3 testnet verification on actual chosen SDK version.
 - **Reference modules in fixtures are prototypes, NOT production audited money code:**
   - OCaml `Approval.verify_ticket` in the witness test module uses HMAC-SHA256 symmetric tags with passed `key` string to prove FSM type mechanics — production uses asymmetric signatures (`WebAuthn` or Ed25519 signatures verified with public keys, separate issuer private key).
   - Fixture `wallet_core.ml` `validate_ready_to_sign` intentionally restricts network examples to `eip155:84532` and `eip155:8453` pairs passed by test — full production `Policy` modules are parameterized over typed registry data. Fixture `run_pg_verify.py` tests schema constraints and concurrency atomic reservation functions, not full `settle_quote` or chain RPC reconciliation worker code (which is designed in detail in §§6 & 8 and scheduled in Phase 2 PRs).
   - JSON-RPC and chain simulation edge cases for custom coins beyond the confirmed Bitcoin-compatible UTXO regtest profile depend on the actual validator RPC format and consensus clock rules of your theoretical coin — for non-Bitcoin or independent mainnet consensus profiles they are not implemented here because **those coin/consensus rules have not been given** (PR #294 separately implements and regtest-tests `CustomChainAdapter` against Bitcoin Core 31.1 for the confirmed profile).
+- **Implementation boundaries inside the confirmed profile (verified against code on `bfe7122`):**
+  `treasuryd` ships **CSV-only** clawback vault helpers (no `OP_CLTV` builder or
+  planner; CLTV scripts are enforced only when built externally and passed to
+  `bitcoind` consensus); `CurrencySpec.reference_node` is a label-only string
+  (`assert_chain` checks chain name, not node version); `unit_label` is exposed
+  only in `/v1/health.currency` metadata and `@local/dsh-treasury` still prints
+  `sats` and 8-decimal `BTC`; account/vault addresses are Bech32m P2TR while external
+  `to_address` payouts also accept Bech32 v0; and hardware PSBT top-up tests use
+  `bitcoind`'s `walletprocesspsbt` software wallet as a stand-in signer — no
+  physical hardware wallet was attached or tested. Full details are canonical in
+  [`docs/treasury-bank.md` section 10](../treasury-bank.md#10-custom-currency-profile-and-the-chainadapter-seam).
 - **Fast-moving draft standards:** MPP's core HTTP Payment Auth Scheme is an un-adopted Individual Internet-Draft `draft-httpauth-payment-01` (pre-1.0 `mppx` `0.26.0` SDK); x402 EVM spec v1.3 added `transaction-proof` on 2026-12-01 and SDK/facilitator adoption is not uniform (`check /supported` and SDK version!). AP2 moved to v0.2 terminology (`Checkout` and `Payment` Mandates) — spec/SDK ecosystem docs partially mix v0.1 Intent/Cart names. OpenID AAuth is `draft 00` (Dec 6, 2026). Tempo `T15` target dates (Jan 7 / Jan 12, 2027) are **future** relative to 2026-12-31 and are published targets (can shift).
 - **Native Circle USDC compatibility is version & chain-deployment specific:** our Solidity read verified Circle `FiatTokenV2_2.sol` & `EIP3009.sol` source repository files showing `bytes signature` overload + `SignatureChecker`, and `FiatTokenV2.sol` `v,r,s` overload. Specific chain proxies point to specific implementations (different chains or proxy upgrade dates may have different implementation versions) — adapter must read **proxy implementation / EIP-3009 function selector existence** on-chain via `eth_call` and verify exact `(name(), version(), chainId)` live on-chain plus verify facilitator `/verify` outcome on testnet/mainnet target chain rather than assuming universal identical versions.
 - **Subagent auxiliary report sources:** our external reviewer compiled a very detailed internal survey file and statutory text extracts; some of its subagent final messages failed to emit cleanly due to context/output truncation — where used, facts above were **re-checked directly by us against primary URLs and raw statutory files or compiler tests**, not taken from subagent narrative alone. All local session transcripts from prior agents were treated as untrusted historical data (memory is not authority).
 - **Legal/tax perimeter is statutory reference research, not legal advice.** Regulations (under AML/CTF rules or Digital Assets Framework prescribed regulations, exemptions and transitional application instruments) continue evolving through 2027; Australian counsel must review exact business model, end-user geography (e.g. EEA holders under MiCA whitepaper vs Australian AML/CTF VASP triggers even cross-border), and specific `CurrencySpec` issuance/redemption design.
+
+### Legacy scratch and local evidence disposition
+
+The research session's open scratch-cleanup todo is complete for **version control
+and verification** (no scratch files or build artifacts are committed, and
+`verify_research_doc.py` enforces zero `_build`/`__pycache__`/`.pyc` residue under
+`docs/research/fixtures/` and cleans its own staged extraction and PostgreSQL temp
+dirs). Physical leftovers in **other sessions' worktrees** were not deleted by any
+follow-up session, for two distinct verified reasons:
+
+- **Old research worktree `lead-crypto-wallet-research` (session `47d3891b` — dead):**
+  registered git worktree at `ab5ccc1` on local branch `lead/crypto-wallet-research`
+  (0 commits ahead of `origin/master`, 0 tracked modifications, **194 untracked
+  files, ~6.76 MiB logical**). Transcript ended on `max-tokens` at `seq=2069` (last
+  event `seq=2075`), `session_trace` reports `persisted` for it and all 4 subagents,
+  and `session.lock` exclusive nonblocking `flock` succeeded 3/3. Independent
+  audit proved: its untracked 3,263-line document is regenerated **byte-for-byte**
+  by its own untracked assembler scripts and 33 intermediate fragment files (both
+  fully obsolete — the untracked doc still had all 23 garble phrases later
+  blocklisted, and its fixture copies predate PR #296's cross-asset balance and
+  `RECONCILING` fixes and contain the old wrong USDC and EIP-55 strings). The early
+  JS/OCaml build scratch directories are superseded by committed fixtures
+  (including inline compiler-shield tests in `run_reference_tests.py`), and the
+  cached reference downloads are public specs with **0 secret-pattern hits**.
+  Two items contain raw notes rather than deliverables: a deduplicated **~878.6 KB**
+  set of 6 distinct raw subagent reports in one scratch subdirectory (not
+  exhaustively audited for unique facts; conceptually overlapping with merged
+  design sections) and the unfinished 446 KB subagent survey in that worktree's
+  `docs/` root (ends at a raw section-3 HTML comment; only marginal extra vendor
+  evidence URLs such as a Privy sandbox URL, GCP KMS doc URL, and AgentKit links).
+  Archive them before removal; do not commit raw 1 MB drafts into `docs/`.
+- **Why this session did not delete it:** `AGENTS.md` forbids editing another
+  agent's registered worktree, and this session's sandbox restricts writes to its
+  own worktree (paths outside it are mounted read-only). Prior sessions
+  (`bfdf3267`, `068401cc`, `b8ad31a2`) honored the same boundary.
+- **Treasury E2E evidence (session `b8ad31a2` — turn complete, session still cached/open):**
+  `.e2e-run/` in registered worktree `.../lead-treasury-bank/.agents/worktrees/sg-bb0e010c-07274e`
+  holds 51 mode-`0600` untracked files (104,267 B: `REPORT.md`, runner scripts, and
+  raw JSON/stdout evidence) from the real regtest allocation-and-spend run. Audit
+  verified **0** token/key files (`*.tok`, `master.key`, etc.) anywhere in that
+  tree, **0** raw token leaks in the 51 files, and clean daemon exit (`rc=0`,
+  ports closed). Because session `b8ad31a2` still holds its `session.lock`
+  `flock`, leave it intact until that session is closed or consents, then archive
+  and remove via the owner. Also note the outer `lead-treasury-bank` directory and
+  nested `sg-25cf60ac-fdd7cf` have **unregistered** dangling `.git` gitfiles (their
+  git worktree admin dirs are gone), and the outer directory *contains* the
+  registered `sg-bb0e010c` worktree — never recursively delete the outer directory
+  before removing the nested registered worktree via git. A hyphen-named local
+  branch `lead-treasury-bank` at `ab5ccc1` (0 commits ahead) is separate from
+  PR #292's merged `lead/treasury-bank` branch.
+
+Exact archive-first, host-side cleanup commands (including verification guards
+and tar backups into `$HOME` before `git worktree remove --force`) are in
+[`docs/research/fixtures/wallet-reference-prototype/README.md` — Legacy scratch cleanup reference](fixtures/wallet-reference-prototype/README.md#legacy-scratch-cleanup-reference-operator-run-outside-git).
+They are operator procedures to run after checking session state, **not** actions
+executed in foreign worktrees by this PR.
 
 ---
 
@@ -3348,10 +3653,10 @@ Copy this table into chat or a Markdown doc and fill in what you know (leave unk
 
 | # | Design question about your currency/wallet | Concrete examples (pick or write yours) | `Your answer` | How it plugs into our blueprint |
 |---|---|---|---|---|
-| 1 | **Name, ticker and concept in one paragraph** — what is the core novel idea? | e.g. `"ComputeCoin: backed by verifiable GPU inference hours..."` or `"Proof-of-useful-research tokens..."` or `"local mutual-credit network..."` | | Goes into `CurrencySpec.title` and intent narrative & threat model. |
+| 1 | **Name, ticker and concept in one paragraph** — what is the core novel idea? | e.g. `"ComputeCoin: backed by verifiable GPU inference hours..."` or `"Proof-of-useful-research tokens..."` or `"local mutual-credit network..."` | | Display `unit_label` only on shipped `treasuryd` `CurrencySpec` (no `title` field exists there); narrative and concept metadata belong in threat model and proposed greenfield `Spec.mli` metadata. |
 | 2 | **Ledger/state model** | UTXO (Bitcoin-like outputs) / Account-balance (Ethereum-like accounts) / Object state / Internal database ledger / Blind-signed ecash vouchers / Hybrid? | | Selects `UTXO` pool vs `Account` lane nonce manager vs `Offchain_ledger` vs `Ecash` vault adapter. |
 | 3 | **Who clears & consensus model** | Single server / You + small trusted quorum (BFT) / PoW miners / PoS validators / Existing chain smart contract / Unclear? | | Defines finality confirmation depth, recovery trust, and custody perimeters. |
-| 4 | **Supply creation & max supply** | Fixed cap amount? Pre-mine? Continuous block reward? Mint when collateral deposited? Minted when work completes? Burn mechanism? | | Determines `IssuanceAuthority` ADT and `total_minted - total_burned` invariant, reserve vs emission balance sheet. |
+| 4 | **Supply creation & max supply** | Fixed cap amount? Pre-mine? Continuous block reward? Mint when collateral deposited? Minted when work completes? Burn mechanism? | | Proposed greenfield `IssuanceAuthority` ADT (`total_minted - total_burned` invariant) for a separate issuer/token service — **not present in `src/treasury/`**. `treasuryd` pool liabilities stay strictly full-reserve UTXO backed. |
 | 5 | **Backing and redemption rules** | Non-redeemable internal credit (buys compute only)? Redeemable `1:1` for USDC/AUD/fiat? Redeemable for fixed compute hours? Redeemable for BTC/ETH/gold? Or speculative/no backing? | | Decides **solvency equation + Australian licensing perimeter** (§§14, 15). |
 | 6 | **Base unit decimals & supply magnitude** | e.g. `8` decimals like satoshis; `6` decimals like USDC; `18` decimals like ERC-20; max whole coins estimated | | Chooses bounded `int64` vs mandatory `Zarith` + `NUMERIC(78,0)` types and fee rounding rules. |
 | 7 | **Transaction format & anti-replay fields** | Do you already have a native transaction struct (field list / proto file)? Or want us to generate canonical fixed-BE format with lane nonces and expiry? | | Drives native preimage builder or custom consensus `wallet_core` byte encoder + domain separators. |
@@ -3359,21 +3664,71 @@ Copy this table into chat or a Markdown doc and fill in what you know (leave unk
 | 9 | **Key derivation & addresses** | BIP-39 24-word seed + BIP-32 path? SLIP-0010 hardened Ed25519? Fresh key per wallet? Bech32m HRP string? Base58? 0x hex? | | Uses verified SLIP-0010/BIP32 key hierarchy (hardened slot boundaries + slot manifest backup) and namespace-specific checksum encoding. |
 | 10 | **Network IDs & environments** | Devnet/testnet/mainnet network IDs or genesis hashes? Planned independent chain ID / SLIP-44 index? | | Strictly separates dev/test vs real funds at configuration & preimage domain, stops cross-network replay. |
 | 11 | **Existing implementation state** | Purely theoretical in your head? Written equations/notes? Python/OCaml/Rust/Go prototype validator? Existing wallet code/repo? Where located? | | Links directly to `walletd` native serializer and cross-tests against your own validator as oracle. |
-| 12 | **Wallet UX & key storage for human owner** | Hardware wallet offline? Desktop GUI? Mobile app? CLI? Human approves every tx or per session? Recovery method (seed+passphrase vs multisig vs social)? | | Designs two-phase signing PSBT/typed digest flow, hardware device transport, or session key + auto allowance. |
-| 13 | **What agents should be allowed to do with it** | Spend small amounts to buy external services? Receive bounties for tasks? Pay subagents? Bridge/swap to USDC? Vote in governance? Never touch personal wallet? | | Writes explicit per-principal group policy budgets, allowed operation `intent_kind` allowlists, caps and approval thresholds. |
+| 12 | **Wallet UX & key storage for human owner** | Hardware wallet offline? Desktop GUI? Mobile app? CLI? Human approves every tx or per session? Recovery method (seed+passphrase vs multisig vs social)? | | Existing hardware PSBT top-up and hot keys on `treasuryd` (physical custom-coin firmware support unverified); two-phase PSBT or typed-digest signing for greenfield flows. New contract/coin support on hardware devices must be tested on the device. |
+| 13 | **What agents should be allowed to do with it** | Spend small amounts to buy external services? Receive bounties for tasks? Pay subagents? Bridge/swap to USDC? Vote in governance? Never touch personal wallet? | | On `treasuryd`: per-account caps, `max_external_auto_sats`, closed `/v1/pay` modes, and admin authorizations. Proposed `intent_kind` allowlists belong to greenfield `walletd` policy (not a `treasuryd` field). |
 | 14 | **External interoperability goals** | Need to pay USDC/USD/BTC vendors? Accept only your own coin inside ecosystem? Convert between your coin and USDC? | | Picks native USDC x402 external settlement vs self-hosted facilitator custom scheme vs limited currency-swap gateway (with explicit trust model). |
 | 15 | **Failure priorities (what do you refuse to sacrifice)** | Absolutely never lose funds (`safe` conservative confirmations & slow cold)? Privacy of transactions? Microsecond-scale micro-payments? Permissionless / censorship resistance vs ability to freeze illicit transfers? | | Drives policy defaults on confirmation depths, privacy scripts vs transparent ledger, channel vouchers vs on-chain, blacklist/issuance admin powers and gas abstraction. |
 | 16 | **Jurisdiction and target users** | Just your own agents & personal use? Friends/community? Public internet users buying tokens in Australia or worldwide? EEA/US retail? | | Determines legal review urgency under AUSTRAC VASP items 29/30/46A/50A/50B and Digital Assets Framework 2027 definitions (§15). |
 
-**Status of these 16 rows on 2027-01-01** (the `Your answer` column is intentionally left blank above as a reusable fill-in worksheet template; the confirmed answers below are already recorded and implemented on PR #294 — do not treat them as still unanswered). This matches §9.1 and §17.2:
-- **Confirmed by you on 2027-01-01 for the chain/regtest profile:** **#2** ledger/state model (`UTXO`); **#6** base-unit decimals (`8` decimal places, integer base units bounded by `MAX_SATS`); **#8** signature curve & hash (`secp256k1` BIP-340 Schnorr, SHA-256 / BIP-340 tagged hashes); **#9** address encoding & regtest HRP (`Bech32m` P2TR, HRP `bcrt` on regtest, per-account keys in `treasuryd`); **#11** reference implementation oracle (host Bitcoin Core 31.1 `bitcoind` on `regtest`, integrated via `CustomChainAdapter` / `ChainAdapter` on PR #294). Native Bitcoin v2 segwit/Taproot serialization and BIP-341 sighash also cover **#7** for this UTXO profile (no `AGW` envelope is used for chain transactions).
-- **Partially answered — regtest/dev-test confirmed, independent mainnet part still OPEN:** **#3** (who clears & consensus: on regtest, native Bitcoin Core 31.1 `bitcoind` consensus is the confirmed oracle; an independent mainnet's consensus model and validator set remain open) and **#10** (network IDs: `network="regtest"`, `chain_rpc_name="regtest"` and `hrp="bcrt"` confirmed for dev/test; independent mainnet network ID, genesis parameters and custom mainnet HRP remain open — other standard Bitcoin networks in `CHAIN_SPECS` apply only when explicitly configured).
-- **Still OPEN and uninvented:** **#1** (name, ticker, concept, and custom display unit symbol — `unit_label` defaults to display-only `"sats"`), **#4** (supply creation schedule, max supply and burn/mint policy — `treasuryd` only enforces 100% full-reserve UTXO backing of its internal liabilities), **#5** (backing and redemption policy — no fiat/USDC/compute redemption promise stated), the mainnet portions of **#3** and **#10** above, **#14** (external interoperability goals such as USDC bridges or x402 UTXO rails — not built), and **#16** (jurisdiction and target users).
-- **Governed by `treasuryd` safe defaults unless you state a preference (defaults, not claimed as explicit user specifications):** **#12** (human wallet UX beyond existing hardware PSBT top-up plus encrypted hot per-account keys; USB/PCSC hardware transport beyond PSBT files is intentionally not faked), **#13** (`max_external_auto_sats = 0` admin-approval default on external withdrawals, direct-child-only recursion, per-tx and rolling-24h limits, immutable `parent_id`), and **#15** (your chosen 1-confirmation inbound deposit credit plus conservative custody rules: exact stored `tx_hex` rebroadcast, never timer-released UTXO locks, and full-reserve solvency quarantine; no additional failure-priority tradeoffs specified by you).
+**Canonical status of all 16 rows on 2027-01-01 (machine-checked):** the `Your answer`
+column above is intentionally left blank as a reusable fill-in template — do **not**
+mistake blank cells in the template for unanswered questions. The verified status
+of each row after your 2027-01-01 structured answers and merged PRs #292/#294/#293/#296
+is fixed in the table below (verified by `verify_research_doc.py` so every row appears
+once with its assigned status bucket). It matches `docs/treasury-bank.md` section 10.1.
+
+Two explicit answers from the structured prompts map across multiple rows rather
+than owning one numbered row each, so they are stated once here and never lost:
+- **Script and timelock model (confirmed):** Bitcoin Script + CSV/CLTV. `bitcoind`
+  enforces both at consensus; `treasuryd` implements CSV clawback vault helpers
+  and **no CLTV builder/planner** (CLTV scripts must be externally constructed for
+  node validation). Also `HotPoolSigner` signs pool P2TR spends with
+  `SIGHASH_DEFAULT` only.
+- **Fee model, mempool, and deposit credit rule (confirmed):** integer base units
+  per vByte fee rate + mempool acceptance (`test_mempool_accept` before reserve and
+  broadcast, fee caps enforced) and **1 confirmation to credit deposits**
+  (`credit_confirmations = 1`). The 1-conf rule is a credit threshold, not PoW
+  finality; non-regtest reorg/depth policy beyond that remains in **#15**.
+
+| Row | Status bucket | What is confirmed or applied today | What still needs user input |
+|---|---|---|---|
+| #1 | Open | Not specified; `unit_label` is display-only `"sats"` metadata in `/v1/health.currency` only. | Currency name, ticker, concept narrative, and custom base-unit symbol (`AGW`, `agm`, `native:aga` are not yours). |
+| #2 | Confirmed | UTXO ledger model (`ledger_model="utxo"`); non-UTXO rejected with `unsupported_currency_spec`. | Nothing for the current UTXO profile; switching to account/nonce later would be a new model decision. |
+| #3 | Partial | Regtest clearing by Bitcoin Core 31.1 `bitcoind` native consensus; 1-confirmation deposit credit. | Independent mainnet consensus model (PoW, PoS, BFT, or fork rules), validator/miner set, and mainnet finality depth. |
+| #4 | Open | `treasuryd` has no `mint` endpoint or minter role; bank liabilities arise only from confirmed UTXOs (full reserve). | Supply creation schedule, premine, block rewards or mint-on-deposit/work rules, burn rules, max supply, and whether any new token contract is minted at all. |
+| #5 | Open | Pool UTXOs back internal bank balances 1:1 on the reference chain (solvency custody only, not redemption). | Backing and redemption promise: non-redeemable compute credit vs redemption in USDC, AUD/fiat, BTC, compute hours, or speculative/no backing. |
+| #6 | Partial | 8 decimal places (`base_decimals=8`); exact `Decimal` math; per-item `MAX_SATS` bound `2,100,000,000,000,000` base units. | Maximum supply magnitude (and whether per-item `MAX_SATS` limits need raising for large UTXOs/payments), plus custom fee-rounding rules beyond integer base units/vB. |
+| #7 | Derived | Native Bitcoin v2 segwit/Taproot serialization with PSBTv0 and BIP-341 `SIGHASH_DEFAULT` (derived from confirmed Bitcoin consensus); `AGW` not used on chain. | Nothing for this Bitcoin-compatible profile; reopens only if you specify a custom non-Bitcoin wire format or fork-specific sighash tag. |
+| #8 | Confirmed | secp256k1 BIP-340 Schnorr signatures with SHA-256 and BIP-340 tagged hashes (BIP-341 Taproot sighash). | Nothing for this curve and hash profile. |
+| #9 | Partial | Bech32m P2TR account/vault addresses (HRP `bcrt` on regtest); random encrypted per-account keys in `treasuryd`; external Bech32 v0 and Bech32m v1+ payouts accepted. | Human seed and HD derivation policy (BIP-39, BIP-32 path, SLIP-44 coin type on a fork), key backup/recovery procedure, and multisig threshold choices. |
+| #10 | Partial | `regtest` network, RPC chain `regtest`, and HRP `bcrt` confirmed; standard `main` (`bc`), `signet` (`tb`), `testnet` (`tb`) also in `CHAIN_SPECS` when explicitly configured. | Independent mainnet HRP (custom HRPs beyond `bc`/`tb`/`bcrt` need `Ledger` code changes), genesis hash/chain ID, network magic, and SLIP-44 or CAIP-2 identifiers. |
+| #11 | Partial | Reference consensus oracle chosen: host Bitcoin Core 31.1 `bitcoind` on regtest (`reference_node` field itself is label-only). | Whether your own currency already has written equations, notes, a prototype validator, or wallet code — and the path or URL where it lives (the literal worksheet question remains unanswered; local scan found none). |
+| #12 | Default | Cold hardware reserve via direct send or air-gapped PSBT top-up plus AES-256-GCM hot per-account keys; default `max_external_auto_sats = 0`. | Device/firmware choice and physical custom-coin support (untested on real hardware), GUI/CLI/mobile UX, per-tx vs session approval preference, and any USB/PCSC bridge or non-default recovery scheme. |
+| #13 | Default | Direct-child-only `allocate`/`reclaim`, depth cap 32, immutable `parent_id`, per-tx and rolling-24h limits, TTL sweep, model tokens get 403 on `/admin/*`. | Preferred auto-withdrawal limits, paid HTTP/vendor budgets, whether agents earn bounties, bridge/swap, or vote (greenfield `intent_kind` names are not a `treasuryd` field). |
+| #14 | Open | Native UTXO payouts to configured-network addresses only. No USDC bridge, swap, HTLC swap builder, or custom x402 UTXO scheme/facilitator built. | External interop goals: pay USDC/USD/BTC vendors via x402, convert between your coin and USDC, stay in a closed loop, or use a trusted bridge/facilitator (and which). |
+| #15 | Default | 1-confirmation deposit credit plus conservative custody defaults: exact `tx_hex` rebroadcast, no timer-released UTXO locks, vanished-UTXO `solvency_ok=False` quarantine. | Non-regtest deposit confirmation depth (amount-tiered `minConfirmations`), PoW reorg policy for already-credited deposits, and privacy vs transparency or freeze/clawback tradeoffs. |
+| #16 | Open | No public sale, exchange, or third-party custodial service launched by this code; Australian regulatory research noted in section 15. | Target users and jurisdictions: only your own agents/personal use, friends/community, or public buyers in Australia, US, EEA, or worldwide (plus legal review scope). |
+
+How these buckets plug into implementation work:
+- **`Confirmed` (#2, #8) and `Derived` (#7):** implemented and regtest-tested on
+  `master` (`CustomChainAdapter`, `Ledger`, `KeyStore`, PSBTv0/BIP-341 pipeline).
+- **`Partial` (#3, #6, #9, #10, #11) and `Open` (#1, #4, #5, #14, #16):** each
+  still gates a concrete specialization PR before its dependent feature can be
+  claimed (landing queue rows **W2** for USDC interop, **W1/W2** for external
+  payment goals, and **C1** for currency/mainnet/supply/HRP/fork changes).
+- **`Default` (#12, #13, #15):** works safely today under `treasuryd` conservative
+  defaults; changing them is an explicit policy/code change with tests, never a
+  silent default drift. Row **#11** only needs a location pointer if your spec or
+  prototype exists outside this repository.
 
 ### Three quick 5-line reply templates if you just want to answer in 1 minute
 
-You can ignore the table and reply in any of these tiny formats:
+You can ignore the table and reply in any of these tiny formats. If you only want to supply what is
+**still missing** after 2027-01-01, you can skip chain questions already `Confirmed`/`Derived` and answer
+just this compact list: `#1` name/ticker/concept, `#4` supply/mint/burn/max-supply, `#5` backing/redemption,
+`#14` external interop, `#16` users/jurisdiction, plus whichever open sub-parts of `#3` (mainnet consensus),
+`#6` (max magnitude/fee rounding), `#9` (HD seed path/recovery), `#10` (mainnet HRP/chain ID), `#11` (your
+existing notes/code path), and `#12`/`#13`/`#15` (non-default preferences) you care to specify:
 
 **Template 1 (if your coin is compute / agent work backed):**
 `Currency idea: [1–2 sentences].` / `Is it backed 1:1 by real money or just redeemable for compute, or non-redeemable internal credit?` / `Who decides when an agent earned a reward (script tests, human vote, AI judge, chain hash)?` / `Does the wallet hold a local private key or hardware keys, or have no wallet software yet?` / `Where does external value enter or leave the system (AUD/USD, USDC, only closed loop)?`
