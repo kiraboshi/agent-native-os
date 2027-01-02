@@ -1,0 +1,8 @@
+{
+  "meta": {
+    "title": "Session X11 live view",
+    "description": "View-only live X11 view of running agentosd broker sessions inside DSH Web. Lists broker sessions, samples one MJPEG frame at a time through the broker's session.exec, and shows the selected display in a sidebar panel with pause/resume.",
+    "detail": "docs/DETAIL.md"
+  },
+  "navLabel": "X11 live"
+}

@@ -1,0 +1,7 @@
+# View-only live X11 view of running agentosd broker sessions in DSH Web.
+# The host half exposes two owner-only Fetch routes under /api/session-x11/*;
+# the client half adds a left-sidebar "X11 live" panel.
+- insert:
+    - id: session-x11-live
+      name: '@local/dsh-session-x11-live'
+      config: {}
