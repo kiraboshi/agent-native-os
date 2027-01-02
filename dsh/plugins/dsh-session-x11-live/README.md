@@ -4,15 +4,18 @@
 agentosd broker sessions (for example `session-200` … `session-204`) to the DSH
 Web GUI.
 
-- **Host half** (`index.js`): two owner-only exact Fetch routes on the shared
+- **Host half** (`index.js`): three owner-only exact Fetch routes on the shared
   `/api` channel:
   - `POST /api/session-x11/list` — running broker sessions (`session.list`).
   - `POST /api/session-x11/frame` — one MJPEG frame of the selected session's
     display, captured with `ffmpeg -f x11grab` inside the session via the
     broker's `session.exec` path.
+  - `POST /api/session-x11/stream` — a short MJPEG burst (`fps`, `duration`)
+    returned as `multipart/x-mixed-replace`, so the browser paints several
+    frames per capture instead of one frame per request.
 - **Client half** (`client.js`): a left-sidebar entry **X11 live** and a main
-  panel that lists running sessions, polls one frame at a time, and offers
-  Pause / Resume / Refresh.
+  panel that lists running sessions, continuously consumes the MJPEG stream,
+  and offers Pause / Resume / Refresh.
 
 This is view-only: there is no pointer or keyboard forwarding. Capture uses
 the same broker `session.exec` boundary as the `agentos` CLI, so no session

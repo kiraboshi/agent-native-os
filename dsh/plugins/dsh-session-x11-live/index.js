@@ -9,6 +9,8 @@
  *
  *   POST /api/session-x11/list  -> running broker sessions (id, display, label…)
  *   POST /api/session-x11/frame -> { session, width, height, quality } -> image/jpeg
+ *   POST /api/session-x11/stream -> { session, width, height, quality, fps, duration } ->
+ *        multipart/x-mixed-replace MJPEG (one ffmpeg capture per burst)
  *
  * Nothing here widens a session's isolation: frame capture runs through
  * `session.exec`, the same path the `agentos` CLI uses.
@@ -33,9 +35,14 @@ const DEFAULT_TOKEN = path.join(os.homedir(), '.config/agent-native-os/token')
 const DEFAULT_WIDTH = 1280
 const DEFAULT_HEIGHT = 800
 const DEFAULT_QUALITY = 6
+const DEFAULT_FPS = 10
+const DEFAULT_BURST_SECS = 2
+const MAX_FPS = 20
+const MAX_BURST_SECS = 5
 const MAX_WIDTH = 2560
 const MAX_HEIGHT = 1600
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
+const MAX_BURST_BYTES = 32 * 1024 * 1024
 const BROKER_TIMEOUT_MS = 30_000
 const MAX_BODY_BYTES = 64 * 1024
 const NO_STORE = { 'cache-control': 'no-store' }
@@ -180,6 +187,60 @@ export function frameCommand(display, { width, height, quality }) {
   ]
 }
 
+/**
+ * ffmpeg argv that grabs a live MJPEG stream of display :N to stdout.
+ * `-t` bounds the burst so the broker's `session.exec` can return it.
+ */
+export function streamCommand(display, { width, height, quality, fps, duration }) {
+  const size = `${width}x${height}`
+  return [
+    'ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin',
+    '-f', 'x11grab', '-draw_mouse', '0',
+    '-video_size', size, '-framerate', String(fps), '-t', String(duration),
+    '-i', `:${display}`,
+    '-c:v', 'mjpeg', '-q:v', String(quality),
+    '-f', 'mjpeg', '-',
+  ]
+}
+
+/** Split a concatenated MJPEG byte stream into individual JPEG frames. */
+export function splitMjpeg(bytes) {
+  const frames = []
+  let cursor = 0
+  while (cursor < bytes.length - 1) {
+    const start = bytes.indexOf(Buffer.from([0xff, 0xd8]), cursor)
+    if (start === -1) break
+    const end = bytes.indexOf(Buffer.from([0xff, 0xd9]), start + 2)
+    if (end === -1) break
+    frames.push(bytes.subarray(start, end + 2))
+    cursor = end + 2
+  }
+  return frames
+}
+
+function multipartStream(frames, signal, frameDelayMs = 0) {
+  let index = 0
+  const encoder = new TextEncoder()
+  return new ReadableStream({
+    async pull(controller) {
+      if (signal?.aborted) {
+        try { controller.close() } catch { /* already closed */ }
+        return
+      }
+      if (index >= frames.length) {
+        try { controller.close() } catch { /* already closed */ }
+        return
+      }
+      const frame = frames[index]
+      index += 1
+      const head = encoder.encode(`--frame\r\ncontent-type: image/jpeg\r\ncontent-length: ${frame.length}\r\n\r\n`)
+      const tail = encoder.encode('\r\n')
+      controller.enqueue(Buffer.concat([Buffer.from(head), frame, Buffer.from(tail)]))
+      if (frameDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, frameDelayMs))
+    },
+  })
+}
+
 /** Build the host handlers with an injectable broker client (for tests). */
 export function createHandlers(options = {}) {
   const config = options.config ?? {}
@@ -197,15 +258,11 @@ export function createHandlers(options = {}) {
     return { ok: true, sessions: sessions.filter((row) => row.id !== '') }
   }
 
-  async function frame(body) {
+  async function resolveSession(body) {
     const session = typeof body.session === 'string' ? body.session.trim() : ''
     if (!/^session-[A-Za-z0-9._-]+$/.test(session)) {
       throw Object.assign(new Error('session must be a broker session id like session-200'), { status: 400, code: 'bad_request' })
     }
-    const width = clampInt(body.width, 160, MAX_WIDTH, DEFAULT_WIDTH)
-    const height = clampInt(body.height, 100, MAX_HEIGHT, DEFAULT_HEIGHT)
-    const quality = clampInt(body.quality, 2, 31, DEFAULT_QUALITY)
-    const timeoutSecs = clampInt(body.timeoutSecs, 5, 25, 20)
     const listed = await list()
     const row = listed.sessions.find((item) => item.id === session)
     if (!row) {
@@ -217,16 +274,16 @@ export function createHandlers(options = {}) {
     if (row.status !== 'running') {
       throw Object.assign(new Error(`session ${session} is ${row.status}, not running`), { status: 409, code: 'not_running' })
     }
-    const cmd = [
-      '/bin/sh', '-c',
-      `${frameCommand(row.display, { width, height, quality }).map(shellQuote).join(' ')} 2>/dev/null | base64 -w0`,
-    ]
+    return { session, row }
+  }
+
+  async function execCapture(session, script, timeoutSecs) {
     const response = await call({
       op: 'session.exec',
       token: read(),
       session,
       timeout: timeoutSecs,
-      cmd,
+      cmd: ['/bin/sh', '-c', script],
     })
     if (!response || response.ok !== true) {
       throw new Error(`broker session.exec failed: ${response?.error ?? 'unknown error'}`)
@@ -239,11 +296,14 @@ export function createHandlers(options = {}) {
         { status: 502, code: 'capture_failed' },
       )
     }
-    const encoded = typeof result.stdout === 'string' ? result.stdout.trim() : ''
+    return typeof result.stdout === 'string' ? result.stdout.trim() : ''
+  }
+
+  function decode(encoded, limit) {
     if (encoded === '') {
-      throw Object.assign(new Error(`frame capture for ${session} returned no data`), { status: 502, code: 'empty_frame' })
+      throw Object.assign(new Error('frame capture returned no data'), { status: 502, code: 'empty_frame' })
     }
-    if (encoded.length > Math.ceil(MAX_FRAME_BYTES / 3) * 4) {
+    if (encoded.length > Math.ceil(limit / 3) * 4) {
       throw Object.assign(new Error('frame exceeds the size limit'), { status: 502, code: 'frame_too_large' })
     }
     const bytes = Buffer.from(encoded, 'base64')
@@ -253,7 +313,46 @@ export function createHandlers(options = {}) {
     return bytes
   }
 
-  return { list, frame }
+  async function frame(body) {
+    const { session, row } = await resolveSession(body)
+    const width = clampInt(body.width, 160, MAX_WIDTH, DEFAULT_WIDTH)
+    const height = clampInt(body.height, 100, MAX_HEIGHT, DEFAULT_HEIGHT)
+    const quality = clampInt(body.quality, 2, 31, DEFAULT_QUALITY)
+    const timeoutSecs = clampInt(body.timeoutSecs, 5, 25, 20)
+    const script = `${frameCommand(row.display, { width, height, quality }).map(shellQuote).join(' ')} 2>/dev/null | base64 -w0`
+    const encoded = await execCapture(session, script, timeoutSecs)
+    return decode(encoded, MAX_FRAME_BYTES)
+  }
+
+  async function stream(body, signal) {
+    const { session, row } = await resolveSession(body)
+    const width = clampInt(body.width, 160, MAX_WIDTH, DEFAULT_WIDTH)
+    const height = clampInt(body.height, 100, MAX_HEIGHT, DEFAULT_HEIGHT)
+    const quality = clampInt(body.quality, 2, 31, DEFAULT_QUALITY)
+    const fps = clampInt(body.fps, 2, MAX_FPS, DEFAULT_FPS)
+    const rawDuration = Number(body.duration)
+    const duration = Number.isFinite(rawDuration)
+      ? Math.min(MAX_BURST_SECS, Math.max(0.2, rawDuration))
+      : DEFAULT_BURST_SECS
+    const timeoutSecs = clampInt(body.timeoutSecs, 5, 25, 20)
+    const frameDelayMs = clampInt(body.frameDelayMs, 0, 200, 0)
+    const script = `${streamCommand(row.display, { width, height, quality, fps, duration }).map(shellQuote).join(' ')} 2>/dev/null | base64 -w0`
+    const encoded = await execCapture(session, script, timeoutSecs)
+    const bytes = decode(encoded, MAX_BURST_BYTES)
+    const frames = splitMjpeg(bytes)
+    if (frames.length === 0) {
+      throw Object.assign(new Error('capture returned no JPEG frames'), { status: 502, code: 'bad_frame' })
+    }
+    return new Response(multipartStream(frames, signal, frameDelayMs), {
+      status: 200,
+      headers: {
+        'content-type': 'multipart/x-mixed-replace; boundary=frame',
+        'cache-control': 'no-store',
+      },
+    })
+  }
+
+  return { list, frame, stream }
 }
 
 function shellQuote(value) {
@@ -288,6 +387,19 @@ export function buildRoutes(handlers) {
             status: 200,
             headers: { 'content-type': 'image/jpeg', 'cache-control': 'no-store' },
           })
+        } catch (error) {
+          return routeError(error)
+        }
+      },
+    },
+    {
+      path: `${ROUTE_BASE}/stream`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const body = await readJsonBody(request)
+          return await handlers.stream(body, request.signal)
         } catch (error) {
           return routeError(error)
         }

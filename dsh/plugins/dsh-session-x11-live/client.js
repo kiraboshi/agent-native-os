@@ -6,10 +6,12 @@ window.__ModuleLoader__.load({
     const { useEffect, useRef, useState } = React;
 
     const PANEL_ID = 'session-x11-live';
-    const FRAME_INTERVAL_MS = 1500;
     const FRAME_WIDTH = 1280;
     const FRAME_HEIGHT = 800;
     const FRAME_QUALITY = 6;
+    const STREAM_FPS = 10;
+    const STREAM_DURATION_SECS = 2;
+    const STREAM_FRAME_DELAY_MS = 1000 / STREAM_FPS;
 
     const s = {
       root: {
@@ -125,6 +127,52 @@ window.__ModuleLoader__.load({
       return data;
     }
 
+    function streamRequestBody(sessionId) {
+      return JSON.stringify({
+        session: sessionId,
+        width: FRAME_WIDTH,
+        height: FRAME_HEIGHT,
+        quality: FRAME_QUALITY,
+        fps: STREAM_FPS,
+        duration: STREAM_DURATION_SECS,
+        frameDelayMs: STREAM_FRAME_DELAY_MS,
+      });
+    }
+
+    /**
+     * Extract every complete multipart/x-mixed-replace JPEG part from `buffer`.
+     * Returns the JPEG payloads and the unconsumed tail.
+     */
+    function takeMultipartFrames(buffer) {
+      const frames = [];
+      let cursor = 0;
+      for (;;) {
+        const boundary = buffer.indexOf('--frame\r\n', cursor);
+        if (boundary === -1) break;
+        const headerEnd = buffer.indexOf('\r\n\r\n', boundary);
+        if (headerEnd === -1) break;
+        const header = buffer.slice(boundary, headerEnd);
+        const lengthMatch = /content-length:\s*(\d+)/i.exec(header);
+        const bodyStart = headerEnd + 4;
+        if (!lengthMatch) {
+          const next = buffer.indexOf('--frame\r\n', bodyStart);
+          if (next === -1) break;
+          cursor = next;
+          continue;
+        }
+        const length = Number(lengthMatch[1]);
+        const bodyEnd = bodyStart + length;
+        if (buffer.length < bodyEnd) break;
+        const part = buffer.slice(bodyStart, bodyEnd);
+        const bytes = new Uint8Array(part.length);
+        for (let i = 0; i < part.length; i += 1) bytes[i] = part.charCodeAt(i) & 0xff;
+        frames.push(bytes);
+        cursor = bodyEnd;
+        if (buffer.slice(cursor, cursor + 2) === '\r\n') cursor += 2;
+      }
+      return { frames, rest: buffer.slice(cursor) };
+    }
+
     function SessionX11Panel() {
       const [sessions, setSessions] = useState([]);
       const [sessionId, setSessionId] = useState('');
@@ -176,44 +224,70 @@ window.__ModuleLoader__.load({
         if (!sessionId || paused) return undefined;
         const controller = new AbortController();
         let cancelled = false;
-        let timer = null;
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-        async function tick() {
-          if (cancelled) return;
-          setLoading(true);
-          try {
-            const url = await api('frame', {
-              session: sessionId,
-              width: FRAME_WIDTH,
-              height: FRAME_HEIGHT,
-              quality: FRAME_QUALITY,
-            }, controller.signal);
-            if (cancelled) {
-              URL.revokeObjectURL(url);
-              return;
-            }
-            if (urlRef.current) URL.revokeObjectURL(urlRef.current);
-            urlRef.current = url;
-            setFrameUrl(url);
-            setError(null);
-            setStatus(`Live view of ${sessionId}.`);
-          } catch (err) {
-            if (!cancelled && !(err && err.name === 'AbortError')) {
+        async function publishFrame(jpeg) {
+          const blob = new Blob([jpeg], { type: 'image/jpeg' });
+          const url = URL.createObjectURL(blob);
+          if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+          urlRef.current = url;
+          setFrameUrl(url);
+        }
+
+        async function pump() {
+          while (!cancelled && !controller.signal.aborted) {
+            setLoading(true);
+            try {
+              const res = await fetch('api/session-x11/stream', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: streamRequestBody(sessionId),
+                credentials: 'same-origin',
+                signal: controller.signal,
+              });
+              if (!res.ok) {
+                let message = `Stream request failed (HTTP ${res.status})`;
+                try {
+                  const data = await res.json();
+                  if (data && data.error && data.error.message) message = data.error.message;
+                } catch { /* keep default */ }
+                throw new Error(message);
+              }
+              if (!res.body || typeof res.body.getReader !== 'function') {
+                const blob = await res.blob();
+                if (blob.size) await publishFrame(await blob.arrayBuffer());
+              } else {
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                let pending = '';
+                for (;;) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  if (cancelled) break;
+                  pending += decoder.decode(value, { stream: true });
+                  const parsed = takeMultipartFrames(pending);
+                  pending = parsed.rest;
+                  for (const jpeg of parsed.frames) {
+                    await publishFrame(jpeg);
+                  }
+                }
+              }
+              setError(null);
+              setStatus(`Live view of ${sessionId}.`);
+            } catch (err) {
+              if (cancelled || controller.signal.aborted || (err && err.name === 'AbortError')) break;
               setError(err && err.message ? err.message : String(err));
-              setStatus('Frame request failed; retrying.');
-            }
-          } finally {
-            if (!cancelled) {
-              setLoading(false);
-              timer = setTimeout(tick, FRAME_INTERVAL_MS);
+              setStatus('Stream interrupted; reconnecting…');
+              await sleep(500);
+            } finally {
+              if (!cancelled) setLoading(false);
             }
           }
         }
 
-        tick();
+        pump();
         return () => {
           cancelled = true;
-          if (timer) clearTimeout(timer);
           controller.abort();
         };
       }, [sessionId, paused]);

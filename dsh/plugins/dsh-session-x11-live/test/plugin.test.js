@@ -7,6 +7,10 @@ import path from 'node:path'
 import * as plugin from '../index.js'
 
 const TINY_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64')
+const TWO_FRAMES = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+  Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+]).toString('base64')
 
 function fakeBroker(overrides = {}) {
   const calls = []
@@ -56,6 +60,28 @@ test('frame captures one MJPEG frame through session.exec', async () => {
   assert.match(script, /base64 -w0/)
 })
 
+test('splitMjpeg splits concatenated JPEG frames', () => {
+  const bytes = Buffer.from([0xff, 0xd8, 0x01, 0x02, 0xff, 0xd9, 0xff, 0xd8, 0x03, 0xff, 0xd9])
+  const frames = plugin.splitMjpeg(bytes)
+  assert.equal(frames.length, 2)
+  assert.deepEqual([...frames[0]], [0xff, 0xd8, 0x01, 0x02, 0xff, 0xd9])
+  assert.deepEqual([...frames[1]], [0xff, 0xd8, 0x03, 0xff, 0xd9])
+})
+
+test('stream captures a short MJPEG burst and returns multipart frames', async () => {
+  const broker = fakeBroker({ frameResult: { ok: true, exit: 0, stdout: TWO_FRAMES, stderr: '' } })
+  const handlers = plugin.createHandlers({ call: broker.call, readToken: () => 'tok' })
+  const res = await handlers.stream({ session: 'session-200', width: 640, height: 400, quality: 8, fps: 10, duration: 0.6 })
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('content-type'), 'multipart/x-mixed-replace; boundary=frame')
+  const text = Buffer.from(await res.arrayBuffer()).toString('latin1')
+  assert.equal((text.match(/--frame\r\n/g) || []).length, 2)
+  const exec = broker.calls.find((request) => request.op === 'session.exec')
+  assert.match(exec.cmd[2], /-framerate' '10'/)
+  assert.match(exec.cmd[2], /-t' '0\.6'/)
+  assert.match(exec.cmd[2], /-f' 'mjpeg'/)
+})
+
 test('frame rejects unknown and non-running sessions before exec', async () => {
   const broker = fakeBroker()
   const handlers = plugin.createHandlers({ call: broker.call, readToken: () => 'tok' })
@@ -71,7 +97,7 @@ test('frame rejects invalid session ids and non-JPEG output', async () => {
   await assert.rejects(() => handlers.frame({ session: 'session-200' }), /JPEG/)
 })
 
-test('apply registers both fetch routes and disposes them', async () => {
+test('apply registers all fetch routes and disposes them', async () => {
   const registered = []
   const ctx = {
     connection: { fetch: { register: (route) => { registered.push(route); return async () => {} } } },
@@ -81,6 +107,7 @@ test('apply registers both fetch routes and disposes them', async () => {
   assert.deepEqual(registered.map((route) => route.path), [
     '/api/session-x11/list',
     '/api/session-x11/frame',
+    '/api/session-x11/stream',
   ])
   assert.ok(registered.every((route) => route.methods.includes('POST')))
   assert.ok(registered.every((route) => route.requestBody === 'buffered'))
@@ -99,6 +126,11 @@ test('route handlers return JSON envelopes and JPEG responses', async () => {
   assert.equal(frameRes.status, 200)
   assert.equal(frameRes.headers.get('content-type'), 'image/jpeg')
   assert.equal(Buffer.from(await frameRes.arrayBuffer())[0], 0xff)
+  const streamRes = await routes[2].fetch(new Request('http://localhost/api/session-x11/stream', {
+    method: 'POST', body: JSON.stringify({ session: 'session-200', duration: 0.2 }),
+  }))
+  assert.equal(streamRes.status, 200)
+  assert.equal(streamRes.headers.get('content-type'), 'multipart/x-mixed-replace; boundary=frame')
 })
 
 test('package manifest exports host, client, locale and icon', () => {
