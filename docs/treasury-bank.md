@@ -1300,6 +1300,10 @@ greenfield `walletd` `CurrencyBackend` design, and Appendix A's currency
 worksheet/status table. The canonical **cross-track landing plan** (including the
 merged PR #292 → #294 → #293 → #296 record and ordered remaining PRs) is
 [`crypto-wallet-integration.md` section 16.5](research/crypto-wallet-integration.md#165-canonical-post-stack-landing-plan-and-merged-pr-record).
+The five chain-adapter questions from section 10 above, their confirmed
+2027-01-01 status, recommended defaults for still-open choices, and a short
+next-steps list are in
+[`crypto-wallet-integration.md` section 16.6](research/crypto-wallet-integration.md#166-five-chain-adapter-questions-status-and-recommended-defaults).
 The old bridge file `docs/research/treasury-chain-adapter-reconciliation.md` is
 now only a retired redirect for link compatibility.
 

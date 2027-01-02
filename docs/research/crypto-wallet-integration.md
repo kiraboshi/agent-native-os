@@ -3363,6 +3363,60 @@ pool, and never invent Appendix A currency rules to fill silence. Each PR merges
 only after its exact (and, if `origin/master` advanced, updated) tree passes local
 suites and has 0 unresolved review threads.
 
+### 16.6 Five chain-adapter questions: status and recommended defaults
+
+`docs/treasury-bank.md` section 10 originally listed five unanswered chain-adapter
+questions. All five were **answered by you on 2027-01-01** in session
+`session-068401cc-b2dc-488c-916f-f5433614bac6` for the regtest reference profile
+and are implemented by `CustomChainAdapter` / `CurrencySpec` in
+`src/treasury/adapter.py` (PR #294, `--chain-adapter custom`). They are no longer
+open for that profile; the table below records the confirmed answer and the
+recommended default to use if you later change your mind or move to a new profile
+(a recommended default is a proposal, never a rule you have stated).
+
+| # | Chain-adapter question | Confirmed 2027-01-01 (regtest profile) | Recommended default if reopened |
+|---|---|---|---|
+| 1 | Base units and supply precision | UTXO ledger, 8-decimal integer base units (`base_decimals=8`, per-item bound `MAX_SATS = 2_100_000_000_000_000`) | Keep 8-decimal integer base units and exact integer arithmetic; never floats; `unit_label` stays display-only metadata |
+| 2 | UTXO vs account/nonce state model | UTXO (consumable `txid:vout` outputs) | Stay UTXO while the bank is `treasuryd`; an account/nonce model is a new adapter, never a faked `gettxout` entry |
+| 3 | Curve, signature scheme, address format | secp256k1 BIP-340 Schnorr, SHA-256 / BIP-340 tagged hashes, Bech32m P2TR (HRP `bcrt` on regtest) | Keep secp256k1 BIP-340 + Bech32m P2TR for the UTXO profile |
+| 4 | Script / timelock / escrow model | Bitcoin Script with CSV/CLTV timelocks (CSV clawback vault helpers shipped; CLTV enforced by node consensus only) | Keep Bitcoin Script CSV/CLTV; no custom covenant opcodes or EVM escrow in v1 |
+| 5 | Reference node / validator / simulator | Host Bitcoin Core 31.1 `bitcoind` on regtest, native chain name `regtest` and HRP `bcrt` | Keep `bitcoind` 31.1 regtest as the test oracle; an independent mainnet needs its own consensus/validator spec first |
+
+**Recommended defaults for what is still genuinely open** (Appendix A `Open` and
+`Partial` rows; these are proposals, not your stated rules):
+
+* **#1 name/ticker/concept/unit symbol:** leave unset; `unit_label` stays
+  display-only `"sats"` until you name the currency.
+* **#4 supply / issuance / burn / max supply:** stay 100% full-reserve with no
+  `mint` endpoint or minter role; do not add a token contract or premine until you
+  specify a supply schedule.
+* **#5 backing / redemption:** promise nothing (no fiat/USDC/compute redemption);
+  keep the pool as solvency custody only.
+* **#3 / #10 mainnet consensus and network identity:** stay on regtest (or an
+  explicitly configured standard network) until you specify an independent mainnet
+  consensus, validator set, genesis and HRP.
+* **#14 external interop:** none in v1 — native UTXO payouts to configured-network
+  addresses only; no bridge, swap, or custom x402 rail until you choose one.
+* **#16 jurisdiction / target users:** treat as personal use by your own agents
+  only; get legal review before any public distribution.
+
+**Concrete next steps (short list):**
+
+1. Merge this reconciliation PR (R0) so `docs/treasury-bank.md` and
+   `docs/research/crypto-wallet-integration.md` are the two canonical authorities.
+2. Land the focused security PRs from section 16.1 that the track matrix marks
+   mandatory before real funds (P0-A `mirage-crypto` pin, P0-B/C/D cell secrets,
+   P0-E/F privilege and netns fail-closed, P1-G/H hygiene).
+3. Build the `paid_fetch` / merchant policy front end in front of `treasuryd`
+   (W1), then the Base Sepolia USDC x402 testnet rail with an isolated signer (W2),
+   then WebAuthn/hardware consent for `treasuryd` admin approvals (W3).
+4. Answer the remaining Appendix A `Open`/`Partial` rows (at minimum #1, #4, #5,
+   #14, #16, and the mainnet parts of #3/#10) before any custom-currency
+   specialization PR (C1) or mainnet deployment.
+5. Treat the greenfield OCaml/PostgreSQL `walletd` ledger (G1) as off the critical
+   path: pursue it only via an explicit single-ledger migration decision, never as
+   a second balance book over the same UTXO pool.
+
 ---
 
 ## 17. Personal human crypto custody vs agent-runtime wallets — an absolute firewall
