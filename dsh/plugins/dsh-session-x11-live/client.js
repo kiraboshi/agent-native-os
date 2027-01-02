@@ -139,23 +139,55 @@ window.__ModuleLoader__.load({
       });
     }
 
+    const CRLF = [13, 10, 13, 10];
+    const CRLF2 = [13, 10];
+    const BOUNDARY = [45, 45, 102, 114, 97, 109, 101]; // "--frame"
+
+    function indexOfBytes(buffer, needle, start) {
+      const at = start || 0;
+      for (let i = at; i <= buffer.length - needle.length; i += 1) {
+        let match = true;
+        for (let j = 0; j < needle.length; j += 1) {
+          if (buffer[i + j] !== needle[j]) { match = false; break; }
+        }
+        if (match) return i;
+      }
+      return -1;
+    }
+
+    function bytesToAscii(buffer, start, end) {
+      let text = '';
+      for (let i = start; i < end; i += 1) text += String.fromCharCode(buffer[i]);
+      return text;
+    }
+
+    function concatBytes(a, b) {
+      if (!a || a.length === 0) return b || new Uint8Array(0);
+      if (!b || b.length === 0) return a;
+      const out = new Uint8Array(a.length + b.length);
+      out.set(a, 0);
+      out.set(b, a.length);
+      return out;
+    }
+
     /**
      * Extract every complete multipart/x-mixed-replace JPEG part from `buffer`.
-     * Returns the JPEG payloads and the unconsumed tail.
+     * Operates on raw bytes: JPEG payloads are binary and must never pass
+     * through TextDecoder (which replaces invalid UTF-8 bytes with U+FFFD).
      */
     function takeMultipartFrames(buffer) {
       const frames = [];
       let cursor = 0;
       for (;;) {
-        const boundary = buffer.indexOf('--frame\r\n', cursor);
+        const boundary = indexOfBytes(buffer, BOUNDARY, cursor);
         if (boundary === -1) break;
-        const headerEnd = buffer.indexOf('\r\n\r\n', boundary);
+        const headerEnd = indexOfBytes(buffer, CRLF, boundary);
         if (headerEnd === -1) break;
-        const header = buffer.slice(boundary, headerEnd);
+        const header = bytesToAscii(buffer, boundary, headerEnd);
         const lengthMatch = /content-length:\s*(\d+)/i.exec(header);
         const bodyStart = headerEnd + 4;
         if (!lengthMatch) {
-          const next = buffer.indexOf('--frame\r\n', bodyStart);
+          const next = indexOfBytes(buffer, BOUNDARY, bodyStart);
           if (next === -1) break;
           cursor = next;
           continue;
@@ -163,12 +195,9 @@ window.__ModuleLoader__.load({
         const length = Number(lengthMatch[1]);
         const bodyEnd = bodyStart + length;
         if (buffer.length < bodyEnd) break;
-        const part = buffer.slice(bodyStart, bodyEnd);
-        const bytes = new Uint8Array(part.length);
-        for (let i = 0; i < part.length; i += 1) bytes[i] = part.charCodeAt(i) & 0xff;
-        frames.push(bytes);
+        frames.push(buffer.slice(bodyStart, bodyEnd));
         cursor = bodyEnd;
-        if (buffer.slice(cursor, cursor + 2) === '\r\n') cursor += 2;
+        if (cursor + 1 < buffer.length && buffer[cursor] === 13 && buffer[cursor + 1] === 10) cursor += 2;
       }
       return { frames, rest: buffer.slice(cursor) };
     }
@@ -258,13 +287,12 @@ window.__ModuleLoader__.load({
                 if (blob.size) await publishFrame(await blob.arrayBuffer());
               } else {
                 const reader = res.body.getReader();
-                const decoder = new TextDecoder();
-                let pending = '';
+                let pending = new Uint8Array(0);
                 for (;;) {
                   const { done, value } = await reader.read();
                   if (done) break;
                   if (cancelled) break;
-                  pending += decoder.decode(value, { stream: true });
+                  pending = concatBytes(pending, value);
                   const parsed = takeMultipartFrames(pending);
                   pending = parsed.rest;
                   for (const jpeg of parsed.frames) {
@@ -332,6 +360,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
+      __test: { takeMultipartFrames, concatBytes },
       inject: ['slots', 'locale', 'layout'],
       apply(ctx) {
         const t = (key, fallback) => {

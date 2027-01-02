@@ -153,3 +153,33 @@ test('package manifest exports host, client, locale and icon', () => {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('client multipart parser preserves binary JPEG bytes', () => {
+  const dir = path.dirname(new URL(import.meta.url).pathname)
+  const src = fs.readFileSync(path.join(dir, '..', 'client.js'), 'utf8')
+  let registration
+  globalThis.window = { __ModuleLoader__: { load(value) { registration = value } } }
+  try {
+    new Function('window', src)(globalThis.window)
+    const React = {
+      createElement: () => ({}),
+      useEffect: () => {},
+      useRef: () => ({}),
+      useState: (value) => [value, () => {}],
+    }
+    const exported = registration.factory(() => React)
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0xff, 0xd9])
+    const head = new TextEncoder().encode(`--frame\r\ncontent-type: image/jpeg\r\ncontent-length: ${jpeg.length}\r\n\r\n`)
+    const tail = new TextEncoder().encode('\r\n')
+    const multipart = new Uint8Array(head.length + jpeg.length + tail.length)
+    multipart.set(head, 0)
+    multipart.set(jpeg, head.length)
+    multipart.set(tail, head.length + jpeg.length)
+    const parsed = exported.__test.takeMultipartFrames(multipart)
+    assert.equal(parsed.frames.length, 1)
+    assert.deepEqual([...parsed.frames[0]], [...jpeg])
+    assert.equal(parsed.rest.length, 0)
+  } finally {
+    delete globalThis.window
+  }
+})
